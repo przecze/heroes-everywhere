@@ -6,14 +6,10 @@ import { fetchRetry, remember } from "./net.ts";
 import { has, lang } from "./i18n/index.ts";
 import { release } from "./i18n/languages.ts";
 import { releaseText } from "./i18n/release.ts";
+import { DEF_ALIASES } from "./defAliases.ts";
+import { addCss } from "./html.ts";
 
 
-
-/**
- * Map objects HotA's newest maps name by DEFs the game files lack, which the HotA mod has under
- * its own names (Bulwark's Yeti and Jotunn dwellings, its Seer's Hut and Trapper Lodge).
- */
-const DEF_ALIASES: Record<string, string> = { "avgyeti.def": "avgyeti0.def", "avgjotu.def": "avgjotn0.def", "avxseek0.def": "avxseeka0.def", "avmtrap0.def": "avmtrap0a.def" };
 
 /** A DEF by name, or by the name the HotA mod gives it. */
 function fetchDef(file: string): Promise<Uint8Array> {
@@ -73,7 +69,11 @@ export const playerRgb = (player: number) => {
 };
 export const playerCss = (player: number) => `rgb(${(PLAYER_COLORS[player] ?? NEUTRAL_COLOR).join(",")})`;
 /** A player's colour as a little square in the page's HTML (the lobby's and the hot seat's seats). */
-export const playerSwatch = (player: number) => `<span class="mpSwatch" style="background:${playerCss(player)}"></span>`;
+export const playerSwatch = (player: number) => {
+  // (A class per colour, from a stylesheet made once in code: no style attribute under the page's policy, html.ts addCss.)
+  addCss([...PLAYER_COLORS.map((_, p) => `.mpSwatch.p${p}{background:${playerCss(p)}}`), `.mpSwatch.pn{background:${playerCss(-1)}}`].join(""), "playerSwatch");
+  return `<span class="mpSwatch ${PLAYER_COLORS[player] ? `p${player}` : "pn"}"></span>`;
+};
 
 /**
  * Only a DEF's flag (palette 5) in a player's colour, the rest clear: drawn over the map's set pieces so an owned mine's
@@ -89,8 +89,29 @@ export function loadFlagOnly(name: string, player: number): Promise<DefTextures 
     p = fetchDef(file).catch(() => null).then((bytes) => {
       if (!bytes) return null;
       const def = decodeDef(bytes);
-      const palette = new Uint8Array(256 * 4);
+      // (With the picture's own pixels right around the flag: its dark edge. The bare coloured triangle over a mountain
+      // looked like a mistake: the owner, 2026-11-20 12:22, "shows through without a border".)
+      const palette = Uint8Array.from(def.palette);
       palette.set([...PLAYER_COLORS[player], 255], 5 * 4);
+      palette.fill(0, 0, 4);
+      const edged = (f: DefFrame) => {
+        const { width: w, height: h, pixels } = f;
+        const out = new Uint8Array(pixels.length);
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            if (pixels[y * w + x] !== 5) continue;
+            for (let dy = -1; dy <= 1; dy++)
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+                const v = pixels[ny * w + nx];
+                // (Never the clear and shadow slots.)
+                if (v === 5 || v > 7) out[ny * w + nx] = v;
+              }
+          }
+        return out;
+      };
       let any = false;
       const out: DefTextures = new Map();
       for (const [group, frames] of def.groups) {
@@ -98,7 +119,7 @@ export function loadFlagOnly(name: string, player: number): Promise<DefTextures 
           group,
           frames.map((f) => {
             any ||= f.pixels.includes(5);
-            return { texture: toTexture(f.width, f.height, indexedToRgba(f.pixels, palette)), x: f.x, y: f.y, fullWidth: f.fullWidth, fullHeight: f.fullHeight };
+            return { texture: toTexture(f.width, f.height, indexedToRgba(edged(f), palette)), x: f.x, y: f.y, fullWidth: f.fullWidth, fullHeight: f.fullHeight };
           }),
         );
       }
@@ -445,6 +466,20 @@ export async function loadDef(name: string): Promise<DefTextures> {
   return loadDefAs(name);
 }
 
+/**
+ * The spellbook's pictures (SPELLS.DEF) have View Earth's and View Air's swapped (frames 3 and 5: the sky's orb under
+ * View Earth); HotA 1.3.3 put them right ("Fixed the mixed up icons of View Earth and View Air"). Only the book's:
+ * the scrolls (SPELLSCR), the campaign bonuses (SPELLBON) and the small ones (SPELLINT) always had the green orb of
+ * the earth on View Earth (looked at frame by frame, 2026-11-21), so swapping those too put the Mage Guild's wrong
+ * (2026-11-19 09:26 and 2026-11-21 13:53).
+ */
+const SPELL_PICTURES = /(^|\/)spells\.def$/;
+function viewSpellsFixed(key: string, out: DefTextures): DefTextures {
+  const frames = SPELL_PICTURES.test(key) ? out.get(0) : undefined;
+  if (frames && frames.length > 5) [frames[3], frames[5]] = [frames[5], frames[3]];
+  return out;
+}
+
 function loadDefAs(name: string): Promise<DefTextures> {
   const key = name.toLowerCase().endsWith(".def") ? name.toLowerCase() : `${name.toLowerCase()}.def`;
   let p = defCache.get(key);
@@ -452,7 +487,7 @@ function loadDefAs(name: string): Promise<DefTextures> {
     p = fetchDef(key).catch(() => null).then((bytes) => {
       if (!bytes) return loadPngAnimation(key.replace(/\.def$/, ""));
       const def = decodeDef(bytes);
-      const out = defTextures(def, def.palette, battleDef(bytes));
+      const out = viewSpellsFixed(key, defTextures(def, def.palette, battleDef(bytes)));
       return EXTENDED_DEFS.has(key) ? withModFrames(key, out) : out;
     });
     remember(defCache, key, p);

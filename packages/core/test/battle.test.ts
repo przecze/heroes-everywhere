@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  SPELL,
+  type MoraleLuckPart,
   SKILLS,
   surrenderCost,
   fleeBlock,
@@ -42,6 +44,7 @@ import {
   controlSide,
   type SpellInfo,
   totalHp,
+  hexRow,
   attackOf,
   speedOf,
   gainRunes,
@@ -122,6 +125,18 @@ test("attack/defense difference: +5% per point above, -2.5% per point below", ()
   assert.deepEqual(expectedDamage(s, att, def, false), { min: 30, max: 30 });
   // 5 vs 15: -25%
   assert.deepEqual(expectedDamage(s, def, att, false), { min: 15, max: 15 });
+});
+
+test("Angelic Alliance: good and neutral towns count as one town, evil ones and neutral creatures apart (heroes.thelazy.net Angelic Alliance)", () => {
+  const table = [creature(0, { faction: "castle" }), creature(1, { faction: "tower" }), creature(2, { faction: "inferno" }), creature(3, { faction: "dungeon" }), creature(4, { faction: "stronghold" })];
+  const make = (stacks: number[]) => {
+    const s = arena(table, [...stacks.map((c, i) => ({ creature: c, count: 5, side: 0 as const, pos: hexAt(1, 1 + i * 2) })), { creature: 0, count: 5, side: 1, pos: hexAt(14, 5) }]);
+    s.sides[0].hero = { name: "H", heroClass: 0, female: false, owner: 0, primary: [0, 0, 1, 1], unitedArmy: "nonEvil" };
+    return moraleOf(s, s.units[0]);
+  };
+  assert.equal(make([0, 1, 4]), 1, "Castle, Tower, Stronghold: one town, +1");
+  assert.equal(make([0, 1, 2]), 0, "Castle, Tower, Inferno: as two towns");
+  assert.equal(make([0, 1, 2, 3]), -1, "with Dungeon too: as three");
 });
 
 test("shooters take half damage in melee and beyond 10 hexes", () => {
@@ -252,6 +267,17 @@ test("a breath from right above goes to the rear of the approach: down-left faci
   }
 });
 
+test("a breath reaches a war machine's second hex beside the field", () => {
+  const table = [creature(0, { speed: 1 }), creature(1, { speed: 9, abilities: [{ type: "DOUBLE_WIDE" }, { type: "TWO_HEX_ATTACK_BREATH" }] }), creature(2, { speed: 1, abilities: [{ type: "DOUBLE_WIDE" }] })];
+  // The owner's battle (2026-11-12): the dragon's head on (15,7), a stack on (15,8), the defender's tent on (15,9)-(16,9).
+  const s = arena(table, [
+    { creature: 1, count: 5, side: 0, pos: hexAt(15, 7) },
+    { creature: 0, count: 10, side: 1, pos: hexAt(15, 8) },
+    { creature: 2, count: 1, side: 1, pos: hexAt(15, 9) },
+  ]);
+  assert.deepEqual(splashTargets(s, s.units[0], s.units[1]).map((u) => u.pos), [hexAt(15, 9)]);
+});
+
 test("a breath at a wide target from the front stops at it; from above it goes past its tail", () => {
   const table = [creature(0, { speed: 1, abilities: [{ type: "DOUBLE_WIDE" }] }), creature(1, { speed: 9, abilities: [{ type: "DOUBLE_WIDE" }, { type: "TWO_HEX_ATTACK_BREATH" }] }), creature(2, { speed: 1 })];
   // Dragon (head 6,4) facing a wide stack on (7,4)-(8,4) with another stack at (9,4): no breath through.
@@ -284,6 +310,30 @@ test("life drain raises dead attackers, but not past the starting size", () => {
   assert.equal(drain?.revived, 2);
 });
 
+test("Ghost Dragons' aging passes HotA's mechanical creatures by (heroes.thelazy.net Ghost Dragon)", () => {
+  const table = [...TABLE];
+  table[69] = creature(69, { hp: 200, abilities: [{ type: "SPELL_AFTER_ATTACK", subtype: "age", val: 100 }] });
+  table[5] = creature(5, { hp: 100, abilities: [{ type: "MECHANICAL" }] });
+  const s = arena(table, [
+    { creature: 69, count: 1, side: 0, pos: hexAt(7, 5) },
+    { creature: 5, count: 10, side: 1, pos: hexAt(8, 5) },
+  ]);
+  s.active = s.units[0].id;
+  applyAction(s, { type: "attack", unit: s.units[0].id, target: s.units[1].id, from: s.units[0].pos });
+  assert.ok(!s.units[1].effects?.some((e) => e.spell === SPELL.AGE), "not aged");
+});
+
+test("life drain takes nothing from HotA's mechanical creatures (heroes.thelazy.net Vampire Lord)", () => {
+  const table = [creature(0, { hp: 100, defense: 0, abilities: [{ type: "MECHANICAL" }] }), creature(1, { hp: 10, minDamage: 20, maxDamage: 20, speed: 9, abilities: [{ type: "LIFE_DRAIN", val: 100 }] })];
+  const s = arena(table, [
+    { creature: 1, count: 4, side: 0, pos: hexAt(5, 4) },
+    { creature: 0, count: 5, side: 1, pos: hexAt(6, 4) },
+  ]);
+  s.units[0].count = 2;
+  const events = applyAction(s, { type: "attack", unit: 0, target: 1, from: hexAt(5, 4) });
+  assert.ok(!events.some((e) => e.e === "drain" && e.unit === 0), "no drain from an Automaton");
+});
+
 test("an unhurt life drainer drains nothing to show; a dispel with nothing helpful on the target shows nothing", () => {
   const table = [creature(0, { hp: 100, defense: 0 }), creature(1, { hp: 10, minDamage: 20, maxDamage: 20, speed: 9, abilities: [{ type: "LIFE_DRAIN", val: 100 }, { type: "SPELL_AFTER_ATTACK", subtype: "dispelHelpful", val: 100 }] })];
   const s = arena(table, [
@@ -304,6 +354,18 @@ test("death stare never kills more than a tenth of the gorgons, rounded up", () 
   const events = applyAction(s, { type: "attack", unit: 0, target: 1, from: hexAt(5, 4) });
   const stare = events.find((e) => e.e === "stare") as { killed: number } | undefined;
   assert.equal(stare?.killed, 2);
+});
+
+test("HotA's Mechanicals are non-living: no Death Stare, no morale (heroes.thelazy.net Non-living)", () => {
+  const table = [creature(0, { hp: 1000, defense: 50, abilities: [{ type: "MECHANICAL" }] }), creature(1, { speed: 9, abilities: [{ type: "DEATH_STARE", val: 100 }] })];
+  const s = arena(table, [
+    { creature: 1, count: 15, side: 0, pos: hexAt(5, 4) },
+    { creature: 0, count: 50, side: 1, pos: hexAt(6, 4) },
+  ]);
+  const events = applyAction(s, { type: "attack", unit: 0, target: 1, from: hexAt(5, 4) });
+  assert.ok(!events.some((e) => e.e === "stare"), "no stare at an Automaton");
+  assert.equal(moraleOf(s, s.units[1]), 0, "a one-town army: +1 for the Gorgons, nothing for the machine");
+  assert.equal(moraleOf(s, s.units[0]), 1);
 });
 
 test("phoenix rebirth brings back a fifth of the stack once", () => {
@@ -610,7 +672,7 @@ test("after-attack spells: dendroids bind, medusas petrify (half damage), ghost 
   assert.ok(target.effects?.some((e) => e.spell === 72), "bound");
   s.active = target.id;
   assert.throws(() => applyAction(s, { type: "move", unit: target.id, to: hexAt(10, 5) }));
-  // The dendroids slain: the bind and its mark go with them (2026-10-26T18-43-44-980Z).
+  // The dendroids slain: the bind and its mark go with them (a player's note 2026-10-26T18-43-44-980Z).
   takeDamage(s, dendroids, 1e6);
   assert.ok(!target.effects?.some((e) => e.spell === 72), "let go when the binder dies");
   // Age: health halved while it lasts.
@@ -716,6 +778,35 @@ test("battlefield spells: force field blocks, mines blow up under enemies, quick
   const before = totalHp(s, enemy);
   applyAction(s, { type: "move", unit: enemy.id, to: mine.hexes[0] });
   assert.ok(totalHp(s, enemy) < before, "the mine went off");
+  // A mine on the way: the stack stops on it, hurt there, and the mine is gone; the walk is told up to the mine, the
+  // blast after it. Sent to strike beyond it, it doesn't strike this turn.
+  for (const attack of [false, true]) {
+    s = make();
+    s.active = s.units[0].id;
+    applyAction(s, { type: "cast", unit: s.units[0].id, spell: 11, target: 0 });
+    const e = s.units[2];
+    e.count = 100;
+    // (A mine with free ground on both sides in its row: the stack starts on one side, is sent to the other.)
+    const lone = (h: number) => hexRow(h - 2) === hexRow(h + 1) && [h - 2, h - 1, h + 1].every((x) => canStand(s, e, x) && !s.hazards!.some((z) => z.hexes.includes(x)));
+    const z = s.hazards!.find((x) => x.kind === "mine" && lone(x.hexes[0]))!;
+    assert.ok(z, "a mine with room either side");
+    const [m, far] = [z.hexes[0], z.hexes[0] - 1];
+    e.pos = m + 1;
+    // (Only the way over the mine: the hexes around it are walled off.)
+    const foe = s.units[0];
+    if (attack) foe.pos = far - 1;
+    s.active = e.id;
+    const hp = totalHp(s, e);
+    // (Two hexes along a row have one shortest way: over the hex between them.)
+    const events = attack ? applyAction(s, { type: "attack", unit: e.id, target: foe.id, from: far }) : applyAction(s, { type: "move", unit: e.id, to: far });
+    assert.equal(e.pos, m, "stopped on the mine");
+    assert.ok(totalHp(s, e) < hp, "hurt by it");
+    assert.ok(!s.hazards!.includes(z), "the mine is gone");
+    const i = events.findIndex((x) => x.e === "move");
+    assert.deepEqual(events[i], { e: "move", unit: e.id, path: [m + 1, m], fly: false }, "the walk told up to the mine");
+    assert.equal(events[i + 1]?.e, "spell", "the blast right after it");
+    assert.ok(!events.some((x) => x.e === "attack"), "no blow from a stack stopped short");
+  }
   // A stack the spell can't touch (immune to it, as the Efreet are to fire) walks through: the mine goes off harmlessly.
   for (const immune of [true, false]) {
     s = make();
@@ -767,7 +858,7 @@ test("tactics: the better tactician rearranges within its columns before the fir
   assert.notEqual(s.active, null);
 });
 
-test("tactics: the computer's hero arranges before the battle is seen (no moves to watch)", () => {
+test("tactics: the computer's hero arranges at once; the screen is told where each stack came from", () => {
   const hero = (lvl: number) => ({ name: "H", heroClass: 0, female: false, owner: 0, primary: [0, 0, 0, 0] as [number, number, number, number], skills: lvl ? ([[19, lvl]] as [number, number][]) : [] });
   const s = createBattle({ seed: 2, field: "grass_hills", sides: [
     { name: "A", controller: "human", stacks: [{ creature: 0, count: 5 }], hero: hero(0) },
@@ -779,7 +870,8 @@ test("tactics: the computer's hero arranges before the battle is seen (no moves 
   const ev = startBattle(s);
   assert.equal(s.tactics, undefined);
   assert.notEqual(s.units[1].pos, before, "stepped forward");
-  assert.ok(!ev.some((e) => e.e === "move"), "no walk shown");
+  assert.ok(!ev.some((e) => e.e === "move"), "no rules move: the screen walks it over itself");
+  assert.equal(s.units[1].tacticsFrom, before, "where it stood, for the screen (see them moving)");
 });
 
 test("Runes (HotA): Rune Levels from defending; Yeti Runemasters have their own; Yetis shake off curses", () => {
@@ -1006,6 +1098,11 @@ test("First Aid: the player aims the tent, the army gets more health; machines l
   const expected = killedBy(s, mine, big);
   assert.equal(takeDamage(s, mine, big), expected, "the blow kills what the preview said");
   assert.equal(killedBy(s, tent, 1000), 0, "a machine loses at most 40% to one blow");
+  // Only while the hero has the machine's skill (h3hota.com documentation; heroes.thelazy.net First Aid).
+  const skills = s.sides[0].hero!.skills;
+  s.sides[0].hero!.skills = [];
+  assert.equal(killedBy(s, tent, 1000), 1, "without First Aid one blow can destroy the tent");
+  s.sides[0].hero!.skills = skills;
   takeDamage(s, tent, 1000);
   assert.equal(tent.count, 1, "a machine loses at most 40% to one blow");
   mine.firstHp = 1;
@@ -1047,6 +1144,39 @@ test("siege moats: Tower's is hidden land mines (gone once set off); attackers i
   const dry = defenseOf(castle, u);
   u.pos = castle.siege!.moat!.hexes[0];
   assert.equal(defenseOf(castle, u), Math.max(0, dry - 3));
+});
+
+test("Tower's moat mines hurt attackers at home on snow too; Recanter's Cloak leaves them dead (heroes.thelazy.net Land Mine, Moat)", () => {
+  const table = [...TABLE];
+  table[149] = creature(149, { key: "arrowTower", hp: 1000, speed: 0, abilities: [{ type: "SHOOTER" }], shots: 99 });
+  table[30] = creature(30, { faction: "tower", hp: 40, speed: 6 });
+  const landMine: SpellInfo[] = [];
+  landMine[11] = { id: 11, key: "landMine", name: "landMine", level: 3, schools: ["fire"], cost: [18, 15, 15, 15], power: 10, effect: [25, 25, 50, 100], chance: [], text: [] } as unknown as SpellInfo;
+  const blast = (attacker: number, bonuses: { type: string; val?: number }[] = []) => {
+    const s = createBattle(
+      {
+        seed: 2, terrain: "snow", siege: { faction: "tower", level: 2, structures: 10 },
+        sides: [
+          { name: "A", controller: "human", stacks: [{ creature: attacker, count: 50 }], hero: { name: "A", heroClass: 0, female: false, owner: 0, primary: [0, 0, 1, 1], skills: [], bonuses: bonuses as never } },
+          { name: "B", controller: "human", stacks: [{ creature: 0, count: 5 }] },
+        ],
+      },
+      table,
+      landMine,
+    );
+    const u = s.units.find((x) => x.side === 0 && !x.machine)!;
+    const mine = s.hazards!.find((z) => z.moat)!;
+    u.pos = [mine.hexes[0] - 1, mine.hexes[0] - 2].find((h) => canStand(s, u, h))!;
+    s.active = u.id;
+    const hp = totalHp(s, u);
+    applyAction(s, { type: "move", unit: u.id, to: mine.hexes[0] });
+    return { hurt: hp - totalHp(s, u), seen: seesHazard(s, 0, mine) };
+  };
+  // Tower's own creatures, native to snow: still hurt, and the mines stay hidden from them.
+  assert.deepEqual(blast(30), { hurt: 150, seen: false });
+  assert.equal(blast(0).hurt, 150);
+  // Recanter's Cloak (nothing above level 2) on either hero: the mines go off harmlessly.
+  assert.equal(blast(30, [{ type: "BLOCK_MAGIC_ABOVE", val: 2 }]).hurt, 0);
 });
 
 test("arrow towers (HotA): their 10 Attack and the defending hero's add, the target's Defense doesn't; Armorer takes off", () => {
@@ -1191,11 +1321,14 @@ test("skill specialists: Diplomacy and First Aid work 5% better per hero level",
   const full = surrenderCost(make({}), 0);
   // Hero 182 is a Diplomacy specialist: at level 10, expert Diplomacy's 60% becomes 90%.
   assert.equal(surrenderCost(make({ type: 182, level: 10, skills: [[SKILLS.indexOf("diplomacy"), 3]] }), 0), Math.floor((full * 10) / 100));
-  // Hero 8 (Rion) is a First Aid specialist: expert First Aid's +15% health becomes +22.5% at level 10.
+  // Hero 8 (Rion) is a First Aid specialist: expert First Aid's +15% health becomes 15% x 1.5 rounded down, +22%, at
+  // level 10 (heroes.thelazy.net First Aid: level 5 18%, 10 22%, 20 30%).
   // (The tent gives it: on the field, or left outside a creature bank's fight.)
   const s = make({ type: 8, level: 10, skills: [[SKILLS.indexOf("firstAid"), 3]], machines: [6] });
   const mine = s.units.find((u) => u.side === 0 && !u.machine)!;
-  assert.equal(hpOf(s, mine), TABLE[1].hp + Math.floor((TABLE[1].hp * 5 * 3 * 1.5) / 100));
+  assert.equal(hpOf(s, mine), TABLE[1].hp + Math.floor((TABLE[1].hp * 22) / 100));
+  const at5 = make({ type: 8, level: 5, skills: [[SKILLS.indexOf("firstAid"), 3]], machines: [6] });
+  assert.equal(hpOf(at5, at5.units.find((u) => u.side === 0 && !u.machine)!), TABLE[1].hp + Math.floor((TABLE[1].hp * 18) / 100));
   const away = make({ type: 8, level: 10, skills: [[SKILLS.indexOf("firstAid"), 3]], machinesAway: [6] });
   assert.equal(hpOf(away, away.units.find((u) => u.side === 0 && !u.machine)!), hpOf(s, mine));
   const none = make({ type: 8, level: 10, skills: [[SKILLS.indexOf("firstAid"), 3]] });
@@ -1312,6 +1445,24 @@ test("Lightning Rod: every enemy stack struck as the battle opens, Chain Lightni
   assert.equal(immune.count, 50);
 });
 
+test("Lightning Rod: the Pendant of Negativity spares its hero's army (heroes.thelazy.net Pendant of Negativity)", () => {
+  const table = [creature(0, { hp: 10 })];
+  const s = createBattle(
+    {
+      seed: 1,
+      field: "grass_hills",
+      sides: [
+        { name: "A", controller: "ai", lightningRod: 100, stacks: [{ creature: 0, count: 50 }], hero: { name: "H", heroClass: 0, female: false, owner: 0, primary: [0, 0, 3, 0] } },
+        { name: "B", controller: "ai", stacks: [{ creature: 0, count: 50 }], hero: { name: "P", heroClass: 0, female: false, owner: 1, primary: [0, 0, 1, 0] } },
+      ],
+    },
+    table,
+  );
+  s.sides[1].hero!.bonuses = [{ type: "SPELL_IMMUNITY", subtype: "chainLightning" }, { type: "SPELL_IMMUNITY", subtype: "lightningBolt" }];
+  startBattle(s);
+  assert.equal(s.units.find((u) => u.side === 1)!.count, 50);
+});
+
 test("Lightning Rod: strikes as its owner first acts, so faster enemies move before it (HotA)", () => {
   const table = [creature(0, { hp: 10, speed: 3 }), creature(1, { hp: 10, speed: 9 })];
   const s = createBattle(
@@ -1385,6 +1536,13 @@ test("magic grounds: Holy Ground / Evil Fog morale, Clover Field and Fields of G
   assert.equal(moraleOf(x.s, x.u), 2, "evil +1");
   x = on("holy_ground", 5);
   assert.equal(moraleOf(x.s, x.u), 1, "neutral towns untouched");
+  // The Spirit of Oppression caps the whole sum, the battlefield's +1 too (2026-11-26); what lowers it still counts.
+  x = on("holy_ground", 0);
+  x.s.sides[1].hero = { ...(x.s.sides[1].hero ?? {}), noMorale: true } as NonNullable<typeof x.s.sides[1]["hero"]>;
+  assert.equal(moraleOf(x.s, x.u), 0, "Holy Ground's +1 doesn't get past the Spirit of Oppression");
+  x = on("holy_ground", 4);
+  x.s.sides[1].hero = { ...(x.s.sides[1].hero ?? {}), noMorale: true } as NonNullable<typeof x.s.sides[1]["hero"]>;
+  assert.equal(moraleOf(x.s, x.u), 0, "evil on Holy Ground: +1 town -1 ground, capped at 0");
   x = on("clover_field", 5);
   assert.equal(luckOf(x.s, x.u), 2, "neutral towns +2");
   x = on("clover_field", 6);
@@ -1449,7 +1607,7 @@ test("arrow towers: a defending hero with Artillery aims them; without it, or wi
   }
 });
 
-test("the computer's hero, its fight lost, retreats (or surrenders, with the gold for it); a hero not worth keeping fights on", async () => {
+test("the computer's hero, its fight lost, retreats, whatever its level (never surrenders)", async () => {
   const { chooseFlight } = await import("../src/index.ts");
   const make = (level: number, gold?: number) => {
     const hero = (owner: number, lv: number) => ({ name: `H${owner}`, heroClass: 0, level: lv, female: false, owner, primary: [1, 1, 1, 1] as [number, number, number, number] });
@@ -1465,10 +1623,41 @@ test("the computer's hero, its fight lost, retreats (or surrenders, with the gol
     while (s.units[s.active!]?.side !== 0) applyAction(s, { type: "defend", unit: s.active! });
     return s;
   };
-  assert.equal(chooseFlight(make(1), 0), null, "a level 1 hero isn't worth saving");
+  // Any hero is worth saving: what stays is lost either way (2026-11-03: a level-3 hero fought on to the end).
+  assert.deepEqual(chooseFlight(make(1), 0), { type: "retreat", unit: 0, surrender: false }, "a level 1 hero goes too");
   assert.deepEqual(chooseFlight(make(6), 0), { type: "retreat", unit: 0, surrender: false });
   // Rich enough to surrender, it still only retreats: the original's computer never surrenders (2026-11-03).
   assert.deepEqual(chooseFlight(make(6, 100000), 0), { type: "retreat", unit: 0, surrender: false });
+});
+
+test("the computer's hero in a lost fight fights on and goes on its last turn; with no town to come back to, never", async () => {
+  const { aiStep } = await import("../src/index.ts");
+  const play = (homeless?: boolean) => {
+    const hero = (owner: number) => ({ name: `H${owner}`, heroClass: 0, level: 5, female: false, owner, primary: [1, 1, 1, 1] as [number, number, number, number] });
+    const s = createBattle(
+      { seed: 3, field: "grass_hills", sides: [
+        { name: "A", controller: "ai", stacks: [{ creature: 1, count: 20 }, { creature: 0, count: 20 }, { creature: 1, count: 20 }], hero: hero(0), homeless },
+        { name: "B", controller: "ai", stacks: [{ creature: 2, count: 60 }, { creature: 2, count: 60 }, { creature: 2, count: 60 }], hero: hero(1) },
+      ] },
+      TABLE,
+    );
+    startBattle(s);
+    const before = s.units.filter((u) => u.side === 1).reduce((a, u) => a + u.count, 0);
+    let turns = 0;
+    for (let i = 0; i < 2000 && s.winner === null; i++) {
+      if (s.units[s.active!]?.side === 0) turns++;
+      if (!aiStep(s)) break;
+    }
+    return { s, turns, killed: before - s.units.filter((u) => u.side === 1).reduce((a, u) => a + u.count, 0) };
+  };
+  // (Before, the hero left on its first turn, the army whole: 60 creatures against 180 of the stronger kind.)
+  const a = play();
+  assert.equal(a.s.fled?.side, 0, "the hero gets away");
+  assert.ok(a.turns > 3, `after fighting (${a.turns} turns of its stacks)`);
+  assert.ok(a.killed > 0, "and some of theirs fell");
+  const b = play(true);
+  assert.equal(b.s.fled, undefined, "no town: no retreat");
+  assert.equal(b.s.winner, 1);
 });
 
 test("the battle AI fells the stack that keeps a shooter of its own from shooting", () => {
@@ -1575,4 +1764,34 @@ test("HotA's rule changes can be turned off: arrow towers then shoot a fixed dam
   const hota = damage(make());
   const sod = damage(make({ towerSkills: false }));
   assert.ok(hota.max > sod.max, `the defending hero's attack adds in HotA (${hota.max} vs ${sod.max})`);
+});
+
+test("morale and luck explained: the creature window's lines add up to the stack's number, the clamp aside", () => {
+  const table = [creature(0, { faction: "castle" }), creature(1, { faction: "tower" }), creature(2, { faction: "inferno", abilities: [{ type: "UNDEAD" }] }), creature(3, { key: "archDevil", abilities: [{ type: "LUCK", val: -2 }] }), creature(4, { abilities: [{ type: "LUCK", val: 1 }] })];
+  const s = arena(table, [
+    { creature: 0, count: 5, side: 0, pos: hexAt(1, 1) },
+    { creature: 1, count: 5, side: 0, pos: hexAt(1, 3) },
+    { creature: 2, count: 5, side: 0, pos: hexAt(1, 5) },
+    { creature: 4, count: 5, side: 0, pos: hexAt(1, 7) },
+    { creature: 3, count: 1, side: 1, pos: hexAt(14, 2) },
+  ]);
+  s.sides[0].hero = {
+    name: "H", heroClass: 0, female: false, owner: 0, primary: [0, 0, 1, 1], skills: [[6, 2], [9, 1]],
+    morale: 2, moraleParts: [{ name: "Badge", artifact: 49, val: 1 }], luck: 1, luckParts: [{ name: "Clover", artifact: 46, val: 1 }],
+  };
+  for (const u of s.units.filter((x) => x.side === 0)) {
+    const m: MoraleLuckPart[] = [];
+    const l: MoraleLuckPart[] = [];
+    const morale = moraleOf(s, u, m);
+    const luck = luckOf(s, u, l);
+    assert.equal(morale, moraleOf(s, u), "the same number with or without the lines");
+    assert.equal(luck, luckOf(s, u));
+    assert.equal(Math.max(-3, Math.min(3, m.reduce((a, p) => a + p.val, 0))), morale, JSON.stringify(m));
+    assert.equal(Math.max(-3, Math.min(3, l.reduce((a, p) => a + p.val, 0))), luck, JSON.stringify(l));
+    // (The Undead feel no morale: their one line says so.)
+    if (m[0]?.id === 113) continue;
+    // The hero's artifact by name, and the rest of the hero's +2 morale as one more line.
+    assert.ok(m.some((p) => p.artifact === 49) && m.some((p) => p.name === "H" && p.val === 1), JSON.stringify(m));
+    assert.ok(m.some((p) => p.id === 116), "undead in the army");
+  }
 });

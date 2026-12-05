@@ -1,15 +1,10 @@
 // HD-style spell hotkeys (an addition, EXTRAS spellHotkeys): in the spellbook a digit pressed over a
 // spell ties it to that key (the same digit again unties it); then, in battle or on the adventure
 // map, the digit casts it as a click on it in the book would, with the book's reasons when it can't.
+import { keep, kept } from "../kept.ts";
 const KEY = "heroes.spellHotkeys";
 
-function load(): Record<string, number> {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, number>;
-  } catch {
-    return {};
-  }
-}
+const load = () => kept<Record<string, number>>(KEY, {});
 
 /** The spell tied to a digit ("0".."9"), if any. */
 export const spellOfHotkey = (digit: string): number | undefined => load()[digit];
@@ -23,9 +18,5 @@ export function toggleSpellHotkey(digit: string, spell: number) {
   const was = keys[digit] === spell;
   for (const [d, id] of Object.entries(keys)) if (id === spell || d === digit) delete keys[d];
   if (!was) keys[digit] = spell;
-  try {
-    localStorage.setItem(KEY, JSON.stringify(keys));
-  } catch {
-    // (A blocked storage: the keys last this page only... not even that; nothing to do.)
-  }
+  keep(KEY, keys);
 }

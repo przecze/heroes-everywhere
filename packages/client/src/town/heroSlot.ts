@@ -1,11 +1,14 @@
 // A hero's place in the town (the garrison's and the visiting hero's), the same on every layout.
+import { PICKED } from "../ui/blocks/palette.ts";
 import { garrisonHero, visitingHero, type AdvObject } from "@heroes/core";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { heroPortrait, loadDef } from "../assets.ts";
 import { resolveText, textTable } from "../ui/gameText.ts";
 import { part, TOWNSCRN } from "../ui/blocks/windowParts.ts";
 import { screenSize } from "../ui/screen.ts";
+import { FingerArea } from "../ui/kit.ts";
 import type { TownScreen } from "./screen.ts";
+import { UP_LINE } from "./phoneLayout.ts";
 import { tr, fallback } from "../i18n/index.ts";
 
 /**
@@ -25,14 +28,17 @@ export async function heroSlot(town: TownScreen, o: AdvObject, which: "up" | "do
   const empty = (await resolveText({ file: "genrltxt", id: 507 }))?.trim() || fallback("Empty");
   const slot = new Container();
   slot.label = h ? `hero: ${h.name}` : which === "up" ? "hero place: garrison" : "hero place: visiting";
-  // (Small: the hero list's portrait, 48 x 32, for the phone's band between the two rows.)
-  const [pw, ph] = small ? [48, 32] : [58, 64];
+  // (Small: a hero's line upright, the big portrait to its height, a thumb's target: the hero list's 48 x 32 was 27
+  // CSS pixels high; 2026-11-05.)
+  const [pw, ph] = small ? [UP_LINE, UP_LINE] : [58, 64];
+  // (The portrait's own width at that height, in the middle of the square place.)
+  const [aw, ax] = small ? [Math.round((58 * ph) / 64), Math.round((pw - (58 * ph) / 64) / 2)] : [pw, 0];
   // (Big: on the town panel's place, as the original's first of each row.)
   const box = small ? null : await part(TOWNSCRN, "slot", Math.max(0, o.owner));
   if (box) slot.addChild(Object.assign(box, { x: -1, y: -1 }));
   slot.addChild(new Graphics().rect(0, 0, pw, ph).fill(small ? { color: 0, alpha: 0.6 } : { color: 0, alpha: 0.001 }));
-  const portrait = h ? await heroPortrait(h, small ? "small" : undefined).catch(() => null) : null;
-  if (portrait) slot.addChild(Object.assign(new Sprite(portrait), { width: pw, height: ph }));
+  const portrait = h ? await heroPortrait(h).catch(() => null) : null;
+  if (portrait) slot.addChild(Object.assign(new Sprite(portrait), { x: ax, width: aw, height: ph }));
   else if (which === "up") {
     const crest = (await loadDef("crest58.def").catch(() => null))?.get(0)?.[Math.max(0, o.owner)];
     if (crest && small) {
@@ -42,9 +48,11 @@ export async function heroSlot(town: TownScreen, o: AdvObject, which: "up" | "do
       slot.addChild(c);
     } else if (crest) slot.addChild(Object.assign(new Sprite(crest.texture), { x: crest.x, y: crest.y }));
   }
-  if (town.heroPick === which) slot.addChild(new Graphics().rect(0, 0, pw, ph).stroke({ color: 0xffff00, width: 2 }));
+  if (town.heroPick === which) slot.addChild(new Graphics().rect(0, 0, pw, ph).stroke({ color: PICKED, width: 2 }));
   slot.eventMode = "static";
   slot.cursor = "pointer";
+  // (A finger's reach: the phone's band draws it 40 x 27 CSS px.)
+  slot.hitArea = new FingerArea(slot, pw, ph);
   // (TCOMMAND 4 "View %s" for the picked one, 7 "Exchange %s with %s", 12 / 32 "Select %s (in garrison / visiting)", 6 "Move %s" to an empty place.)
   slot.on("pointerover", () => {
     const picked = town.heroPick === "up" ? above : town.heroPick === "down" ? hero : null;

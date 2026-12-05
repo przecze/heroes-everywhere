@@ -1,5 +1,6 @@
 // View Tutorial Messages on a phone: the hints this tutorial has shown as cards in big text (the
 // original's list window is unreadable there), the newest first, each with its whole text.
+import { TRIM } from "./blocks/palette.ts";
 import { Container, Graphics } from "pixi.js";
 import { WHITE, YELLOW } from "../text.ts";
 import type { Modals } from "./modals.ts";
@@ -23,7 +24,7 @@ export async function mobileTutorialMessages(modals: Modals, messages: { title: 
       const body = bigText(said(m.text.replace(/^\s*\{[^}]*\}\s*/, "").trim()), "medfont", WHITE, 1.5, { wrap: area.w - 24 });
       body.position.set(12, 14 + title.height);
       const h = 24 + title.height + body.height;
-      card.addChild(new Graphics().rect(0, 0, area.w, h).fill({ color: 0, alpha: 0.5 }).stroke({ color: 0xc9a046, width: 1 }), title, body);
+      card.addChild(new Graphics().rect(0, 0, area.w, h).fill({ color: 0, alpha: 0.5 }).stroke({ color: TRIM, width: 1 }), title, body);
       content.addChild(card);
       y += h + 12;
     }

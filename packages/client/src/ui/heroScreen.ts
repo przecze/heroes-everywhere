@@ -1,65 +1,32 @@
 // The original hero screen (HEROSCR4), laid out like the game (positions from VCMI's CHeroWindow).
+import type { PadBinding } from "../pad/index.ts";
 import { heroPortraitHold } from "./heroPortraitHold.ts";
 import { BOXES, HEAD, SKILLS_PART, heroHead, heroSkills } from "./blocks/heroBlocks.ts";
-import { has, lang, said, fallback, fmt, type Text, NONE } from "../i18n/index.ts";
-import { specialtyTexts } from "../i18n/names.ts";
-import {
-  type AdventureAction,
-  type ArtifactRef,
-  type GameData,
-  HERO_INFO,
-  type Hero,
-  SKILLS,
-  stackSkills,
-  type MoraleLuckPart, COMBOS, LOCKED, SLOT, assemblable } from "@heroes/core";
-import { Container, Graphics, Sprite } from "pixi.js";
+import { said, fallback, fmt, type Text, NONE, tr } from "../i18n/index.ts";
+import { type ArtifactRef, type Hero, COMBOS, LOCKED, SLOT } from "@heroes/core";
+import { Container, Graphics, Sprite, Texture } from "pixi.js";
 import { artifactText } from "./artifactText.ts";
-import { parseTxt } from "@heroes/formats";
-import { loadDef, heroPortrait, fetchRes } from "../assets.ts";
+import { loadDef, heroPortrait } from "../assets.ts";
 import { WHITE } from "../text.ts";
 import { redraws } from "./redraw.ts";
-import { DefButton, FingerArea, dragSource, label, loadImagePlayer, slotAt } from "./kit.ts";
+import { extra } from "../settings.ts";
+import { HEROSCR4, partTexture } from "./blocks/windowParts.ts";
+import { DefButton, FingerArea, blankButton, dragSource, label, slotAt } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
-import { YES_NO, textPopup, messageBox } from "./dialogs.ts";
+import { YES_NO, textPopup, messageBox, explain } from "./dialogs.ts";
 import { ArtifactHand, type HandPlace } from "./artifactHand.ts";
 import { setPopupPlayer } from "./creatureInfo.ts";
-import { splitWindow } from "./split.ts";
-import { ArmyClicks } from "./armyClicks.ts";
-import { type StackWindowOptions, stackWindow } from "./stackWindow.ts";
 import { StackGrid } from "./blocks/stackGrid.ts";
 import { gameTexts } from "./highScores.ts";
 import { resolveText, heroClassName, englishLine } from "./gameText.ts";
 import { phoneSized } from "./screen.ts";
 import { mobileHeroScreen } from "./mobileHero.ts";
-import { stackInfo } from "./stackBreakdown.ts";
+import { ARTS, type HeroScreenOptions, SLOT_POS, dismissable, hasTactics, heroSends } from "./heroModel.ts";
+import { askAssemble, assemblesInto, comboOffers, confirmDismiss, heroArmyClicks, noComboOffer } from "./heroShared.ts";
 
-/** The hero window's artifacts panel sits at (-65, -8) from the window (VCMI's CHeroWindow): SLOT_POS and the backpack are the panel's own coordinates. */
-export const ARTS = { x: -65, y: -8 };
-export const SLOT_POS = [
-  [509, 30], [568, 242], [509, 80], [383, 69], [562, 184], [509, 131], [431, 69], [610, 184], [515, 295],
-  [383, 143], [399, 193], [415, 244], [431, 295], [564, 30], [610, 30], [610, 76], [610, 122], [610, 310], [381, 295],
-];
-
-export interface HeroScreenOptions {
-  data: GameData;
-  /** Latest version of the hero (after actions). */
-  hero: () => Hero;
-  send: (a: AdventureAction) => void;
-  /** Called when the state changes, to redraw. */
-  listen: (fn: () => void) => () => void;
-  /** The player's heroes, for the column of portraits that switches between them. */
-  heroes?: () => Hero[];
-  /** The quest log (its button). */
-  questLog?: () => void;
-  /** Morale and luck as the battle would count them, with what they're made of (the right-click texts). */
-  moraleLuck: (h: Hero) => { morale: number; luck: number; moraleParts?: MoraleLuckPart[]; luckParts?: MoraleLuckPart[] };
-  /** A click on the spellbook: the book (its adventure spells). */
-  spellbook?: (h: Hero) => void;
-  /** Whether the hero may be dismissed (not your last hero without a town, nor at sea): else the button is greyed, as VCMI's CHeroWindow. */
-  canDismiss?: (h: Hero) => boolean;
-  /** Why not, said by a tap on the greyed Dismiss (EXTRAS greyedWhy). */
-  dismissWhy?: (h: Hero) => Text | null;
-}
+/** The backpack button's picture: the Endless Bag of Gold's (ARTIFACT.DEF 116), a bag. */
+const BAG_ICON = 116;
 
 export async function heroScreen(modals: Modals, player: number, o: HeroScreenOptions): Promise<void> {
   // Phones get a screen of their own, laid out for big text and fingers.
@@ -74,21 +41,22 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
   win.addChild(shown);
   const status = label(said(""), "smalfont", WHITE, "center", 660);
   status.position.set(7, 562);
+  status.label = "status bar: hover line";
   win.addChild(status);
   const arts = await loadDef("artifact.def");
   // The hero shown: the one opened, or another picked from the column on the right.
   let current = o.hero().id;
   const hero = (): Hero => o.heroes?.().find((x) => x.id === current) ?? o.hero();
+  const sends = heroSends(o);
   /** An artifact picked up (the cursor, with a mouse): a click puts it down (ArtifactHand). */
   const hand: ArtifactHand = new ArtifactHand({
     heroes: () => [hero()],
     artifacts: o.data.artifacts,
-    move: (from, to) => o.send({ type: "equip", hero: hero().id, from: place(from), to: place(to) }),
+    move: (from, to) => sends.equip(hero(), from, to),
     spellbook: () => o.spellbook?.(hero()),
     catapult: async () => void messageBox(modals, (await gameTexts()).general[312] || fallback("The Catapult must be equipped."), player),
     changed: () => void draw(),
   });
-  const place = (p: HandPlace): ArtifactRef => (p.slot !== undefined ? { slot: p.slot } : { backpack: p.backpack });
   /** The hero's own army: a picked stack moves, swaps, merges or splits; picked again, its window. */
   const army = heroArmyClicks(modals, player, o, hero);
   let bagScroll = 0;
@@ -114,8 +82,7 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
         creatures: o.data.creatures,
         clicks: army,
         changed: () => void draw(),
-        info: (slot, count) => ({ count, ...stackSkills(h, o.data.creatures[h.army[slot]?.creature ?? -1]) }),
-        drag: { layer: win, grids: () => [grid], move: (from, to) => o.send({ type: "transfer", heroes: [h.id, h.id], kind: "army", from: { who: 0, slot: from.slot }, to: { who: 0, slot: to.slot } }) },
+        drag: { layer: win, grids: () => [grid] },
       },
     );
     await grid.set(h.army);
@@ -149,16 +116,20 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
           });
           if (a === "yes") {
             // (Its parts are all worn again, but it was the player's own wish: no offer to put it back together.)
-            asking.add(`${h.id}:${art}`);
+            noComboOffer(h.id, art);
             o.send({ type: "disassemble", hero: h.id, slot: ref.slot! });
           }
           return a === "yes";
         });
       c.on("pointerdown", (e) => {
         if (e.button !== 2 || art < 0) return;
-        const text = artifactText(o.data, art, h);
+        const text = artifactText(o.data, art, h, ref);
         // A worn combination can be taken apart from here.
-        if (isWornCombo()) void askDisassemble(text);
+        if (isWornCombo()) return void askDisassemble(text);
+        // A worn part of a set that is all worn: the question to put it together again (the first one may have been
+        // answered No; A player 2026-11-18: a right click on a part "should open the window to assemble it").
+        const combo = ref.slot !== undefined ? assemblesInto(h, art) : undefined;
+        if (combo !== undefined) void askAssemble(modals, player, o, hero, combo);
         else textPopup(text, player, e.global.x, e.global.y);
       });
       artSlots.push({ c, ref });
@@ -175,7 +146,7 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
         if (e.button !== 0 || dragged()) return;
         // Clicking a worn combination with an empty hand offers to take it apart; "No" picks it up as usual.
         if (!hand.held && isWornCombo()) {
-          void askDisassemble(artifactText(o.data, art, h)).then((done) => {
+          void askDisassemble(artifactText(o.data, art, h, ref)).then((done) => {
             if (!done) hand.click(hp, bagAt);
           });
           return;
@@ -226,12 +197,59 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
       quests.onClick = () => o.questLog?.();
       win.addChild(quests);
     }
+    // The whole backpack at once (EXTRAS backpackWindow; the HD mod's and VCMI's backpack window: HotA's own files have
+    // no art for one, tools/hotalod.ts, so it stands on the original's pieces: the message window, the hero screen's own
+    // backpack place under each artifact). A click on one brings it to the front of the row and closes the window; held
+    // with the right button, its text (2026-11-16).
+    if (extra("backpackWindow"))
+      void (async () => {
+      const open = new Container();
+      open.label = "button: Backpack";
+      open.position.set(387, 429);
+      open.addChild(await blankButton(58, 32));
+      const bagIcon = arts.get(0)?.[BAG_ICON];
+      if (bagIcon) open.addChild(Object.assign(new Sprite(bagIcon.texture), { x: 29 - 13 + bagIcon.x * 0.6, y: 16 - 13 + bagIcon.y * 0.6, scale: 0.6 }));
+      open.eventMode = "static";
+      open.cursor = "pointer";
+      const empty = (await partTexture(HEROSCR4, "bagPlace", player)) ?? Texture.EMPTY;
+      open.on("pointertap", () => {
+        const h = hero();
+        const bag = hand.bag(0);
+        const grid = new Container();
+        const PER = 8;
+        const ac = new AbortController();
+        // (Never narrower than a row of five, so a small backpack's window isn't a sliver.)
+        grid.addChild(new Graphics().rect(0, 0, 46 * Math.max(5, Math.min(PER, bag.length)) - 2, 1).fill({ color: 0, alpha: 0.001 }));
+        bag.forEach((b, i) => {
+          const s = new Container();
+          s.position.set((i % PER) * 46, Math.floor(i / PER) * 46);
+          s.addChild(new Sprite(empty));
+          const f = arts.get(0)?.[b.art];
+          if (f) s.addChild(Object.assign(new Sprite(f.texture), { x: f.x, y: f.y }));
+          s.label = `artifact: ${o.data.artifacts[b.art]?.name ?? b.art}`;
+          s.eventMode = "static";
+          s.cursor = "pointer";
+          s.on("pointerdown", (e) => {
+            if (e.button === 2) return void textPopup(artifactText(o.data, b.art, h, { backpack: b.index }), player, e.global.x, e.global.y);
+          });
+          s.on("pointertap", (e) => {
+            if (e.button === 2) return;
+            bagScroll = i;
+            ac.abort();
+            void draw();
+          });
+          grid.addChild(s);
+        });
+        void messageBox(modals, bag.length ? NONE : tr("The backpack is empty."), player, { title: tr("Backpack"), below: bag.length ? grid : undefined, signal: ac.signal });
+      });
+      if (!win.destroyed) win.addChild(open);
+      })();
     // Dismiss the hero (after asking).
-    const dismiss = new DefButton("hsbtns2.def", 454, 429, player).explain(modals, player, () => o.dismissWhy?.(hero()));
+    const dismiss = explain(new DefButton("hsbtns2.def", 454, 429, player), modals, player, () => o.dismissWhy?.(hero()));
     dismiss.onClick = async () => {
       const h = hero();
       if (!(await confirmDismiss(modals, player, h))) return;
-      o.send({ type: "dismiss", hero: h.id });
+      sends.dismiss(h);
       unlisten();
       close();
       resolve();
@@ -239,18 +257,18 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
     // Formation (tight / loose) and Tactics: toggles kept on the hero.
     const formation = (tight: boolean) => {
       const b = new DefButton(tight ? "hsbtns6.def" : "hsbtns7.def", 481, tight ? 483 : 519, player, (hero().tight ?? false) === tight ? [1, 1, 2, 3] : [0, 1, 2, 3]);
-      b.onClick = () => o.send({ type: "heroSettings", hero: hero().id, tight });
+      b.onClick = () => sends.formation(hero(), tight);
       return b;
     };
     const toggles = new Container();
     let splitNow = () => {};
     const drawToggles = () => {
-      dismiss.disabled = o.canDismiss ? !o.canDismiss(hero()) : false;
+      dismiss.disabled = !dismissable(o, hero());
       toggles.removeChildren().forEach((c) => c.destroy({ children: true }));
       toggles.addChild(formation(true), formation(false));
-      if ((hero().skills ?? []).some(([id]) => id === SKILLS.indexOf("tactics"))) {
+      if (hasTactics(hero())) {
         const t = new DefButton("hsbtns8.def", 539, 483, player, hero().noTactics ? [0, 1, 2, 3] : [1, 1, 2, 3]);
-        t.onClick = () => o.send({ type: "heroSettings", hero: hero().id, tactics: !!hero().noTactics });
+        t.onClick = () => sends.tactics(hero());
         toggles.addChild(t);
       }
       // Split: the picked stack into two (the Split Stack window), the new half into the first free place.
@@ -279,6 +297,7 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
         const show = () => {
           current = other.id;
           hand.drop();
+          army.selected = null;
           bagScroll = 0;
           void draw();
         };
@@ -288,13 +307,27 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
       }
     };
     void drawColumn();
+    // (A controller: L1 / R1 the previous and the next of the column's heroes, the owner's notes of 2026-11-16: "L1 / R1
+    // always page whatever the window pages".)
+    const page = (d: number) => {
+      const list = (o.heroes?.() ?? []).slice(0, 8);
+      const i = list.findIndex((h) => h.id === current);
+      if (list.length < 2 || i < 0) return;
+      current = list[(i + d + list.length) % list.length].id;
+      hand.drop();
+      army.selected = null;
+      bagScroll = 0;
+      void draw();
+    };
+    (win as Container & { padKeys?: () => PadBinding[] }).padKeys = () =>
+      (o.heroes?.() ?? []).length > 1 ? [{ button: "l1", label: tr("Previous hero"), act: () => page(-1) }, { button: "r1", label: tr("Next hero"), act: () => page(1) }] : [];
     // The original's keys (VCMI's keyBindingsConfig): S split, D dismiss, T / L tight / loose formation, B Tactics.
     const keys: Record<string, () => void> = {
       s: () => splitNow(),
       d: () => void dismiss.onClick(),
-      t: () => o.send({ type: "heroSettings", hero: hero().id, tight: true }),
-      l: () => o.send({ type: "heroSettings", hero: hero().id, tight: false }),
-      b: () => (hero().skills ?? []).some(([id]) => id === SKILLS.indexOf("tactics")) && o.send({ type: "heroSettings", hero: hero().id, tactics: !!hero().noTactics }),
+      t: () => sends.formation(hero(), true),
+      l: () => sends.formation(hero(), false),
+      b: () => hasTactics(hero()) && sends.tactics(hero()),
     };
     close = modals.show(win, {
       onKey: (k) => {
@@ -305,122 +338,4 @@ export async function heroScreen(modals: Modals, player: number, o: HeroScreenOp
       },
     });
   });
-}
-
-/** HEROSPEC.TXT: two header lines, then per hero: short name, long name, description (tab separated). */
-let specTable: Promise<Text[][]> | null = null;
-let specLang = "";
-export function specialties(): Promise<Text[][]> {
-  if (specLang !== lang()) (specTable = null), (specLang = lang());
-  specTable ??= Promise.all([
-    fetchRes("herospec.txt")
-      .then((b) => parseTxt(b).slice(2))
-      .catch(() => [] as string[][]),
-    hotaTexts(),
-  ]).then(([rows, hota]) => {
-    // HotA's own heroes are past the original's table: their name, tooltip and description from
-    // the HotA mod's English texts (hero.hota.<town>.<key>.specialty.*).
-    for (const [id, info] of Object.entries(HERO_INFO)) {
-      if (rows[Number(id)]?.[0]) continue;
-      const base = Object.keys(hota).find((k) => k.endsWith(`.${info.key}.specialty.name`))?.replace(/\.name$/, "");
-      if (base) rows[Number(id)] = [hota[`${base}.name`] ?? "", hota[`${base}.tooltip`] ?? "", hota[`${base}.description`] ?? ""];
-    }
-    // A language with the packs' names (languages.ts): their name, tooltip and description of each hero's specialty.
-    const l = lang();
-    if (has(l, "names")) {
-      for (const id of Object.keys(HERO_INFO)) {
-        const t = specialtyTexts(Number(id), l);
-        if (t) rows[Number(id)] = [t[0] || rows[Number(id)]?.[0] || "", t[1] || rows[Number(id)]?.[1] || "", t[2] || rows[Number(id)]?.[2] || ""];
-      }
-    }
-    // (In a language with the packs' names their words; English where neither has them.)
-    return rows as Text[][];
-  });
-  return specTable;
-}
-
-/** The HotA mod's English texts (its translation file), or nothing without the mod. */
-let hotaTable: Promise<Record<string, string>> | null = null;
-export function hotaTexts(): Promise<Record<string, string>> {
-  hotaTable ??= fetchRes("english.json")
-    .then((b) => JSON.parse(new TextDecoder().decode(b).replace(/^\s*\/\/.*$/gm, "")) as Record<string, string>)
-    .catch(() => ({}));
-  return hotaTable;
-}
-
-/**
- * A hero's own army: a picked stack moves, swaps, merges or splits; picked again, its window (Dismiss; Upgrade where
- * the place offers one: the Hill Fort). The hero screen, the map's hero widget and the Hill Fort share it.
- */
-export function heroArmyClicks(
-  modals: Modals,
-  player: number,
-  o: Pick<HeroScreenOptions, "data" | "send"> & { moraleLuck?: HeroScreenOptions["moraleLuck"] },
-  hero: () => Hero,
-  upgrade?: (slot: number) => StackWindowOptions["upgrade"],
-): ArmyClicks {
-  const clicks: ArmyClicks = new ArmyClicks({
-    armies: () => [hero().army],
-    move: (from, to, count) => o.send({ type: "transfer", heroes: [hero().id, hero().id], kind: "army", from: { who: 0, slot: from.slot }, to: { who: 0, slot: to.slot }, count }),
-    split: (creature, left, right, minLeft, quick) => splitWindow(modals, player, o.data.creatures[creature], left, right, minLeft, quick),
-    details: (ref) => {
-      const h = hero();
-      const a = h.army[ref.slot];
-      const c = a && o.data.creatures[a.creature];
-      if (!a || !c) return;
-      void stackWindow(modals, player, c, {
-        info: { count: a.count, ...stackInfo(h, c, o.data, o.moraleLuck?.(h)) },
-        upgrade: upgrade?.(ref.slot),
-        // A hero keeps at least one stack.
-        dismiss: h.army.filter((x) => x).length > 1 ? () => o.send({ type: "dismissStack", hero: h.id, slot: ref.slot }) : undefined,
-      });
-    },
-  });
-  return clicks;
-}
-
-/**
- * Combination questions on screen, or answered yes and not yet carried out, by hero and combination
- * (two screens, or one reopened before the state catches up, mustn't ask again).
- */
-const asking = new Set<string>();
-
-/** All the parts of a combination worn: offers to put it together (once per hero and combination while the screen is open). */
-export function comboOffers(modals: Modals, player: number, o: HeroScreenOptions, hero: () => Hero): () => Promise<void> {
-  const asked = new Set<string>();
-  return async () => {
-    const h = hero();
-    const can = assemblable(h);
-    for (const key of asking) if (key.startsWith(`${h.id}:`) && !can.includes(Number(key.slice(key.indexOf(":") + 1)))) asking.delete(key);
-    for (const combo of can) {
-      const key = `${h.id}:${combo}`;
-      if (asked.has(key) || asking.has(key)) continue;
-      asked.add(key);
-      asking.add(key);
-      try {
-        // GENRLTXT 732 (the parts are all here: assemble?) under the combination's own text, with its picture (VCMI's showArtifactAssemblyDialog).
-        const name = o.data.artifacts[combo]?.name ?? "artifact";
-        const line = said(((await gameTexts()).general[732] || englishLine("genrltxt", 732)).replace("%s", name));
-        const pic = (await loadDef("artifact.def").catch(() => null))?.get(0)?.[combo];
-        const a = await messageBox(modals, fmt`${artifactText(o.data, combo, h)}\n\n${line}`, player, {
-          buttons: YES_NO,
-          components: pic ? [{ texture: pic.texture, caption: NONE }] : undefined,
-        });
-        // (Still all worn: the state may have moved on while the question was up.)
-        const now = hero();
-        if (a === "yes" && now.id === h.id && assemblable(now).includes(combo)) o.send({ type: "assemble", hero: h.id, artifact: combo });
-        else asking.delete(key);
-      } catch (e) {
-        asking.delete(key);
-        throw e;
-      }
-    }
-  };
-}
-
-/** Asks before a hero is dismissed (GENRLTXT 22, the original's question). */
-export async function confirmDismiss(modals: Modals, player: number, h: Hero): Promise<boolean> {
-  const question = (await gameTexts()).general[22] || fallback(`Are you sure you want to dismiss ${h.name}?`);
-  const answer = await messageBox(modals, question, player, { buttons: YES_NO });
-  return answer === "yes";
 }

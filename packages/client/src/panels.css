@@ -115,7 +115,8 @@ html.framed :is(.townPanel, .replies, .advMessage) { padding-top: 16px !importan
 :is(.townPanel, .replies, .advMessage, #installCard, #turnNote, #fbForm, #fbPick, .chatPick, .chatPeople, .chatProfile, .chatBoard, .chatAttach)
   :is(button, a.btn):not(.ico):not(.meAv):not(.cell):not(.rep):not(.thread) {
   background: rgba(0, 0, 0, 0.3) !important;
-  color: var(--text) !important;
+  /* A button that carries a meaning in its colour (My notes' step chips) sets --btnText. */
+  color: var(--btnText, var(--text)) !important;
   border: 0 !important;
   border-radius: 0 !important;
   box-shadow: inset 1px 1px 0 var(--bevelHi), inset -1px -1px 0 #000, 0 0 0 1px #000 !important;
@@ -165,8 +166,22 @@ html.framed :is(.townPanel, .replies, .advMessage) { padding-top: 16px !importan
   color: var(--text) !important;
   padding: 1px 8px !important;
 }
-.myNotes :is(.st-waiting, .st-working, .st-askp, .st-asko, .st-bump, .st-answered, .st-live) { color: var(--gold) !important; }
-.myNotes :is(.st-dropped, .st-sent, .st-deploy, .st-askx) { color: var(--muted) !important; }
+/* Each step its own colour, so what is fixed shows at a glance: live green, waiting for the deploy blue, being worked
+   on gold, still open plain, closed or parked grey. */
+.myNotes :is(.st-live, .st-askx) { color: #8fd27a !important; }
+.myNotes .st-live::before, .myNotes .st-askx::before { content: "✓ "; }
+.myNotes .st-deploy { color: #9fd0ff !important; }
+.myNotes :is(.st-working, .st-partial, .st-askp, .st-bump, .st-answered) { color: var(--gold) !important; }
+.myNotes :is(.st-waiting, .st-sent, .st-asko) { color: var(--text) !important; }
+.myNotes :is(.st-dropped, .st-parked) { color: var(--muted) !important; }
+.myNotes .stSum { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.myNotes .stSum button.st { min-height: 40px; min-width: 0 !important; font: inherit; font-size: 15px; cursor: pointer; padding: 0 8px !important; }
+.myNotes .stSum .st-live { --btnText: #8fd27a; } .myNotes .stSum .st-deploy { --btnText: #9fd0ff; }
+.myNotes .stSum :is(.st-working, .st-partial, .st-answered) { --btnText: var(--gold); }
+.myNotes .stSum :is(.st-dropped, .st-parked) { --btnText: var(--muted); }
+/* The counts row is the step filter: the step's own list stays for an older layout without it. */
+.myNotes .stSum ~ .noteFilters select[data-f="st"] { display: none; }
+.myNotes .stSum button.st.on { box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 var(--gold), 0 0 0 1px var(--gold) !important; }
 .myNotes .answer { border-left: 0; background: var(--recess); box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 var(--bevelHi); }
 .chatPanel .inviteBar, .chatPanel .replyBar { background: var(--recess) !important; border: 0 !important; border-radius: 0 !important; box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 var(--bevelHi); color: var(--gold); }
 .chatPanel .inviteBar { color: var(--gold); }
@@ -258,3 +273,15 @@ html.framed .chatPanel .chatPeople, html.framed .chatPanel .chatProfile, html.fr
 /* A battle on a touch screen stands on the game's leather to the screen's edges, as its rooms do (battle/view.ts
    placeGround): never black bars beside the canvas (2026-10-26). */
 html.framed body.coarse.inBattle { background: var(--menu-bg) repeat; }
+
+/* The owner's invite and Add a device dialogs (feedback/dialogs.ts): classes, not style attributes (no inline style
+   under the page's Content-Security-Policy, securityHeaders.ts). */
+.dlgField { font: inherit; font-size: 18px; padding: 10px; width: 100%; box-sizing: border-box; margin: 6px 0; }
+.dlgBtn { font: inherit; font-size: 18px; padding: 12px 18px; margin: 4px; min-height: 48px; }
+.dlgGap { margin: 6px 0; }
+.dlgMsg { min-height: 1.2em; margin: 6px 0; }
+.dlgMsg.bad { color: #e88; }
+.deviceCode { font-size: 34px; letter-spacing: 0.25em; color: var(--gold); margin: 0 0 6px; }
+.deviceDim { opacity: 0.7; }
+.deviceMsg { min-height: 1.2em; margin: 0 0 4px; }
+.deviceQr { background: #fff; display: inline-block; padding: 6px; }

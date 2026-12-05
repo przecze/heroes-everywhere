@@ -3,7 +3,7 @@
 // "Name, Level N Class", the portrait's box, the five small boxes under the banner: specialty, experience, spell
 // points, morale, luck), the eight skills in the same small boxes, and the primary skills' column between the two
 // heroes. Each picture explains itself as on the desktop (a tap: its text; held: the popup).
-import { type Hero, effectivePrimary, experienceForLevel, maxMana } from "@heroes/core";
+import { type Hero, type MoraleLuckPart, effectivePrimary, experienceForLevel, maxMana } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { heroPortrait, loadDef, specialtyIcon } from "../../assets.ts";
 import { WHITE } from "../../text.ts";
@@ -11,7 +11,7 @@ import { label, smallFont } from "../kit.ts";
 import { type Modals } from "../modals.ts";
 import { infoArea } from "../dialogs.ts";
 import { heroClassName, moraleLuckText, resolveText, textTable } from "../gameText.ts";
-import { specialties } from "../heroScreen.ts";
+import { specialties } from "../heroShared.ts";
 import { heroPortraitHold } from "../heroPortraitHold.ts";
 import { skillInfo } from "../skillHelp.ts";
 import { tr, said, type Text, fmt, NONE } from "../../i18n/index.ts";
@@ -41,7 +41,7 @@ function tapArea(modals: Modals, player: number, parent: Container, x: number, y
  * One hero's head as the exchange's: `who` 0 the first hero's half (banner, then the portrait), 1 the second's
  * (the portrait, then the banner). A tap on the portrait: `onPortrait` (that hero's screen).
  */
-export async function exchangeHead(modals: Modals, player: number, h: Hero, who: 0 | 1, moraleLuck: { morale: number; luck: number }, onPortrait?: () => void): Promise<Container> {
+export async function exchangeHead(modals: Modals, player: number, h: Hero, who: 0 | 1, moraleLuck: { morale: number; luck: number; moraleParts?: MoraleLuckPart[]; luckParts?: MoraleLuckPart[] }, onPortrait?: () => void): Promise<Container> {
   const c = new Container();
   c.label = "hero: exchange head";
   const P = TRADE3.parts;
@@ -104,9 +104,9 @@ export async function exchangeHead(modals: Modals, player: number, h: Hero, who:
     return t ? { texture: t, caption: NONE } : null;
   };
   icon(mrl?.get(0)?.[moraleLuck.morale + 3]?.texture, 3);
-  tapArea(modals, player, c, bx(3), by, BOX.w, BOX.h, () => moraleLuckText(true, moraleLuck.morale), frame("imrl82.def", moraleLuck.morale));
+  tapArea(modals, player, c, bx(3), by, BOX.w, BOX.h, () => moraleLuckText(true, moraleLuck.morale, moraleLuck.moraleParts), frame("imrl82.def", moraleLuck.morale));
   icon(lck?.get(0)?.[moraleLuck.luck + 3]?.texture, 4);
-  tapArea(modals, player, c, bx(4), by, BOX.w, BOX.h, () => moraleLuckText(false, moraleLuck.luck), frame("ilck82.def", moraleLuck.luck));
+  tapArea(modals, player, c, bx(4), by, BOX.w, BOX.h, () => moraleLuckText(false, moraleLuck.luck, moraleLuck.luckParts), frame("ilck82.def", moraleLuck.luck));
   return block(c, "exchangeHead");
 }
 

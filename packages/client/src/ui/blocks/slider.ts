@@ -6,10 +6,14 @@ import { loadDef } from "../../assets.ts";
 import { DefButton } from "../kit.ts";
 import { screenSize } from "../screen.ts";
 import { block } from "./block.ts";
+import type { PadBinding } from "../../pad/index.ts";
+import { tr } from "../../i18n/index.ts";
 
 export class Slider extends Container {
   private readonly w: number;
   private readonly thumb = new Sprite();
+  /** A controller's buttons drive it (padKeys): the d-pad's focus never stops on its arrows, knob or track. */
+  readonly padDriven = true;
   private max = 0;
   private blocked = false;
   private readonly arrows: DefButton[];
@@ -39,6 +43,8 @@ export class Slider extends Container {
     });
     const less = new DefButton("igpcrdiv.def", 0, 0, -1, [0, 1, 1, 1]);
     const more = new DefButton("igpcrdiv.def", w - 16, 0, -1, [2, 3, 3, 3]);
+    less.label = "button: Fewer";
+    more.label = "button: More";
     less.onClick = () => this.set(this.value - 1, true);
     more.onClick = () => this.set(this.value + 1, true);
     // The arrows' finger reach grows outwards, not over the track's ends (it took the taps meant for "all of them").
@@ -87,6 +93,38 @@ export class Slider extends Container {
   }
 
   /** All the way (Max). */
+  /**
+   * A controller on the window it is in (pad/, hotaPad gathers every shown component's `padKeys`): ⬅ / ➡ step it, a
+   * step that grows while held (one, then fives, then tenths: Songs of Conquest's held d-pad), L1 / R1 to its ends.
+   */
+  padKeys(): PadBinding[] {
+    if (this.blocked || !this.max) return [];
+    const go = (d: -1 | 1) => () => {
+      const now = performance.now();
+      this.held = now - this.heldAt < 400 && d === this.heldDir ? this.held + 1 : 0;
+      this.heldAt = now;
+      this.heldDir = d;
+      const step = this.held < 6 ? 1 : this.held < 14 ? Math.max(1, Math.round(this.max / 40)) : Math.max(1, Math.round(this.max / 10));
+      this.set(this.value + d * step, true);
+    };
+    const preset = (d: -1 | 1) => {
+      const marks = [...new Set([0, 1, Math.round(this.max / 2), this.max - 1, this.max])].filter((m) => m >= 0 && m <= this.max).sort((a, b) => a - b);
+      return (d < 0 ? marks.reverse().find((m) => m < this.value) : marks.find((m) => m > this.value)) ?? this.value;
+    };
+    return [
+      { button: "left", label: tr("Fewer"), act: go(-1), repeat: true, near: "button: Fewer", place: "before" },
+      { button: "right", label: tr("More"), act: go(1), repeat: true, near: "button: More", place: "after" },
+      // (Songs of Conquest's split, in the owner's notes of 2026-11-16: "L1 / R1 jump between presets 1, half and all"; they
+      // went straight to the two ends, the owner 2026-11-21: "L1 R1 is for quick changing of the scroll bar and D-pad for
+      // more fine-grained".)
+      { button: "l1", label: tr("Fewer"), act: () => this.set(preset(-1), true), near: "button: Fewer", place: "edge" },
+      { button: "r1", label: tr("More"), act: () => this.set(preset(1), true), near: "button: More", place: "edge" },
+    ];
+  }
+  private held = 0;
+  private heldAt = 0;
+  private heldDir = 0;
+
   toMax() {
     if (!this.blocked) this.set(this.max, true);
   }

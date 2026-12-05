@@ -16,8 +16,8 @@ const res = async (name: string) => {
   return new Uint8Array(await r.arrayBuffer());
 };
 
-/** The player's language, from the page (connection.ts). */
-const language = new URL(self.location.href).searchParams.get("lang") ?? "en";
+/** The player's language, from the page (connection.ts); the page says when it's switched (relang below). */
+let language = new URL(self.location.href).searchParams.get("lang") ?? "en";
 
 async function loadMap(file: string) {
   // A campaign scenario: the map inside the .h3c from the game's archives.
@@ -63,7 +63,24 @@ const serverReady = () =>
 // Messages are handled strictly in order, even though some (map loading) are async; one that
 // fails doesn't stop the ones after it.
 let queue = Promise.resolve();
-onmessage = (e: MessageEvent<{ msg: ClientMessage; seat?: number }>) => {
+/**
+ * The page's language switched: the game's names (creatures, heroes, spells, artifacts, buildings) and so the messages
+ * made here from now on follow it. (They stayed in the language the page opened with: a Polish game's battles and finds
+ * in English after a switch, the owner's notes 2026-11-07.)
+ */
+async function relang(to: string) {
+  language = to;
+  const server = await serverReady();
+  await loadReleaseNames(language);
+  localizeCreatures(server.gameData.creatures, language);
+  localizeNames(server.gameData, language);
+}
+onmessage = (e: MessageEvent<{ msg: ClientMessage; seat?: number; lang?: string }>) => {
+  const to = e.data.lang;
+  if (to) {
+    queue = queue.then(() => relang(to)).catch((err) => console.error("game server: language", err));
+    return;
+  }
   queue = queue.then(async () => (await serverReady()).handle(e.data.msg, e.data.seat)).catch((err) => {
       console.error("game server:", err);
       postMessage({ msg: { t: "error", message: "The game's files didn't load: check the connection and try again." } });

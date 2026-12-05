@@ -5,7 +5,7 @@
 import { decodePcx } from "@heroes/formats";
 import { fetchRes } from "../assets.ts";
 import { tr } from "../i18n/index.ts";
-import { showMenuView } from "./layers.ts";
+import { showMenuView } from "./menuViews.ts";
 
 /**
  * The original's dialog texture (DIBOXBCK), as the game's message boxes have it: set once on the page

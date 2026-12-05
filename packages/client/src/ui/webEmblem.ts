@@ -4,6 +4,7 @@
 // into it as BEGIN is, in the title font, and after them the three ways it is played (a desktop, a phone held
 // sideways, one held upright) engraved the same way, as little pixel pictures in the game's own size (the owner,
 // 2026-10-26: prettier, in the game's style, not basic vector icons).
+import { keepText } from "../kept.ts";
 import { Container, Sprite, Texture } from "pixi.js";
 import { textureCanvas } from "../assets.ts";
 import { textTexture, YELLOW, loadFont } from "../text.ts";
@@ -204,7 +205,7 @@ function rememberForSplash(texture: Texture) {
   remembered = true;
   try {
     const canvas = texture.source.resource as HTMLCanvasElement;
-    if (canvas?.toDataURL) localStorage.setItem("heroes.splashEmblem", JSON.stringify({ src: canvas.toDataURL("image/png"), w: canvas.width }));
+    if (canvas?.toDataURL) keepText("heroes.splashEmblem", JSON.stringify({ src: canvas.toDataURL("image/png"), w: canvas.width }));
   } catch {
     // (No storage: the splash goes without it.)
   }

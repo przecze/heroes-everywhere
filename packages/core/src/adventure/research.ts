@@ -11,7 +11,7 @@ import { randInt } from "../rng.ts";
 import { SPELL, type SpellInfo } from "../spells.ts";
 import { guildLevel, guildMayRoll, guildOdds } from "./magic.ts";
 import { TOWNS } from "../townData.ts";
-import { B } from "./town.ts";
+import { B } from "./buildings.ts";
 import type { AdventureState, AdvObject } from "./types.ts";
 
 /** Resources per research of a spell of this level: wood, mercury, ore, sulfur, crystal, gems, gold. */

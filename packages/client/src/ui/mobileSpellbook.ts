@@ -11,7 +11,8 @@ import { loadDef, loadImage } from "../assets.ts";
 import { YELLOW } from "../text.ts";
 import { DefButton, label } from "./kit.ts";
 import { type Modals } from "./modals.ts";
-import { type SpellbookOptions, SCHOOL_RANK, TAB_AREA, TAB_FRAME, bookOrder, lastOpen, loadSchoolBorders, spellBorder } from "./spellbook.ts";
+import { type SpellbookOptions, TAB_AREA, TAB_FRAME, bookSpells, lastOpen, spellBorder, tapSays, turnTo } from "./spellbookModel.ts";
+import { loadSchoolBorders } from "./blocks/schoolBorders.ts";
 import { openPage } from "./mobilePage.ts";
 import { screenSize } from "./screen.ts";
 import { SPELBACK, partTexture } from "./blocks/windowParts.ts";
@@ -19,6 +20,7 @@ import { consumeLongPress } from "../touch.ts";
 import { tr, said, fmt, NONE } from "../i18n/index.ts";
 import { settings } from "../settings.ts";
 import { playOnce } from "./video.ts";
+import { wheelSteps } from "./blocks/listView.ts";
 
 /** Ink on the parchment. */
 const INK = [62, 36, 12] as const;
@@ -77,7 +79,7 @@ export async function mobileSpellbook(modals: Modals, player: number, o: Spellbo
     }
     const pagesShown = upright ? 1 : 2;
     const per = 6 * pagesShown;
-    const spells = o.spells.filter((sp) => o.isCombat(sp) === combat && (school === "all" || sp.schools.includes(school))).sort(bookOrder);
+    const spells = bookSpells(o, combat, school);
     const pages = Math.max(1, Math.ceil(spells.length / per));
     pageNo = Math.max(0, Math.min(pageNo, pages - 1));
     memory.school = school;
@@ -106,7 +108,10 @@ export async function mobileSpellbook(modals: Modals, player: number, o: Spellbo
       const cost = label(said(String(o.cost(sp))), "medfont", why ? INK_OFF : YELLOW, "center", 30);
       cost.position.set(78 - 6 - cost.width, 65 - 4 - cost.height);
       c.addChild(cost);
-      const name = label(said(sp.name), "medfont", why ? INK_OFF : INK, "center", 86);
+      // (A word too long for the cell, Forgetfulness, drawn smaller rather than cut at both ends.)
+      const word = !sp.name.includes(" ") ? label(said(sp.name), "medfont", why ? INK_OFF : INK) : null;
+      const name = word && word.width > 86 ? word : label(said(sp.name), "medfont", why ? INK_OFF : INK, "center", 86);
+      if (name === word) name.scale.set(86 / name.width);
       name.position.set(Math.round(39 - name.width / 2), 66);
       c.addChild(name);
       c.eventMode = "static";
@@ -120,8 +125,8 @@ export async function mobileSpellbook(modals: Modals, player: number, o: Spellbo
       });
       c.on("pointertap", (e) => {
         if (e.button !== 0 || swiped || consumeLongPress()) return;
-        if (o.wrongKind?.(sp)) return o.onMessage(o.describe(sp));
-        if (why) return o.onMessage(why);
+        const says = tapSays(o, sp, why);
+        if (says !== null) return o.onMessage(says);
         chosen = sp;
         page.close();
       });
@@ -148,7 +153,12 @@ export async function mobileSpellbook(modals: Modals, player: number, o: Spellbo
       }
     });
     book.on("pointerupoutside", () => (from = null));
-    book.on("wheel", (e) => e.deltaY && turn(e.deltaY > 0 ? 1 : -1));
+    // (A page a notch; a touchpad's many small events summed to the same: blocks/listView.ts.)
+    const pageSteps = wheelSteps();
+    book.on("wheel", (e) => {
+      const n = pageSteps(e);
+      if (n) turn(n > 0 ? 1 : -1);
+    });
     // The page corners (the book's, at 97, 77 and 487, 72; upright both on the one page).
     for (const [tex, d, x, y] of [[cornerL, -1, upright ? 316 : 97, 77], [cornerR, 1, 487, 72]] as const) {
       if (!tex || (d < 0 ? pageNo <= 0 : pageNo >= pages - 1)) continue;
@@ -175,7 +185,7 @@ export async function mobileSpellbook(modals: Modals, player: number, o: Spellbo
     for (const [sc, dy] of TAB_AREA)
       area(546, 92 + dy, 52, 50, `${sc} spells`, () => {
         if (sc === school) return;
-        const d = SCHOOL_RANK[school] < SCHOOL_RANK[sc] ? -1 : 1;
+        const d = turnTo(school, sc);
         school = sc;
         pageNo = 0;
         draw();

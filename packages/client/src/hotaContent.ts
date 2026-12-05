@@ -1,10 +1,11 @@
 // Whether this server has HotA's own content to draw (the HotA mod's files: its towns, creatures, objects). A server
 // without it (the open-source release started from the original game alone) plays without HotA's content by
 // itself: random maps are made without it and the New Game screens start with it off, locked.
+import { CACHE } from "./offlineStore.ts";
 /** A file only the HotA mod has (Bulwark's Yeti dwelling). */
 const PROBE = "/res/avgyeti0.def";
 /** The service worker's cache of game files (public/sw.js). */
-const GAME_CACHE = "heroes-game-files-v1";
+const GAME_CACHE = CACHE.game;
 let there: boolean | undefined;
 let asked: Promise<boolean> | undefined;
 

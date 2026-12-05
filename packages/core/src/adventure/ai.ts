@@ -1,66 +1,42 @@
 // Adventure map AI. It plays only through applyAdventureAction, like a human player would.
-import { BANKS } from "../bankData.ts";
 import { SPELL_SCROLL } from "./artifacts.ts";
-import { COMBOS, LOCKED, SLOT, assemblable, comboFit, hasBonus, slotsOf } from "./artifacts.ts";
-import { Refusal } from "../refusal.ts";
+import { COMBOS, LOCKED, SLOT, assemblable, comboFit, slotsOf } from "./artifacts.ts";
 import { mapData } from "./objects.ts";
-import { type PathNode, airshipStop, boatAt as anyBoatAt, findPaths, isAirship, isStop, mapPathTo } from "./movement.ts";
-import { type AdventureAction, type AdventureEvent, GRAIL_ARTIFACT, abandonedMine, allied, applyAdventureAction, battleFor, canAct, cannotBuildBoat, cannotDig, isAirshipYard, dwellingCreatures, dwellingPrice, heroesOf, mapHeroesOf } from "./rules.ts";
+import { type PathNode, airshipStop, boatAt as anyBoatAt, findPaths, isAirship, mapPathTo } from "./movement.ts";
+import { type AdventureAction, type AdventureEvent, GRAIL_ARTIFACT, allied, battleFor, canAct, cannotBuildBoat, cannotDig, isAirshipYard, dwellingCreatures, dwellingPrice, heroesOf, mapHeroesOf } from "./rules.ts";
 import { B, addToStacks, affordableCount, garrisonHero, visitingHero } from "./town.ts";
-import { type Quest, questDone, questExpired } from "./quests.ts";
-import { scriptQuestReady, scriptedQuest } from "./scripts.ts";
-import { type AdventureState, type AdvObject, type ArmySlot, type Hero, Obj } from "./types.ts";
-import { aiSeesAll, bridged, onView } from "./aiView.ts";
-import { type World, MONOLITH_ONE_WAY_ENTRANCE, MONOLITH_TWO_WAY, SUBTERRANEAN_GATE, isRevealed, teleportExits, tileSpan, visitTile, Terrain } from "./world.ts";
+import type { Quest } from "./quests.ts";
+import { type AdventureState, type AdvObject, type Hero, Obj } from "./types.ts";
+import { aiSeesAll, onView } from "./aiView.ts";
+import { type World, MONOLITH_ONE_WAY_ENTRANCE, MONOLITH_TWO_WAY, SUBTERRANEAN_GATE, isRevealed, teleportExits, visitTile, Terrain } from "./world.ts";
 import { buyBook, fits, manageTowns, recruitAll, upgradeAll } from "./aiTowns.ts";
-import { GOAL_WORTH, LOSS_WEIGHT, type NearGrid, UNBEATABLE, aiGoal, artifactWorth, completes, goalGuards, goalSavings, guardedLoot, mapHasWater, nearGrid, objectValue, objectWorth, odds, useService, worthSaving } from "./aiWorth.ts";
+import { GOAL_WORTH, type NearGrid, UNBEATABLE, aiGoal, artifactWorth, completes, goalGuards, goalSavings, guardedLoot, nearGrid, objectValue, odds, useService, worthSaving } from "./aiWorth.ts";
 import { traitsOf } from "./aiPersonality.ts";
 import { WORTH, aiEnv } from "./aiValues.ts";
 import { engineOf, inRollout, searchStop } from "./aiSearch.ts";
-import { guarded, keptMain } from "./aiRoles.ts";
+import { guarded } from "./aiRoles.ts";
 import { freshTurn } from "./fresh/index.ts";
-import { diary, diaryAction, diaryMove, diaryOpen, diaryStays } from "./aiDiary.ts";
-import { army, boldness, calledTo, canBeat, carriesArmy, ferries, holdsTown, townCalls, homeDefence, inReach, leaveGuard, contested, leavesTownsOpen, power, SANCTUARY, safeStop, desperateFor, strongerEnemies, threatened } from "./aiThreat.ts";
+import { planTurn } from "./plan/index.ts";
+import { diary, diaryMove, diaryOpen, diaryStays } from "./aiDiary.ts";
+import { army, calledTo, canBeat, carriesArmy, ferries, holdsTown, townCalls, homeDefence, inReach, leaveGuard, leavesTownsOpen, power, SANCTUARY, safeStop, desperateFor, strongerEnemies, threatened } from "./aiThreat.ts";
+import { act } from "./aiAct.ts";
+import { marchOn } from "./aiMarch.ts";
+import { bestAndRest, landRegions, seaBoatAt, seaWorth } from "./aiMap.ts";
+import { mainHero } from "./aiRoles.ts";
+import { heroPrize, leaderBonus } from "./aiThreat.ts";
+import { GRAIL_WORTH } from "./aiValues.ts";
 import { castForKnowledge, scuttleBoat, doorToward, portalForTroops, portalHome, castToReach, castToGetOut, doorOver } from "./aiSpells.ts";
 
-/** The boats the AI sails (HotA's airships are weighed apart: see bestFlight). */
-export const seaBoatAt = (w: World, s: AdventureState, i: number) => {
-  const b = anyBoatAt(w, s, i);
-  return b && !isAirship(b) ? b : undefined;
-};
-
 export { RESOURCE_VALUE } from "./aiValues.ts";
-
-/**
- * The AI's actions the rules turned down, by kind and reason ("recruit: Not enough resources.").
- * Each one is the AI and the rules disagreeing about what's allowed; the simulations list them.
- */
-export const aiRefusals = new Map<string, number>();
-
-export function act(s: AdventureState, w: World, player: number, action: AdventureAction): AdventureEvent[] | null {
-  // (The game just ended in the middle of the turn, a town taken or a battle won: nothing more to do.)
-  if (s.winner !== undefined) return null;
-  try {
-    // (On the computer's view, the move goes to the real game: aiView.ts.)
-    const out = bridged(s, action, player) ?? applyAdventureAction(s, w, action, player);
-    diaryAction(s, w, player, action);
-    return out;
-  } catch (e) {
-    // (Not a Refusal: an error inside the rules, a bug; its kind leads the key.)
-    const bug = e instanceof Refusal ? "" : `BUG ${e instanceof Error ? e.name : "throw"} `;
-    const key = `${bug}${action.type}: ${(e instanceof Error ? e.message : String(e)).replace(/\d+/g, "#")}`;
-    aiRefusals.set(key, (aiRefusals.get(key) ?? 0) + 1);
-    diary(s, player, `refused: ${key}`);
-    return null;
-  }
-}
-
-/** The player's strongest hero: the one the others feed troops to. */
-/** What the Grail is worth digging up (its town building: 5000 gold a day, faster growth). */
-export const GRAIL_WORTH = WORTH.grail;
+// (Moved out 2026-11-04; still here for fresh/ and the package's users.)
+export { act, aiRefusals } from "./aiAct.ts";
+export { landRegions, locked, seaBoatAt, whirlpoolWorth } from "./aiMap.ts";
+export { mainHero } from "./aiRoles.ts";
+export { heroPrize, leaderBonus } from "./aiThreat.ts";
+export { GRAIL_WORTH } from "./aiValues.ts";
 
 /** Where the Grail lies once this player has visited every obelisk (the puzzle map shows it whole), or -1. */
-function knownGrail(s: AdventureState, w: World, player: number): number {
+export function knownGrail(s: AdventureState, w: World, player: number): number {
   const g = s.grail;
   if (!g || g.found) return -1;
   const obelisks = s.objects.filter((o) => o.type === 57).length;
@@ -72,15 +48,9 @@ const graveUnder = (s: AdventureState, w: World, h: Hero) => {
   const o = s.objects[w.visitBy[w.index(h.x, h.y, h.z)] - 1];
   return o && !o.removed && o.type === 212 && o.subid === 1001 ? o : undefined;
 };
-const atKnownGrail = (s: AdventureState, w: World, h: Hero) => h.boat === undefined && knownGrail(s, w, h.owner) === w.index(h.x, h.y, h.z) && knownGrail(s, w, h.owner) >= 0;
+export const atKnownGrail = (s: AdventureState, w: World, h: Hero) => h.boat === undefined && knownGrail(s, w, h.owner) === w.index(h.x, h.y, h.z) && knownGrail(s, w, h.owner) >= 0;
 
-function mainHero(s: AdventureState, w: World, player: number): Hero | undefined {
-  const best = heroesOf(s, player).sort((a, b) => power(w, b) - power(w, a))[0];
-  return engineOf(s, player) === "roles" ? keptMain(s, w, player, best) : best;
-}
-export { mainHero };
 
-/** Does `main` have room for at least one of `other`'s stacks? */
 function canTake(main: Hero, other: Hero): boolean {
   // (Something to hand over: a hero keeps one creature to travel with, so a lone one has nothing; it met the main hero a dozen times a day.)
   if (other.army.reduce((n, a) => n + (a?.count ?? 0), 0) <= 1) return false;
@@ -175,308 +145,12 @@ function wearBest(s: AdventureState, w: World, player: number, h: Hero) {
 }
 
 /** Stacks of one creature in two slots (an upgraded stack beside its kin) joined, freeing a slot, as a player would. */
-function mergeStacks(s: AdventureState, w: World, player: number, h: Hero) {
+export function mergeStacks(s: AdventureState, w: World, player: number, h: Hero) {
   for (let i = 0; i < h.army.length; i++) {
     const kind = h.army[i]?.creature;
     if (kind === undefined) continue;
     for (let j = i + 1; j < h.army.length; j++)
       if (h.army[j]?.creature === kind) tryAct(s, w, player, { type: "transfer", heroes: [h.id, h.id], kind: "army", from: { who: 0, slot: j }, to: { who: 0, slot: i } });
-  }
-}
-
-/** The land's walkable stretches: each tile's region (-1: water, rock, blocked), neighbours joined. */
-const regionsOf = new WeakMap<World, Int32Array>();
-export function landRegions(w: World): Int32Array {
-  const known = regionsOf.get(w);
-  if (known) return known;
-  const region = landRegionsNow(w);
-  regionsOf.set(w, region);
-  return region;
-}
-function landRegionsNow(w: World): Int32Array {
-  const n = w.levels * w.size * w.size;
-  const region = new Int32Array(n).fill(-1);
-  const open = (i: number) => i >= 0 && w.map.tiles[i]?.terrain !== Terrain.WATER && !w.blocked(i);
-  let id = 0;
-  for (let i = 0; i < n; i++) {
-    if (region[i] >= 0 || !open(i)) continue;
-    const queue = [i];
-    region[i] = id;
-    while (queue.length) {
-      const j = queue.pop()!;
-      const x = j % w.size;
-      const y = Math.floor(j / w.size) % w.size;
-      const z = Math.floor(j / (w.size * w.size));
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const k = w.index(x + dx, y + dy, z);
-          if (k >= 0 && region[k] < 0 && open(k)) (region[k] = id), queue.push(k);
-        }
-    }
-    id++;
-  }
-  return region;
-}
-
-/** What the objects in the water within ten tiles of a boat are worth to the hero (each counted at most 5000). */
-function seaWorth(s: AdventureState, w: World, h: Hero, boat: AdvObject, enemies: Hero[]): number {
-  // (Only the boat's own stretch of water: what lies past a whirlpool counts through the whirlpool's
-  // worth, troops lost on the way and all. Counted in full, a hero boarded for it, found the whirlpool
-  // not worth its toll from the deck, landed, and boarded again, day after day.)
-  const sea = seaRegions(w);
-  const home = sea[w.index(boat.x, boat.y, boat.z)];
-  const values: number[] = [];
-  for (const o of s.objects) {
-    if (o.removed || o.type === Obj.BOAT || o.z !== boat.z || tileSpan(o, boat) > 10) continue;
-    const gate = visitTile(w, o);
-    if (gate < 0 || w.map.tiles[gate]?.terrain !== Terrain.WATER || (home >= 0 && sea[gate] !== home)) continue;
-    values.push(Math.max(0, Math.min(5000, objectValue(s, w, h, o, enemies))));
-  }
-  return bestAndRest(values);
-}
-/**
- * What a switch between land and water opens: the best thing there, and a share of the rest. (Summed in
- * full, the shore and the sea each looked better from the other side than the one target the hero then
- * picked there: it landed, boarded, landed again, a day's walk spent on each.)
- */
-function bestAndRest(values: number[]): number {
-  const best = Math.max(0, ...values);
-  return best + 0.3 * (values.reduce((a, v) => a + v, 0) - best);
-}
-
-/** The water's stretches, as landRegions the land's: each tile's sea (-1: land). */
-const seasOf = new WeakMap<World, Int32Array>();
-function seaRegions(w: World): Int32Array {
-  const known = seasOf.get(w);
-  if (known) return known;
-  const n = w.levels * w.size * w.size;
-  const sea = new Int32Array(n).fill(-1);
-  const wet = (i: number) => i >= 0 && w.map.tiles[i]?.terrain === Terrain.WATER;
-  let id = 0;
-  for (let i = 0; i < n; i++) {
-    if (sea[i] >= 0 || !wet(i)) continue;
-    const queue = [i];
-    sea[i] = id;
-    while (queue.length) {
-      const j = queue.pop()!;
-      const [x, y, z] = [j % w.size, Math.floor(j / w.size) % w.size, Math.floor(j / (w.size * w.size))];
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const k = w.index(x + dx, y + dy, z);
-          if (k >= 0 && sea[k] < 0 && wet(k)) (sea[k] = id), queue.push(k);
-        }
-    }
-    id++;
-  }
-  seasOf.set(w, sea);
-  return sea;
-}
-
-/**
- * A whirlpool, when it lets out into other water than this (the same water is sailed to instead):
- * what lies within six tiles of the way out (each counted at most 5000, the exits' mean), less half
- * of the weakest stack, which the sea takes (nothing with the Sea Captain's Hat).
- */
-export function whirlpoolWorth(s: AdventureState, w: World, h: Hero, o: AdvObject, enemies: Hero[]): number {
-  const exits = s.objects.filter((x) => !x.removed && x.type === Obj.WHIRLPOOL && x !== o);
-  const sea = seaRegions(w);
-  const from = visitTile(w, o);
-  if (!exits.length || from < 0) return 0;
-  let worth = 0;
-  for (const e of exits) {
-    const to = visitTile(w, e);
-    if (to < 0 || sea[to] === sea[from]) continue;
-    for (const x of s.objects) {
-      if (x.removed || x.type === Obj.WHIRLPOOL || x.type === Obj.BOAT || x.z !== e.z || tileSpan(x, e) > 6) continue;
-      worth += Math.max(0, Math.min(5000, objectValue(s, w, h, x, enemies))) / exits.length;
-    }
-  }
-  if (!worth || hasBonus(h, "WHIRLPOOL_PROTECTION")) return worth;
-  const weakest = h.army.filter((x): x is ArmySlot => !!x).sort((a, b) => a.count * (w.creatures[a.creature]?.hp ?? 1) - b.count * (w.creatures[b.creature]?.hp ?? 1))[0];
-  const lost = weakest && weakest.count > 1 ? Math.ceil(weakest.count / 2) * (w.creatures[weakest.creature]?.aiValue ?? 0) : 0;
-  return worth - lost * LOSS_WEIGHT;
-}
-
-/**
- * With three or more sides left, the leading rival (towns and armies) is worth more to beat: the
- * others gang up on it, as players do, instead of picking off the weakest while the leader runs away.
- */
-const leaderCache = new WeakMap<AdventureState, { key: string; leader: number }>();
-export function leaderBonus(s: AdventureState, w: World, player: number, owner: number): number {
-  if (owner < 0 || owner === player || allied(s, owner, player)) return 1;
-  const key = `${s.day}:${player}`;
-  let c = leaderCache.get(s);
-  if (!c || c.key !== key) {
-    const score = new Map<number, number>();
-    for (const p of s.players) if (p.alive && p.color !== player && !allied(s, p.color, player)) score.set(p.color, 0);
-    for (const o of s.objects) if (o.town && !o.removed && score.has(o.owner)) score.set(o.owner, score.get(o.owner)! + 15000 + army(w, o.town.garrison));
-    for (const h of s.heroes) if (!h.removed && score.has(h.owner)) score.set(h.owner, score.get(h.owner)! + army(w, h.army));
-    const sides = new Set([...score.keys()].map((p) => s.players[p].team ?? -1 - p));
-    const top = [...score].sort((a, b) => b[1] - a[1])[0];
-    leaderCache.set(s, (c = { key, leader: sides.size >= 2 && top ? top[0] : -1 }));
-  }
-  return owner === c.leader || (c.leader >= 0 && allied(s, owner, c.leader)) ? LEADER_BONUS : 1;
-}
-const LEADER_BONUS = 1.3;
-/**
- * Rival towns and heroes out of today's reach (past guards we can beat, objects in the way, days
- * off): the route there planned through them, and its first leg, up to the first stop, worth the
- * prize at the whole route's cost. Without it a hero never left the land it had emptied while weak
- * guards stood between it and the enemy (the advanced starts: the AI never came for the player).
- */
-/** A border guard or gate (a quest gate) the hero can't pass: no key of its colour, the quest not done. */
-export function locked(s: AdventureState, w: World, h: Hero, o: AdvObject): boolean {
-  if ((o.type !== 9 && o.type !== 212) || o.subid === 1001) return false;
-  if (o.subid === 1000 && o.data?.opened) return false;
-  if (o.subid === 1000 && scriptedQuest(w, o)) return !scriptQuestReady(s, w, h, o);
-  if (o.subid === 1000) return !(questDone(s, w, h, mapData(w, o) as unknown as Quest) && !questExpired(s, mapData(w, o) as unknown as Quest));
-  return !s.players[h.owner].keys?.includes(o.subid);
-}
-
-const sailCache: { day: number; state?: AdventureState; maps: Map<string, { reach: number; paths: Map<number, PathNode> }> } = { day: -1, maps: new Map() };
-
-function marchOn(s: AdventureState, w: World, h: Hero, paths: Map<number, PathNode>, enemies: Hero[], consider: (i: number, value: number, cost: number) => void, bestScore: number) {
-  const mine = power(w, h);
-  const bold = boldness(s, h.owner);
-  const rivals = traitsOf(s, h.owner).rivals;
-  const beatable = (o: AdvObject | undefined) => !!o && o.type === Obj.MONSTER && mine > bold.march * (o.amount ?? 0) * (w.creatures[o.subid]?.aiValue ?? 0);
-  const prizes: [number, number][] = [];
-  // (The map's victory goal is the game: gone for, even rivals and open towns and all. See evenRivals.)
-  const decisive = new Set<number>();
-  for (const e of enemies) {
-    const i = w.index(e.x, e.y, e.z);
-    // (Not one only remembered where it was last seen, out of sight now: marched on across the map, a leader's five
-    // heroes went after a 300-creature scout's old tracks for weeks while an empty rival town stood by. It still counts
-    // as a threat, and within today's reach as a prize: the walk there shows it.)
-    if (e.garrison === undefined && !e.unseen && !paths.has(i) && canBeat(s, w, h, e)) prizes.push([i, heroPrize(s, w, e) * leaderBonus(s, w, h.owner, e.owner) * rivals + (aiGoal(s)?.type === 5 && aiGoal(s)?.hero === e.id ? GOAL_WORTH : 0)]);
-  }
-  // The monster to beat or the artifact to find for the map's victory, out of today's reach.
-  const goal = aiGoal(s);
-  for (const o of goal && [0, 7, 10].includes(goal.type) ? s.objects : []) {
-    if (o.removed || !(goal!.type === 7 ? o.id === goal!.object : o.type === Obj.ARTIFACT && o.subid === goal!.artifact)) continue;
-    const at = visitTile(w, o);
-    const v = at >= 0 && !paths.has(at) ? objectValue(s, w, h, o, enemies) : 0;
-    if (v > 0) prizes.push([at, v]), decisive.add(at);
-  }
-  for (const t of s.objects) {
-    if (!t.town || t.removed || (t.owner >= 0 && allied(s, t.owner, h.owner))) continue;
-    const gate = visitTile(w, t);
-    if (gate < 0 || paths.has(gate) || w.heroAt[gate]) continue;
-    const v = objectValue(s, w, h, t, enemies);
-    if (v > 0) prizes.push([gate, v]);
-    if (v > 0 && aiGoal(s)?.type === 6 && aiGoal(s)?.object === t.id) decisive.add(gate);
-  }
-  // The first week goes to the land around (marching on day 1 had heroes fight their way past what
-  // they'd otherwise judge: dilemmas fell from 2351 to 2031).
-  if (!prizes.length || s.day <= bold.marchAfter) return;
-  // (No further than a prize could still beat the best found so far: its score is at most twice
-  // value / (cost + 300). On a map with water the search goes on until every prize is reached or
-  // none is left to reach: those it never reaches are the ones over the sea.)
-  const cap = bestScore > 0 ? Math.max(...prizes.map(([, v]) => (2 * v) / bestScore)) - 300 : Infinity;
-  const left = new Set(prizes.map(([i]) => i));
-  const water = mapHasWater(w);
-  const enough = (i: number, cost: number) => {
-    left.delete(i);
-    return cost > cap && (!water || !left.size);
-  };
-  const far = findPaths(w, s, h, false, (i) => {
-    if (w.heroAt[i]) return false;
-    const guard = w.guardedBy[i] ? s.objects[w.guardedBy[i] - 1] : undefined;
-    if (guard && !beatable(guard)) return false;
-    const o = w.visitBy[i] ? s.objects[w.visitBy[i] - 1] : undefined;
-    // (Not through a gate it has no key for: heroes stood at one for days on Gambit.)
-    // (Nor through a creature bank or an abandoned mine whose guards it can't beat: For Sale's road
-    // to the castle passed Medusa Stores, and heroes with one Dwarf walked in.)
-    const guarded = !!o && ((!!BANKS[`${o.type}:${o.subid}`] && !o.bank?.cleared) || !!abandonedMine(s, w, o)) && objectWorth(s, w, h, o, enemies) <= 0;
-    return !(o?.type === Obj.MONSTER && !beatable(o)) && !(o && locked(s, w, h, o)) && !guarded;
-  }, false, enough);
-  for (const [goal, value] of prizes) {
-    const node = far.get(goal);
-    if (!node) continue;
-    // The first leg: from the start along the route while today's paths agree, ending at the first stop.
-    const route = mapPathTo(far, goal);
-    let step = -1;
-    for (const i of route.slice(1)) {
-      if (!paths.has(i)) break;
-      step = i;
-      if (isStop(w, s, i)) break;
-    }
-    const [sx, sy, sz] = [step % w.size, Math.floor(step / w.size) % w.size, Math.floor(step / (w.size * w.size))];
-    if (step >= 0 && !threatened(s, w, h, sx, sy, sz, enemies) && (decisive.has(goal) || (!contested(s, w, h, sx, sy, sz, enemies) && !leavesTownsOpen(s, w, h, Math.ceil(node.cost / Math.max(1, h.maxMovement)))))) consider(step, value, node.cost);
-  }
-  // Across the water (islands): the prizes no road leads to, by boat. At sea, the landing on the
-  // prize's own shore; ashore, a free boat in reach, worth the voyage it starts.
-  const overSea = prizes.filter(([goal]) => !far.has(goal));
-  if (!overSea.length || !mapHasWater(w)) return;
-  const region = landRegions(w);
-  const landing = (sea: Map<number, PathNode>, goal: number): [number, number] | undefined => {
-    const gx = goal % w.size;
-    const gy = Math.floor(goal / w.size) % w.size;
-    const gz = Math.floor(goal / (w.size * w.size));
-    let best: [number, number] | undefined;
-    for (let dy = -8; dy <= 8; dy++)
-      for (let dx = -8; dx <= 8; dx++) {
-        const j = w.index(gx + dx, gy + dy, gz);
-        const node = j >= 0 ? sea.get(j) : undefined;
-        if (!node || w.map.tiles[j]?.terrain === Terrain.WATER || region[j] < 0 || region[j] !== region[goal] || w.heroAt[j]) continue;
-        const cost = node.cost + 100 * Math.max(Math.abs(dx), Math.abs(dy));
-        if (!best || cost < best[1]) best = [j, cost];
-      }
-    return best;
-  };
-  if (h.boat !== undefined) {
-    for (const [goal, value] of overSea) {
-      const land = landing(paths, goal);
-      if (land) consider(land[0], value * 0.8, land[1]);
-    }
-    return;
-  }
-  // The voyage's search ends once every prize's landing is settled: a shore tile reached later costs
-  // more, and so can't be a cheaper landing (searching the whole sea from every boat in reach, at
-  // every step, was most of the AI's time on Myth and Legend).
-  const goals = overSea.map(([g]) => g);
-  let cheapest = new Map<number, number>();
-  let dearest = Infinity;
-  // (Nor further than a landing could still be worth the voyage against the best found so far.)
-  const sailCap = bestScore > 0 ? Math.max(...overSea.map(([, v]) => (1.4 * v) / bestScore)) - 300 : Infinity;
-  let reach = Infinity;
-  const landed = (j: number, cost: number) => {
-    if (cost > dearest || cost > reach) return true;
-    if (w.map.tiles[j].terrain === Terrain.WATER || region[j] < 0 || w.heroAt[j]) return false;
-    const x = j % w.size;
-    const y = Math.floor(j / w.size) % w.size;
-    const z = Math.floor(j / (w.size * w.size));
-    let changed = false;
-    for (const g of goals) {
-      const d = Math.max(Math.abs((g % w.size) - x), Math.abs((Math.floor(g / w.size) % w.size) - y));
-      if (d > 8 || Math.floor(g / (w.size * w.size)) !== z || region[j] !== region[g]) continue;
-      const c = cost + 100 * d;
-      if (c < (cheapest.get(g) ?? Infinity)) cheapest.set(g, c), (changed = true);
-    }
-    if (changed && cheapest.size === goals.length) dearest = Math.max(...cheapest.values());
-    return false;
-  };
-  for (const [i, node] of paths) {
-    const boat = node.cost > 0 ? seaBoatAt(w, s, i) : undefined;
-    if (!boat) continue;
-    // (From the boat's tile: its anchor is a tile to the right. Kept for the day: each hero weighed
-    // each boat in reach at every step. A voyage searched as far reaches as far again.)
-    reach = sailCap - node.cost;
-    const key = `${h.id}:${i}:${boat.id}:${goals.join(",")}`;
-    if (sailCache.day !== s.day || sailCache.state !== s) sailCache.day = s.day, sailCache.state = s, sailCache.maps.clear();
-    let sailing = sailCache.maps.get(key);
-    if (!sailing || sailing.reach < reach) {
-      cheapest = new Map();
-      dearest = Infinity;
-      sailCache.maps.set(key, (sailing = { reach, paths: findPaths(w, s, { ...h, x: i % w.size, y: Math.floor(i / w.size) % w.size, z: boat.z, boat: boat.id }, false, undefined, false, landed) }));
-    }
-    let worth = 0;
-    let cost = 0;
-    for (const [goal, value] of overSea) {
-      const land = landing(sailing.paths, goal);
-      if (land && value / (land[1] + 300) > worth / (cost + 300)) [worth, cost] = [value * 0.7, land[1]];
-    }
-    if (worth > 0) consider(i, worth, node.cost + cost);
   }
 }
 
@@ -648,14 +322,6 @@ function inReachTargets(p: Pick) {
   }
 }
 
-/**
- * @wiki principle/beat-weaker-rivals A rival hero beaten: its army's worth, and the hero itself (worth 20,000 when it
- * carries its side's army, a scout only what hiring another costs: main armies spent days chasing 300-strong scouts
- * across Realm of Chaos while their town was taken, 2026-11-01). Nothing at a Sanctuary, where no one can attack it
- * (a 15-million army walked at two heroes resting in Sanctuaries every day for months, and the game never ended).
- */
-export const heroPrize = (s: AdventureState, w: World, e: Hero) => (w.visitable(s, w.index(e.x, e.y, e.z))?.type === SANCTUARY ? 0 : (SCOUTS_CHEAP && !carriesArmy(s, w, e) ? WORTH.beatScout : WORTH.beatHero) + army(w, e.army));
-const SCOUTS_CHEAP = aiEnv("AI_SCOUT") !== "0";
 
 /** @wiki principle/beat-weaker-rivals A rival hero we beat (a rival wearing the last part of a set we hold is worth the fight). */
 function rivalHeroTarget({ s, w, h, traits, consider }: Pick, i: number, node: PathNode, other: Hero) {
@@ -926,7 +592,7 @@ function placeWorth(s: AdventureState, w: World, h: Hero, at: number, enemies: H
  * Standing in a town of ours with the Grail (it started there, or stayed to defend it): a step out
  * and back in, since the monument is built as the hero arrives.
  */
-function grailHome(s: AdventureState, w: World, player: number, h: Hero): AdventureEvent[] {
+export function grailHome(s: AdventureState, w: World, player: number, h: Hero): AdventureEvent[] {
   const here = w.index(h.x, h.y, h.z);
   const town = w.visitBy[here] ? s.objects[w.visitBy[here] - 1] : undefined;
   if (!town?.town || town.owner !== player || town.town.built.includes(B.GRAIL) || h.boat !== undefined) return [];
@@ -950,18 +616,32 @@ function grailHome(s: AdventureState, w: World, player: number, h: Hero): Advent
 export function adventureAiTurn(s: AdventureState, w: World, player = s.current): AdventureEvent[] {
   // (Played on what a player in its seat may know, unless the game lets the computer see everything.)
   if (s.viewer === undefined && !aiSeesAll(s)) return onView(s, w, player, adventureAiTurn);
-  // The fresh engine (fresh/index.ts), for the players it plays.
-  if (engineOf(s, player) === "fresh") return freshTurn(s, w, player);
+  // The fresh engine (fresh/index.ts), for the players it plays (the victory's savings kept from it as from the classic one).
+  const engine = engineOf(s, player);
+  const turn = engine === "fresh" ? freshTurn : engine === "plan" ? planTurn : aiTurn;
   const res = s.players[player].resources;
   const goal = aiGoal(s);
   const g = goal?.object !== undefined ? s.objects[goal.object] : undefined;
   const need = [0, 0, 0, 0, 0, 0, 0];
   if (g && g.owner !== player) for (const o of goalGuards(s, w, g)) for (const [r, n] of ((mapData(w, o) as unknown as Quest).resources ?? []).entries()) need[r] = Math.max(need[r], n ?? 0);
-  if (!need.some((n, r) => res[r] < n) || !worthSaving(s, w, player, need)) return aiTurn(s, w, player);
+  if (!need.some((n, r) => res[r] < n) || !worthSaving(s, w, player, need)) return turn(s, w, player);
   const kept = need.map((n, r) => Math.max(0, Math.min(n, res[r])));
   kept.forEach((n, r) => (res[r] -= n));
   try {
-    return aiTurn(s, w, player);
+    return turn(s, w, player);
+  } finally {
+    kept.forEach((n, r) => (res[r] += n));
+  }
+}
+
+/** Runs the towns' day with what the map's victory asks to pay or hold kept out of their reach (both engines). */
+export function townsSaving(s: AdventureState, w: World, player: number, towns: () => void) {
+  const res = s.players[player].resources;
+  const need = worthSaving(s, w, player, goalSavings(s, w)) ? goalSavings(s, w) : [0, 0, 0, 0, 0, 0, 0];
+  const kept = need.some((n, r) => res[r] < n) ? need.map(() => 0) : need;
+  kept.forEach((n, r) => (res[r] -= n));
+  try {
+    towns();
   } finally {
     kept.forEach((n, r) => (res[r] += n));
   }
@@ -974,150 +654,175 @@ function aiTurn(s: AdventureState, w: World, player: number): AdventureEvent[] {
   diaryOpen(s, player, `gold ${s.players[player].resources[6]}, heroes ${mapHeroesOf(s, player).map((h) => `${h.name} ${Math.round(power(w, h))}`).join(", ") || "none"}`);
   // What the map's victory asks to pay or hold is kept out of the towns' reach meanwhile.
   // (Already put aside for the whole turn when still short: see adventureAiTurn.)
-  const res = s.players[player].resources;
-  const need = worthSaving(s, w, player, goalSavings(s, w)) ? goalSavings(s, w) : [0, 0, 0, 0, 0, 0, 0];
-  const kept = need.some((n, r) => res[r] < n) ? need.map(() => 0) : need;
-  kept.forEach((n, r) => (res[r] -= n));
-  try {
-    manageTowns(s, w, player);
-  } finally {
-    kept.forEach((n, r) => (res[r] += n));
-  }
+  townsSaving(s, w, player, () => manageTowns(s, w, player));
   // (Worked out here, after the towns' day, as the heroes' rules would first ask for it.)
   for (const [hero, town] of townCalls(s, w, player)) diary(s, player, `${s.heroes[hero].name} called home to hold ${s.objects[town].name ?? `town ${town}`} with others`);
   // Strongest hero first, so it gets first pick of the targets; then any that leave a garrison once the gate is free.
   // (A hero put to sleep stays put, as its player said: a scenario's, or a friend's the caretaker plays for.)
   const heroes = [...leaveGarrisons(s, w, player), ...mapHeroesOf(s, player).filter((h) => !h.asleep).sort((a, b) => power(w, b) - power(w, a))];
-  let stuck = false;
   /** The heroes that stay to hold a town today. */
   const holding: Hero[] = [];
   // A battle to fight first (playAiTurn settles it and calls again), the game over, or the turn
   // gone (the player lost meanwhile): nothing more now.
   const stop = () => s.winner !== undefined || !!battleFor(s, player) || !canAct(s, player);
+  const day = { stuck: false, holding, stop };
   for (let k = 0; k < heroes.length; k++) {
     const h = heroes[k];
     if (k > 0) heroes.push(...leaveGarrisons(s, w, player));
     if (stop()) return events;
-    events.push(...castForKnowledge(s, w, player, h));
-    events.push(...scuttleBoat(s, w, player, h));
-    events.push(...assembleSets(s, w, player, h));
-    wearBest(s, w, player, h);
-    mergeStacks(s, w, player, h);
-    events.push(...portalHome(s, w, player, h));
-    events.push(...portalForTroops(s, w, player, h));
-    events.push(...grailHome(s, w, player, h));
-    // On the Grail's tile: dig with a whole day's movement, else wait there for it.
-    if (atKnownGrail(s, w, h)) {
-      if (!cannotDig(s, w, h)) events.push(...(act(s, w, player, { type: "dig", hero: h.id }) ?? []));
-      continue;
-    }
-    // On a HotA Grave: dig with a whole day's movement (it stood there since yesterday).
-    const grave = graveUnder(s, w, h);
-    if (grave && h.movement >= h.maxMovement) {
-      events.push(...(act(s, w, player, { type: "visit", hero: h.id }) ?? []));
-      continue;
-    }
-    for (let guard = 0; guard < 12 && h.movement > 0 && !h.removed && h.garrison === undefined; guard++) {
-      if (stop()) return events;
-      // At the Grail: it stays for tomorrow's dig.
-      if (atKnownGrail(s, w, h)) break;
-      w.refresh(s);
-      // In a town of ours an enemy can reach tomorrow, too strong to meet in the field but not
-      // behind the walls with the garrison: the hero stays and defends it.
-      if (holdsTown(s, w, h)) {
-        diaryStays(s, w, h, calledTo(s, w, h) ? "holds the town for the others coming" : "holds the town against a rival two days off");
-        holding.push(h);
-        break;
-      }
-      let target = chooseTarget(s, w, h);
-      // Hiding from a stronger enemy where it stands: no spells to get away, the day ends here.
-      if (target < 0 && h.aiReason === "hide") {
-        diaryStays(s, w, h, "hides from a stronger rival");
-        break;
-      }
-      // Only scouting left on foot, and something worth taking across the water: a spell to get there.
-      if (h.boat === undefined && (target < 0 || h.aiExploring)) {
-        const cast = [...castToReach(s, w, player, h)];
-        if (!cast.length) cast.push(...doorOver(s, w, player, h));
-        if (cast.length) {
-          events.push(...cast);
-          w.refresh(s);
-          target = chooseTarget(s, w, h);
-        }
-      }
-      // Nowhere to go on foot: a boat by magic, or flying / walking over the water.
-      if (target < 0 && h.boat === undefined) {
-        const cast = castToGetOut(s, w, player, h);
-        if (cast.length) {
-          events.push(...cast);
-          w.refresh(s);
-          target = chooseTarget(s, w, h);
-        }
-      }
-      // A far target and Dimension Door known: a jump toward it first.
-      if (target >= 0) {
-        const jumped = doorToward(s, w, player, h, target);
-        if (jumped.length) {
-          events.push(...jumped);
-          w.refresh(s);
-          target = chooseTarget(s, w, h);
-        }
-      }
-      // Riding out of a town an enemy can reach: troops stay behind to hold it.
-      if (target >= 0) {
-        const left = leaveGuard(s, w, player, h, target);
-        if (left.length) {
-          events.push(...left);
-          w.refresh(s);
-          target = chooseTarget(s, w, h);
-        }
-      }
-      h.aiTarget = target < 0 ? undefined : target;
-      // Nothing left but scouting (or not even that): time to look across the water.
-      if (h.boat === undefined && (target < 0 || h.aiExploring)) stuck = true;
-      if (target < 0) {
-        diaryStays(s, w, h, "nothing worth going to");
-        break;
-      }
-      diaryMove(s, w, h, target, power(w, h));
-      // (A walk on the way to a spell, to the shore for Summon Boat, may have met a fight.)
-      if (stop()) return events;
-      const before = h.movement;
-      const got = act(s, w, player, { type: "move", hero: h.id, to: target });
-      if (!got) break;
-      events.push(...got);
-      for (const ev of got) {
-        // Home: take the garrison and recruit (into the garrison, then down to the hero).
-        if (ev.e === "town" && s.objects[ev.object]?.owner === player) {
-          // (The army's troops go to the hero that carries it; another leaves them to hold the town.)
-          const carrier = carriesArmy(s, w, h) || ferries(s, w, h, s.objects[ev.object]);
-          if (carrier && !guarded(s, player, ev.object)) act(s, w, player, { type: "takeGarrison", town: ev.object });
-          recruitAll(s, w, player, s.objects[ev.object], carrier);
-          upgradeAll(s, w, player, s.objects[ev.object]);
-          buyBook(s, w, player, s.objects[ev.object]);
-        }
-        if (ev.e === "dwelling") recruitDwelling(s, w, player, h, s.objects[ev.object]);
-        if (ev.e === "market" && ev.hero === h.id) useService(s, w, player, h, s.objects[ev.object]);
-        if ((ev.e === "visit" || ev.e === "dwelling" || ev.e === "market" || ev.e === "offer") && ev.hero === h.id) (h.aiVisited ??= {})[ev.object] = s.day;
-        if (ev.e === "teleport" && ev.hero === h.id) (h.aiCrossed ??= {})[ev.object] = s.day;
-        if (ev.e === "meet" && s.heroes[ev.other]?.owner === player) feedMainHero(s, w, player, s.heroes[ev.hero], s.heroes[ev.other]);
-      }
-      if (h.movement === before && !got.length) break;
-      // Reached a Grave: it's dug tomorrow, with the day's movement.
-      if (graveUnder(s, w, h)) break;
-    }
+    if (heroDay(s, w, player, h, events, day)) return events;
   }
   if (stop()) return events;
   heroes.push(...leaveGarrisons(s, w, player));
   for (const h of holding) enterGarrison(s, w, player, h);
   guardTowns(s, w, player);
   // Heroes with nowhere left to go on their island: a boat from one of our shipyards.
-  if (stuck) {
+  if (day.stuck) {
     s.players[player].aiStuck = s.day;
     buildBoatIfUseful(s, w, player);
   }
   events.push(...(act(s, w, player, { type: "endTurn" }) ?? []));
   return events;
+}
+
+
+/** A hero's kit in order, every engine's: combination artifacts assembled, the best worn, stacks of a creature joined. */
+export function heroUpkeep(s: AdventureState, w: World, player: number, h: Hero): AdventureEvent[] {
+  const events = assembleSets(s, w, player, h);
+  wearBest(s, w, player, h);
+  mergeStacks(s, w, player, h);
+  return events;
+}
+
+/**
+ * One hero's day: its spells, sets, armour and stacks, the Grail or a Grave to dig, then step after step to the best
+ * target (at most 12), until it holds a town, has nowhere worth going, or runs out of movement. True when the turn is
+ * to stop (a battle to fight first, the game over).
+ */
+function heroDay(s: AdventureState, w: World, player: number, h: Hero, events: AdventureEvent[], day: { stuck: boolean; holding: Hero[]; stop: () => boolean }): boolean {
+  events.push(...castForKnowledge(s, w, player, h));
+  events.push(...scuttleBoat(s, w, player, h));
+  events.push(...heroUpkeep(s, w, player, h));
+  events.push(...portalHome(s, w, player, h));
+  events.push(...portalForTroops(s, w, player, h));
+  events.push(...grailHome(s, w, player, h));
+  // On the Grail's tile: dig with a whole day's movement, else wait there for it.
+  if (atKnownGrail(s, w, h)) {
+    if (!cannotDig(s, w, h)) events.push(...(act(s, w, player, { type: "dig", hero: h.id }) ?? []));
+    return false;
+  }
+  // On a HotA Grave: dig with a whole day's movement (it stood there since yesterday).
+  const grave = graveUnder(s, w, h);
+  if (grave && h.movement >= h.maxMovement) {
+    events.push(...(act(s, w, player, { type: "visit", hero: h.id }) ?? []));
+    return false;
+  }
+  for (let guard = 0; guard < 12 && h.movement > 0 && !h.removed && h.garrison === undefined; guard++) {
+    if (day.stop()) return true;
+    // At the Grail: it stays for tomorrow's dig.
+    if (atKnownGrail(s, w, h)) break;
+    w.refresh(s);
+    // In a town of ours an enemy can reach tomorrow, too strong to meet in the field but not
+    // behind the walls with the garrison: the hero stays and defends it.
+    if (holdsTown(s, w, h)) {
+      diaryStays(s, w, h, calledTo(s, w, h) ? "holds the town for the others coming" : "holds the town against a rival two days off");
+      day.holding.push(h);
+      break;
+    }
+    const target = heroTarget(s, w, player, h, events);
+    // Hiding from a stronger enemy where it stands: no spells to get away, the day ends here.
+    if (target === undefined) {
+      diaryStays(s, w, h, "hides from a stronger rival");
+      break;
+    }
+    h.aiTarget = target < 0 ? undefined : target;
+    // Nothing left but scouting (or not even that): time to look across the water.
+    if (h.boat === undefined && (target < 0 || h.aiExploring)) day.stuck = true;
+    if (target < 0) {
+      diaryStays(s, w, h, "nothing worth going to");
+      break;
+    }
+    diaryMove(s, w, h, target, power(w, h));
+    // (A walk on the way to a spell, to the shore for Summon Boat, may have met a fight.)
+    if (day.stop()) return true;
+    const before = h.movement;
+    const got = act(s, w, player, { type: "move", hero: h.id, to: target });
+    if (!got) break;
+    events.push(...got);
+    arrived(s, w, player, h, got);
+    if (h.movement === before && !got.length) break;
+    // Reached a Grave: it's dug tomorrow, with the day's movement.
+    if (graveUnder(s, w, h)) break;
+  }
+  return false;
+}
+
+/**
+ * Where the hero goes next (-1: nowhere; undefined: it hides where it stands), with the spells and the guard left
+ * behind that change what it can reach: across the water, out of an island, a Dimension Door's jump, troops left to
+ * hold the town it rides out of.
+ */
+function heroTarget(s: AdventureState, w: World, player: number, h: Hero, events: AdventureEvent[]): number | undefined {
+  let target = chooseTarget(s, w, h);
+  if (target < 0 && h.aiReason === "hide") return undefined;
+  // Only scouting left on foot, and something worth taking across the water: a spell to get there.
+  if (h.boat === undefined && (target < 0 || h.aiExploring)) {
+    const cast = [...castToReach(s, w, player, h)];
+    if (!cast.length) cast.push(...doorOver(s, w, player, h));
+    if (cast.length) {
+      events.push(...cast);
+      w.refresh(s);
+      target = chooseTarget(s, w, h);
+    }
+  }
+  // Nowhere to go on foot: a boat by magic, or flying / walking over the water.
+  if (target < 0 && h.boat === undefined) {
+    const cast = castToGetOut(s, w, player, h);
+    if (cast.length) {
+      events.push(...cast);
+      w.refresh(s);
+      target = chooseTarget(s, w, h);
+    }
+  }
+  // A far target and Dimension Door known: a jump toward it first.
+  if (target >= 0) {
+    const jumped = doorToward(s, w, player, h, target);
+    if (jumped.length) {
+      events.push(...jumped);
+      w.refresh(s);
+      target = chooseTarget(s, w, h);
+    }
+  }
+  // Riding out of a town an enemy can reach: troops stay behind to hold it.
+  if (target >= 0) {
+    const left = leaveGuard(s, w, player, h, target);
+    if (left.length) {
+      events.push(...left);
+      w.refresh(s);
+      target = chooseTarget(s, w, h);
+    }
+  }
+  return target;
+}
+
+/** What the hero met on its step: a town of ours (garrison, recruits, upgrades, a spell book), a dwelling, a market, a hero of ours. */
+function arrived(s: AdventureState, w: World, player: number, h: Hero, got: AdventureEvent[]) {
+  for (const ev of got) {
+    // Home: take the garrison and recruit (into the garrison, then down to the hero).
+    if (ev.e === "town" && s.objects[ev.object]?.owner === player) {
+      // (The army's troops go to the hero that carries it; another leaves them to hold the town.)
+      const carrier = carriesArmy(s, w, h) || ferries(s, w, h, s.objects[ev.object]);
+      if (carrier && !guarded(s, player, ev.object)) act(s, w, player, { type: "takeGarrison", town: ev.object });
+      recruitAll(s, w, player, s.objects[ev.object], carrier);
+      upgradeAll(s, w, player, s.objects[ev.object]);
+      buyBook(s, w, player, s.objects[ev.object]);
+    }
+    if (ev.e === "dwelling") recruitDwelling(s, w, player, h, s.objects[ev.object]);
+    if (ev.e === "market" && ev.hero === h.id) useService(s, w, player, h, s.objects[ev.object]);
+    if ((ev.e === "visit" || ev.e === "dwelling" || ev.e === "market" || ev.e === "offer") && ev.hero === h.id) (h.aiVisited ??= {})[ev.object] = s.day;
+    if (ev.e === "teleport" && ev.hero === h.id) (h.aiCrossed ??= {})[ev.object] = s.day;
+    if (ev.e === "meet" && s.heroes[ev.other]?.owner === player) feedMainHero(s, w, player, s.heroes[ev.hero], s.heroes[ev.other]);
+}
 }
 
 /**

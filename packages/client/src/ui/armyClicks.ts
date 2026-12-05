@@ -1,11 +1,20 @@
 // Clicking around armies, the same in every window that shows them (hero screen, exchange, town
-// garrison, the adventure info bar): click a stack, then another place to move, swap or merge it;
-// the picked stack again opens its window; Shift splits with the original split window. HotA's quick
-// shortcuts (VCMI's CGarrisonSlot::handleSplittingShortcuts) on a stack: Ctrl-click one creature off into
-// a free slot, Shift-click evenly across the free slots, Ctrl+Shift one in each free slot, Alt-click gathers
-// its kind, Alt+Ctrl sends the whole stack to the other army.
+// garrison, the garrison window of creatures waiting to join, the adventure info bar): click a stack, then another
+// place to move, swap or merge it; the picked stack again opens its window; Shift splits with the original split
+// window. HotA's quick shortcuts on a stack, as heroes.thelazy.net's Keybinds lists them (Hero Trade Screen; The owner
+// 2026-11-18: "in any stack management context"):
+//   Ctrl            one creature off into a free slot, or a lone one back onto its kind ("make 1 stacks, or remove 1 stacks")
+//   Shift           split into even stacks, one more a click; uneven stacks of it are evened first (2026-11-18)
+//   Ctrl+Shift      one creature into each free slot
+//   Alt             gather every stack of its kind into it
+//   Alt+Shift       dismiss it (asked, as the stack window's Dismiss)
+//   Alt+Ctrl        the whole stack to the other army (a hero's last stack keeps one)
+//   Alt+Ctrl+Shift  the whole army to the other one, one of the clicked creature staying
 
 import { QUICK_KEYS, type QuickKind, type QuickOps, quickPlan } from "./quickPlan.ts";
+import type { PadBinding } from "../pad/index.ts";
+import { tr } from "../i18n/index.ts";
+import type { CreatureInfo } from "./creatureInfo.ts";
 
 /** A place in one of the armies on screen (`who` indexes them). */
 export interface StackRef {
@@ -26,10 +35,16 @@ export interface ArmyClickOps {
   split?: (creature: number, left: number, right: number, minLeft: number, quick?: QuickOps) => Promise<number | null>;
   /** The picked stack clicked again: its window. */
   details?: (ref: StackRef) => void;
-  /** HotA's Upgrade all (a town): offered with the quick actions in the Split button's window. */
-  upgradeAll?: () => { can: () => boolean; run: () => void };
+  /**
+   * What the stack's window and its right-click pop-up show (the count, the hero's attack, defense and speed for it,
+   * his morale and luck): one answer for both, so the pop-up can't tell other numbers than the window (a player's
+   * note 2026-11-25 09:04: the pop-up showed neutral morale and luck under a hero with +3).
+   */
+  info?: (ref: StackRef) => CreatureInfo | undefined;
   /** A hero's army can't be left empty: its last stack keeps one creature when sent away. */
   keepsOne?: (who: number) => boolean;
+  /** The window's Dismiss for that stack (asked first), undefined where it can't go (a hero's last stack). */
+  dismiss?: (ref: StackRef) => (() => void) | undefined;
 }
 
 export interface ClickKeys {
@@ -40,23 +55,54 @@ export interface ClickKeys {
 }
 
 export class ArmyClicks {
-  selected: StackRef | null = null;
+  /** The picked place and the creature picked there. */
+  private pick: { ref: StackRef; creature: number } | null = null;
   private readonly ops: ArmyClickOps;
+
+  /**
+   * The picked stack, as long as it is still there: a stack dismissed, sold, swapped with the town's garrison hero or
+   * moved by the server ends the pick by itself, in every window (it once stayed, invisible, and the next tap moved
+   * whatever had come to that place, or ate the tap).
+   */
+  get selected(): StackRef | null {
+    const p = this.pick;
+    if (p && this.ops.armies()[p.ref.who]?.[p.ref.slot]?.creature !== p.creature) this.pick = null;
+    return this.pick?.ref ?? null;
+  }
+  set selected(ref: StackRef | null) {
+    const st = ref && this.ops.armies()[ref.who]?.[ref.slot];
+    this.pick = ref && st ? { ref, creature: st.creature } : null;
+  }
+
+  /** A stack dragged onto another place (desktop): what picking it and clicking there does, with the same rules. */
+  drop(from: StackRef, to: StackRef) {
+    if (from.who === to.who && from.slot === to.slot) return;
+    this.selected = from;
+    if (this.selected) this.click(to);
+  }
 
   constructor(ops: ArmyClickOps) {
     this.ops = ops;
   }
 
-  /** The picked stack's window (what a tap on it again opens). */
+  /**
+   * A stack's window (a tap on the picked stack again, or a long press on any): the pick ends here, so what the window
+   * does (Upgrade, Dismiss) doesn't leave a stack picked for the next tap to move (2026-11-06 19:54).
+   */
   details(ref: StackRef) {
+    this.selected = null;
     this.ops.details?.(ref);
+  }
+
+  /** What the stack at `ref` shows in its window and pop-up (ArmyClickOps.info). */
+  info(ref: StackRef): CreatureInfo | undefined {
+    return this.ops.info?.(ref);
   }
 
   /** HotA's quick stack actions on a stack (ui/quickStack.ts): the moves they make inside its army. */
   quickOps(ref: StackRef): QuickOps {
     const plan = (kind: QuickKind) => quickPlan(this.ops.armies()[ref.who] ?? [], ref.slot, kind);
     return {
-      upgradeAll: this.ops.upgradeAll?.(),
       can: (kind) => plan(kind).length > 0,
       run: (kind) => {
         this.selected = null;
@@ -114,26 +160,47 @@ export class ArmyClicks {
     return slot >= 0 ? { who, slot } : null;
   }
 
+  /** HotA's Alt+Ctrl+Shift: every stack of this army to the other one where it fits, one of the clicked creature staying. */
+  private allAcross(ref: StackRef) {
+    if (this.ops.armies().length < 2) return;
+    const other = ref.who === 0 ? 1 : 0;
+    const army = this.ops.armies()[ref.who];
+    for (let slot = 0; slot < army.length; slot++) {
+      const st = this.ops.armies()[ref.who][slot];
+      const to = st && this.placeFor(other, st.creature);
+      if (!st || !to) continue;
+      const n = slot === ref.slot ? st.count - 1 : st.count;
+      if (n > 0) this.ops.move({ who: ref.who, slot }, to, n === st.count ? undefined : n);
+    }
+  }
+
   /** A click on a place; returns true when something changed (redraw). */
   click(ref: StackRef, keys: ClickKeys = {}): boolean {
     const st = this.stack(ref);
     const ctrl = keys.ctrlKey || keys.metaKey;
     const quick = ctrl || keys.altKey || keys.shiftKey;
     if (quick && st && !this.selected) {
-      // HotA's (and VCMI's) shortcuts on a stack: Ctrl one creature off, Shift evenly across the free slots,
+      // HotA's (and VCMI's) shortcuts on a stack: Ctrl one creature off, Shift one more equal stack (the owner's note
+      // 2026-11-07: "more clicks more stacks", as the phone's button), Alt+Shift evenly across the free slots,
       // Ctrl+Shift one in each free slot, Alt gathers its kind, Alt+Ctrl the whole stack to the other army.
-      if (keys.altKey && ctrl) {
+      if (keys.altKey && ctrl && keys.shiftKey) this.allAcross(ref);
+      else if (keys.altKey && ctrl) {
         if (this.ops.armies().length > 1) {
           const to = this.placeFor(ref.who === 0 ? 1 : 0, st.creature);
           const n = this.movable(ref);
           if (to && n > 0) this.ops.move(ref, to, n === st.count ? undefined : n);
         }
-      } else if (keys.altKey) {
-        if (!keys.shiftKey) this.quickOps(ref).run("gather");
-      } else if (keys.shiftKey) this.quickOps(ref).run(ctrl ? "ones" : "spread");
+      } else if (keys.altKey && keys.shiftKey) this.ops.dismiss?.(ref)?.();
+      else if (keys.altKey) this.quickOps(ref).run("gather");
+      else if (keys.shiftKey) this.quickOps(ref).run(ctrl ? "ones" : "half");
       else {
-        const free = this.ops.armies()[ref.who].findIndex((a) => !a);
-        if (free >= 0 && st.count > 1) this.ops.move(ref, { who: ref.who, slot: free }, 1);
+        const army = this.ops.armies()[ref.who];
+        const free = army.findIndex((a) => !a);
+        // A lone creature goes back onto its kind's biggest stack; else one comes off into a free slot.
+        const kin = army.map((a, i) => (i !== ref.slot && a?.creature === st.creature ? i : -1)).filter((i) => i >= 0);
+        const back = kin.sort((i, j) => army[j]!.count - army[i]!.count)[0];
+        if (st.count === 1 && back !== undefined) this.ops.move(ref, { who: ref.who, slot: back });
+        else if (free >= 0 && st.count > 1) this.ops.move(ref, { who: ref.who, slot: free }, 1);
       }
       return true;
     }
@@ -171,5 +238,32 @@ export class ArmyClicks {
     }
     this.ops.move(from, ref);
     return true;
+  }
+
+  /**
+   * A controller on a place (pad/, the hint row under the gold frame; The owner 2026-11-16 "what to press to grab, split or
+   * inspect"): ✕ the click itself (pick, then move, swap or merge, the picked one again its window), △ the split
+   * window (the picked stack's with HotA's quick actions, or between the picked stack and this place), □ held the
+   * info as the right click, ○ puts a picked stack down. Nothing on an empty place with nothing picked.
+   */
+  padActs(ref: StackRef, changed: () => void): PadBinding[] {
+    const st = this.stack(ref);
+    const from = this.selected;
+    const drop: PadBinding = { button: "east", label: tr("Put down"), act: () => ((this.selected = null), changed()) };
+    if (!from) {
+      // (What doesn't apply stays in the row, greyed and without its glyph, an empty place's whole row: the owner
+      // 2026-11-16 on Songs of Conquest's, so the row never jumps about as the frame moves.)
+      const split: PadBinding = { button: "north", label: tr("Split"), off: !(st && this.ops.split && st.count > 1), act: () => ((this.selected = ref), changed(), void this.splitSelected().then(changed)) };
+      // (L3 dismisses, asked first as the stack window's own Dismiss: Songs of Conquest's disband, the owner's notes.)
+      const dismiss = this.ops.dismiss ? [{ button: "l3", label: tr("Dismiss"), off: !st || !this.ops.dismiss(ref), act: () => (this.ops.dismiss?.(ref)?.(), changed()) } as PadBinding] : [];
+      return [{ button: "south", label: tr("Pick"), off: !st }, ...(this.ops.split ? [split] : []), { button: "west", label: tr("Info"), off: !st }, ...dismiss];
+    }
+    if (from.who === ref.who && from.slot === ref.slot) {
+      return [{ button: "south", label: tr("Details") }, ...(this.ops.split && st && st.count > 1 ? [{ button: "north", label: tr("Split"), act: () => void this.splitSelected().then(changed) } as PadBinding] : []), drop];
+    }
+    const src = this.stack(from);
+    const verb = !st ? tr("Move here") : st.creature === src?.creature ? tr("Merge") : tr("Swap");
+    const splitHere: PadBinding = { button: "north", label: tr("Split here"), act: () => (this.click(ref, { shiftKey: true }), changed()) };
+    return [{ button: "south", label: verb }, ...(this.ops.split && (!st || st.creature === src?.creature) ? [splitHere] : []), drop];
   }
 }

@@ -1,12 +1,14 @@
 // Campaign play: heroes carried from scenario to scenario (by the scenario's travel options),
 // hero placeholders filled with them, and the start bonus the player picked. After VCMI's
 // CGameStateCampaign.
+import { offerCreatures } from "./offer.ts";
 import { type CampaignBonus, type CampaignScenario, type H3Map, parseH3c, parseH3m } from "@heroes/formats";
 import { CAMPAIGN_REGIONS } from "../campaignRegions.ts";
 import { COMBOS, LOCKED, giveArtifact, giveScroll, initEquipment } from "./artifacts.ts";
 import { maxMana } from "./magic.ts";
-import { B } from "./town.ts";
-import type { AdventureState, ArmySlot, Hero } from "./types.ts";
+import { townInfo } from "./buildings.ts";
+import { buildingsFromBits, withUpgraded } from "./town.ts";
+import type { AdventureState, AdvObject, ArmySlot, Hero } from "./types.ts";
 import type { World } from "./world.ts";
 
 /** A hero as it leaves a won scenario. */
@@ -37,6 +39,8 @@ export interface CampaignStart {
   bonus?: CampaignBonus;
   /** HotA's script variables the scenarios before handed on, by name. */
   vars?: Record<string, number>;
+  /** Set pieces the scenario hands on whole (`setPiecesBefore`): those no hero brings go to the hero meant for them. */
+  setPieces?: SetPiece[];
 }
 
 /** "campaign:<file>#<scenario>" names a map inside a campaign. */
@@ -78,7 +82,14 @@ export function campaignClassText(s: AdventureState, h: Hero): number | undefine
 }
 
 /** How strong a hero counts for "strongest hero" (level first, then experience). */
-const power = (h: { level: number; experience: number }) => h.level * 1e7 + h.experience;
+/**
+ * Which of two heroes is stronger, for "strongest" placeholders and carried heroes (heroes.thelazy.net Power rating):
+ * level + all primary skills, then the level, then experience, then the higher reference id. (Negative: a first.)
+ */
+const stronger = (a: { id: number; level: number; experience: number; primary: number[] }, b: typeof a) => {
+  const strength = (h: typeof a) => h.level + h.primary.reduce((x, y) => x + y, 0);
+  return strength(b) - strength(a) || b.level - a.level || b.experience - a.experience || b.id - a.id;
+};
 
 /**
  * The player's heroes as they leave a won scenario, whole (VCMI's setCurrentMapAsConquered): what
@@ -87,7 +98,7 @@ const power = (h: { level: number; experience: number }) => h.level * 1e7 + h.ex
 export function carryOver(s: AdventureState, player: number): CarriedHero[] {
   return s.heroes
     .filter((h) => !h.removed && h.owner === player)
-    .sort((a, b) => power(b) - power(a))
+    .sort(stronger)
     .map((h) => ({
       type: h.type,
       name: h.name,
@@ -143,6 +154,46 @@ export function trimCarried(carried: CarriedHero[], next: CampaignScenario | und
   });
 }
 
+/**
+ * The pieces of every combination scenario `i` keeps whole (its kept artifacts name all the parts) that lay on the maps
+ * of the scenarios it follows: Union's Angelic Alliance, found in To Strive, To Seek and Barbarian Brothers. A piece
+ * left there (a scenario won by conquest before it was picked up: a player's note 2026-11-24T20-56-00-854Z, Union began
+ * two pieces short) comes all the same (2026-11-25: "inject these artifacts in next scenario"); create.ts gives
+ * what no hero brings to the hero meant for it (else the human's first hero).
+ */
+/** A set piece to hand on: the heroes it is meant for, first choice first (the one whose guard kept it, then that scenario's own). */
+export interface SetPiece {
+  artifact: number;
+  heroes: number[];
+}
+
+export function setPiecesBefore(c: { scenarios: CampaignScenario[]; maps: (Uint8Array | undefined)[] }, i: number): SetPiece[] {
+  const sc = c.scenarios[i];
+  const kept = new Set(sc?.keptArtifacts ?? []);
+  const parts = new Set(Object.values(COMBOS).filter((p) => p.length && p.every((a) => kept.has(a))).flat());
+  if (!parts.size) return [];
+  const out = new Map<number, SetPiece>();
+  for (const r of sc.requires) {
+    const bytes = c.maps[r];
+    if (!bytes) continue;
+    const map = parseH3m(bytes);
+    const human = map.players.findIndex((p) => p?.canHuman);
+    // That scenario's own heroes (its placeholders by name), the human's.
+    const own = map.objects.filter((o) => o.id === 214 && typeof o.data.hero === "number" && o.data.owner === human).map((o) => o.data.hero as number);
+    // Quest guards only one of them passes (To Strive, To Seek: Gelu's to the Helm and the Necklace, Gem's to the Sandals).
+    const guards = map.objects.filter((o) => o.id === 215 && o.data.mission === 8 && own.includes(o.data.hero as number));
+    for (const o of map.objects) {
+      if (o.id !== 5 || !parts.has(o.subid) || out.has(o.subid)) continue;
+      const near = guards
+        .filter((g) => g.z === o.z)
+        .sort((a, b) => Math.hypot(a.x - o.x, a.y - o.y) - Math.hypot(b.x - o.x, b.y - o.y))[0];
+      const meant = near && Math.hypot(near.x - o.x, near.y - o.y) <= 12 ? [near.data.hero as number] : [];
+      out.set(o.subid, { artifact: o.subid, heroes: [...new Set([...meant, ...own])] });
+    }
+  }
+  return [...out.values()].sort((a, b) => a.artifact - b.artifact);
+}
+
 /** Turns a placeholder into a carried hero (its type, or the n-th strongest). */
 export function heroFromCarried(base: Hero, c: CarriedHero): Hero {
   const h: Hero = {
@@ -184,12 +235,32 @@ export function carriedFor(start: CampaignStart, used: Set<number>, data: Record
   return c;
 }
 
+/**
+ * A starting-building bonus as the campaign screen shows it, before the game exists: the human player's main town's
+ * faction (the town at the map's main town, else one the player owns, else the first faction allowed) and the town's
+ * building id for the bonus's map-format bit (VCMI's CBonusSelection getBuildingID). Undefined when it can't be told.
+ */
+export function campaignBonusBuilding(map: H3Map, bonus: CampaignBonus): { subid: number; id: number } | undefined {
+  if (bonus.type !== "building") return undefined;
+  const color = map.players.findIndex((p) => p?.canHuman);
+  const p = map.players[color];
+  if (!p) return undefined;
+  const towns = map.objects.filter((o) => (o.id === 98 || o.id === 77) && o.data.owner === color);
+  const mt = p.mainTown;
+  const town = (mt && towns.find((o) => o.z === mt.z && o.y === mt.y && Math.abs(o.x - mt.x) <= 3)) || towns[0];
+  let subid = town?.id === 98 ? town.subid : -1;
+  if (subid < 0) for (let f = 0; f < 16 && subid < 0; f++) if ((p.allowedFactions ?? 0) & (1 << f)) subid = f;
+  if (subid < 0) return undefined;
+  const id = buildingsFromBits({ type: 98, subid } as AdvObject, [bonus.building])[0];
+  return id === undefined ? undefined : { subid, id };
+}
+
 /** The start bonus the player chose for this scenario. */
 export function applyCampaignBonus(s: AdventureState, w: World, player: number, bonus: CampaignBonus) {
   const p = s.players[player];
   if (!p) return;
   const heroes = s.heroes.filter((h) => !h.removed && h.owner === player);
-  const target = (id: number) => (id === CAMP_STRONGEST || id < 0 ? [...heroes].sort((a, b) => power(b) - power(a))[0] : heroes.find((h) => h.type === id));
+  const target = (id: number) => (id === CAMP_STRONGEST || id < 0 ? [...heroes].sort(stronger)[0] : heroes.find((h) => h.type === id));
   switch (bonus.type) {
     case "resource": {
       // 0xFD: wood and ore; 0xFE: mercury, sulfur, crystal and gems.
@@ -198,9 +269,16 @@ export function applyCampaignBonus(s: AdventureState, w: World, player: number, 
       return;
     }
     case "building": {
-      const town = s.objects.find((o) => o.town && o.owner === player);
-      if (town?.town && !town.town.built.includes(bonus.building)) town.town.built.push(bonus.building);
-      if (town?.town && bonus.building >= B.DWELLING && bonus.building < B.DWELLING + 7) town.town.available[bonus.building - B.DWELLING] ||= 0;
+      // The campaign names the building by the map format's building bit (VCMI's remapBuilding, the same table as a
+      // map's starting buildings), not by the town's building id: Rise of the Necromancer 4's bit 4, the Citadel,
+      // was put up as Mage Guild 5 (2026-11-19). It goes to the main town (VCMI's posOfMainTown), with
+      // what it upgrades.
+      const mt = w.map.players[player]?.mainTown;
+      const owned = s.objects.filter((o) => o.town && !o.removed && o.owner === player);
+      const town = (mt && owned.find((o) => w.visitBy[w.index(mt.x, mt.y, mt.z)] === o.id + 1)) || owned[0];
+      if (!town?.town) return;
+      const built = withUpgraded(townInfo(town), new Set([...town.town.built, ...buildingsFromBits(town, [bonus.building])]));
+      town.town.built = [...built].sort((a, b) => a - b);
       return;
     }
   }
@@ -213,13 +291,10 @@ export function applyCampaignBonus(s: AdventureState, w: World, player: number, 
       if (bonus.type === "scroll") giveScroll(h, w.data.artifacts, bonus.spell);
       else if (h.spells && !h.spells.includes(bonus.spell)) h.spells.push(bonus.spell);
       return;
-    case "creatures": {
-      const same = h.army.findIndex((a) => a?.creature === bonus.creature);
-      const free = h.army.findIndex((a) => !a);
-      if (same >= 0) h.army[same]!.count += bonus.amount;
-      else if (free >= 0) h.army[free] = { creature: bonus.creature, count: bonus.amount };
+    case "creatures":
+      // (No room: the garrison window as the map opens, offer.ts.)
+      offerCreatures(s, w, h, bonus.creature, bonus.amount);
       return;
-    }
     case "artifact":
       initEquipment(h);
       giveArtifact(h, w.data.artifacts, bonus.artifact);

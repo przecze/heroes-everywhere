@@ -1,43 +1,23 @@
 // HotA's recruit-all window (the fort icon in the town panel): every dwelling's creature in one window, a column
 // each, the shared blocks (the creature card, the slider, Min / Max, the cost boxes).
-import { type CreatureStats, affordableCount } from "@heroes/core";
+import { explain } from "./dialogs.ts";
+import { TRIM_FAINT } from "./blocks/palette.ts";
 import { Container, Graphics } from "pixi.js";
 import { WHITE, YELLOW } from "../text.ts";
 import { DefButton, label, windowFrame } from "./kit.ts";
 import { type Modals } from "./modals.ts";
-import { costBox, creatureCard } from "./recruit.ts";
+import { costBox } from "./recruit.ts";
+import { creatureCard } from "./creaturePic.ts";
 import { creatureOnRightClick } from "./creatureInfo.ts";
 import { stackWindow } from "./stackWindow.ts";
 import { Slider, minMax } from "./blocks/slider.ts";
 import { tr, said, type Text } from "../i18n/index.ts";
 import { phoneSized, screenSize } from "./screen.ts";
+import { rowOf } from "./blocks/buttonRows.ts";
+import { TPRCRT, partTexture, slicedBox } from "./blocks/windowParts.ts";
+import { type Fits, type MassChoice, buying, maxBesides, presetCounts } from "./massCounts.ts";
 
-export interface MassChoice {
-  creature: CreatureStats;
-  available: number;
-  cost: number[];
-  /** The dwelling's creatures, the best first (the first is `creature`): a tap on the card goes to the next. */
-  alts?: CreatureStats[];
-}
-
-/** The most of each creature the resources buy, strongest (last) first. */
-export function presetCounts(choices: MassChoice[], resources: number[]): number[] {
-  const left = [...resources];
-  const counts = choices.map(() => 0);
-  for (let i = choices.length - 1; i >= 0; i--) {
-    const ch = choices[i];
-    const n = affordableCount(ch.cost, left, ch.available);
-    counts[i] = n;
-    ch.cost.forEach((c, r) => (left[r] -= c * n));
-  }
-  return counts;
-}
-
-/** What's left after everyone else's counts: the most of choice `i` it buys. */
-export function maxBesides(choices: MassChoice[], counts: number[], resources: number[], i: number): number {
-  const left = resources.map((r, k) => r - choices.reduce((a, ch, j) => a + (j === i ? 0 : ch.cost[k] * counts[j]), 0));
-  return affordableCount(choices[i].cost, left, choices[i].available);
-}
+export type { MassChoice } from "./massCounts.ts";
 
 /** One column's pick: how many, and which of its creatures (0: the best offered, then the lesser ones). */
 export interface MassPick {
@@ -51,8 +31,9 @@ export interface MassPick {
  * upgrade, then the basic one), how many are left after buying and how many are bought, the slider, Min and Max, the price of
  * one; under them the total, Max (four arrows: the most the treasury buys, the strongest first), Buy and Cancel.
  * The counts start at none, as HotA's, or `preset`: "all" the most of all (Max), a column's index the most of it. Resolves with each column's pick, or null when cancelled.
+ * `fits`: whether the army takes the creatures being bought; a column with no room left counts none, its Max greyed and saying why.
  */
-export async function massRecruitWindow(modals: Modals, player: number, title: Text, choices: MassChoice[], resources: number[], preset?: "all" | number): Promise<MassPick[] | null> {
+export async function massRecruitWindow(modals: Modals, player: number, title: Text, choices: MassChoice[], resources: number[], preset?: "all" | number, fits?: Fits): Promise<MassPick[] | null> {
   const COL = 108;
   // Upright on a phone seven columns read too small: two rows of them, the window twice as big on the screen.
   const ROW = 300;
@@ -74,14 +55,19 @@ export async function massRecruitWindow(modals: Modals, player: number, title: T
     return alt ? { ...ch, creature: alt, cost: alt.cost } : ch;
   };
   const live = () => choices.map((_, i) => current(i));
-  const maxFor = (i: number) => maxBesides(live(), counts, resources, i);
-  if (preset === "all") presetCounts(live(), resources).forEach((n, i) => (counts[i] = n));
+  const maxFor = (i: number) => maxBesides(live(), counts, resources, i, fits);
+  const noRoom = (i: number) => !!fits && !fits(buying(live(), counts, i));
+  if (preset === "all") presetCounts(live(), resources, fits).forEach((n, i) => (counts[i] = n));
   else if (preset !== undefined && preset >= 0) counts[preset] = maxFor(preset);
   const x0 = Math.round((W - perRow * COL) / 2);
   const totalBox = new Container();
   totalBox.position.set(Math.round(W / 2 - 50), 346 + (rows - 1) * ROW);
   win.addChild(totalBox);
   const refreshers: (() => Promise<void>)[] = [];
+  // The recruit window's own sunken boxes (windowParts' TPRCRT) under the counts and each price; without the picture
+  // (stand-in art) a dark box of ours.
+  const [countBox, priceBox] = await Promise.all([partTexture(TPRCRT, "count", player), partTexture(TPRCRT, "price", player)]);
+  const sunken = (t: typeof countBox, w: number, h: number, dark: number) => (t ? slicedBox(t, w, h, 1, "part: box") : new Graphics().rect(0, 0, w, h).fill({ color: 0, alpha: dark }).stroke({ color: TRIM_FAINT, width: 1 }));
   let buy: DefButton | null = null;
   const refreshAll = async () => {
     await Promise.all(refreshers.map((r) => r()));
@@ -97,8 +83,7 @@ export async function massRecruitWindow(modals: Modals, player: number, title: T
     const col = new Container();
     col.label = `column: ${ch.creature.plural}`;
     // (A shorter last row centred.)
-    const row = Math.floor(i / perRow);
-    const inRow = Math.min(perRow, choices.length - row * perRow);
+    const { row, inRow } = rowOf(i, choices.length, perRow);
     col.position.set(x0 + ((perRow - inRow) * COL) / 2 + (i % perRow) * COL, 50 + row * ROW);
     const cardBox = new Container();
     cardBox.position.set(4, 0);
@@ -124,7 +109,7 @@ export async function massRecruitWindow(modals: Modals, player: number, title: T
     // (Touch: medfont in taller boxes, never smalfont on a phone: the owner, 2026-11-01 "bigger counts here".)
     const big = screenSize.touch;
     const [boxY, boxH, font] = big ? [131, 24, "medfont" as const] : [134, 18, "smalfont" as const];
-    const numBox = (x: number) => col.addChild(new Graphics().rect(x, boxY, 48, boxH).fill({ color: 0, alpha: 0.6 }).stroke({ color: 0x7a5d30, width: 1 }));
+    const numBox = (x: number) => col.addChild(Object.assign(sunken(countBox, 48, boxH, 0.6), { x, y: boxY }));
     numBox(2);
     numBox(52);
     const bought = label(said(""), font, WHITE, "center", 48);
@@ -140,6 +125,7 @@ export async function massRecruitWindow(modals: Modals, player: number, title: T
     );
     less.position.set(1, 180);
     most.position.set(53, 180);
+    explain(most, modals, player, () => (noRoom(i) ? tr("There's no room in the army for them.") : null));
     const per = new Container();
     per.position.set(2, 216);
     col.addChild(cardBox, bought, left, slider, less, most, per);
@@ -159,7 +145,7 @@ export async function massRecruitWindow(modals: Modals, player: number, title: T
       most.disabled = counts[i] >= max;
       const box = await costBox(c.cost, 1, 100);
       per.removeChildren().forEach((x) => x.destroy({ children: true }));
-      per.addChild(new Graphics().rect(0, 4, 100, 72).fill({ color: 0, alpha: 0.35 }).stroke({ color: 0x7a5d30, width: 1 }), box);
+      per.addChild(Object.assign(sunken(priceBox, 100, 72, 0.35), { y: 4 }), box);
     });
     win.addChild(col);
   }));
@@ -172,7 +158,7 @@ export async function massRecruitWindow(modals: Modals, player: number, title: T
     maxB.label = "button: the most of all";
     maxB.hint = tr("The most the treasury buys, the strongest first");
     maxB.onClick = () => {
-      presetCounts(live(), resources).forEach((n, i) => (counts[i] = n));
+      presetCounts(live(), resources, fits).forEach((n, i) => (counts[i] = n));
       void refreshAll();
     };
     buy = new DefButton("iby6432.def", W / 2 - 32, y);

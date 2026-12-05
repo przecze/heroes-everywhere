@@ -45,22 +45,30 @@ export class MapReplays {
     if (!this.log.length && this.away.length) return this.watchAway();
     if (!s.state || s.busy || !this.log.length) return void dialog(s.modals, tr("There is nothing to replay."), s.color());
     s.busy = true;
+    const level = view.currentLevel;
     try {
       for (const { before, moves } of this.log) {
         await view.update(before);
         for (const m of moves) {
-          if (before.heroes[m.hero]?.z !== view.currentLevel) continue;
           // Only where the land is uncovered, as the turn itself showed it (2026-11-02T23-53: the replay walked
           // them through the dark); the view follows each opponent from its first tile in sight.
           const me = s.me();
           const inSight = s.fogLifted ? undefined : (i: number) => isRevealed(before, me, i);
           if (inSight && !m.path.some(inSight)) continue;
           const from = s.tilePos(m.path.find((i) => !inSight || inSight(i)) ?? m.path[0]);
+          // A walk on the other level: the view goes there, as it did when the turn was played (inbox.ts). The replay
+          // used to leave those out, so it was "much shorter than what I saw" (2026-11-09, his heroes underground).
+          if (from.z !== view.currentLevel && s.map) {
+            await view.show(s.map, from.z, before);
+            s.drawMinimap();
+          }
           s.centerOn(from.x, from.y);
           await s.walk.animate(m.hero, m.path, false, undefined, undefined, inSight);
         }
       }
     } finally {
+      // (Back on the level the player was looking at.)
+      if (s.state && s.map && view.currentLevel !== level) (await view.show(s.map, level, s.state), s.drawMinimap());
       if (s.state) await view.update(s.state);
       s.busy = false;
     }

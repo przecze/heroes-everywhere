@@ -1,9 +1,8 @@
-// The adventure screen's frame (ADVMAP.PCX) as blocks for screens laid out anew on phones (the town): its info box's
-// ornate panel (gold filigree corners on the player's colour, leather inside) stretched to any size, and the thin
+// The adventure screen's frame (ADVMAP.PCX) as blocks for screens laid out anew on phones (the town): its thin
 // gold-and-colour rim round the map, round any picture. The owner, 2026-10-26: "how is the frame done on the desktop? Lots
 // of player colour and ornament, not brown brown brown".
 import { Container, Sprite, type Texture, TilingSprite } from "pixi.js";
-import { loadImagePlayer } from "../kit.ts";
+import { loadImagePlayer } from "../../playerImage.ts";
 import { ADVMAP, cut as cutPart } from "./windowParts.ts";
 import { block } from "./block.ts";
 
@@ -14,37 +13,6 @@ const C = 24;
 const RIM = ADVMAP.parts.rimCorner.w;
 
 const cut = (tex: Texture, x: number, y: number, w: number, h: number) => cutPart(tex, { x, y, w, h });
-
-/** The info box's panel `w` x `h` in the player's colours: its corners as they are, its edges and leather tiled. */
-export async function advPanel(w: number, h: number, player: number): Promise<Container> {
-  const adv = await loadImagePlayer("advmap.pcx", Math.max(0, player));
-  const c = new Container();
-  c.label = "panel";
-  w = Math.max(2 * C, Math.round(w));
-  h = Math.max(2 * C, Math.round(h));
-  const { x, y, w: pw, h: ph } = PANEL;
-  const mw = pw - 2 * C;
-  const mh = ph - 2 * C;
-  const tile = (sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number) => {
-    if (dw <= 0 || dh <= 0) return;
-    const t = new TilingSprite({ texture: cut(adv, sx, sy, sw, sh), width: dw, height: dh });
-    t.position.set(dx, dy);
-    c.addChild(t);
-  };
-  tile(x + C, y + C, mw, mh, C, C, w - 2 * C, h - 2 * C);
-  tile(x + C, y, mw, C, C, 0, w - 2 * C, C);
-  tile(x + C, y + ph - C, mw, C, C, h - C, w - 2 * C, C);
-  tile(x, y + C, C, mh, 0, C, C, h - 2 * C);
-  tile(x + pw - C, y + C, C, mh, w - C, C, C, h - 2 * C);
-  for (const [sx, sy, dx, dy] of [
-    [x, y, 0, 0],
-    [x + pw - C, y, w - C, 0],
-    [x, y + ph - C, 0, h - C],
-    [x + pw - C, y + ph - C, w - C, h - C],
-  ])
-    c.addChild(Object.assign(new Sprite(cut(adv, sx, sy, C, C)), { x: dx, y: dy }));
-  return block(c, "advPanel");
-}
 
 /** The map's rim round a `w` x `h` box (drawn outside it, `RIM` wide), in the player's colours; takes no taps. */
 export async function advRim(w: number, h: number, player: number): Promise<Container> {

@@ -6,13 +6,16 @@
 // building of the town is a goal; its chain is what it still needs (the base it upgrades, its requirements), its
 // return the chain's worth over the chain's price. The best chain's next step is built (with the marketplace's help
 // where that brings it today), and the rest of the gold buys troops, unless it would put the chain off.
-import { TOWNS, type Requirement } from "../../townData.ts";
+import { TOWNS } from "../../townData.ts";
 import { type AdventureState, type AdvObject, Obj } from "../types.ts";
 import { boatSpot, mapHeroesOf } from "../rules.ts";
 import { findPaths } from "../movement.ts";
 import { sails } from "./unlock.ts";
+import { priceOf } from "./fight.ts";
 import { type World } from "../world.ts";
-import { B, buildingCost, cannotBuild, dwellingId, meets, townIncome, townInfo, upperArmy, visitingHero, weeklyGrowth } from "../town.ts";
+import { B, buildingCost, cannotBuild, dwellingId, townIncome, townInfo, upperArmy, visitingHero, weeklyGrowth } from "../town.ts";
+import { chainTo } from "../buildChain.ts";
+export { chainTo };
 import { marketCount, tradeRate } from "../market.ts";
 import { dailyIncome } from "../rules.ts";
 import { type Mind, act, env, note } from "./mind.ts";
@@ -41,27 +44,6 @@ const WALLS = (env("FR_WALLS") ?? "12000,5000,5000").split(",").map(Number);
 
 /** A resource's base worth in gold: the market's own reckoning with a few marketplaces. */
 export const BASE_WORTH = [180, 400, 180, 400, 400, 400, 1];
-
-/** The buildings a town still needs for `id`, in an order they can go up (bases and requirements first); null if never. */
-export function chainTo(o: AdvObject, id: number, have = new Set(o.town!.built), out: number[] = [], depth = 0): number[] | null {
-  const info = townInfo(o);
-  const b = info?.buildings[id];
-  if (!b || depth > 12) return null;
-  if (have.has(id)) return out;
-  if (o.town!.forbidden?.includes(id) || b.key.startsWith("extra") || b.key === "ship" || id === B.GRAIL || id === B.SHIPYARD) return null;
-  if (b.upgrades !== null && !have.has(b.upgrades) && !chainTo(o, b.upgrades, have, out, depth + 1)) return null;
-  const need = (r: Requirement | null): boolean => {
-    if (r === null || meets(r, have)) return true;
-    if (typeof r === "number") return !!chainTo(o, r, have, out, depth + 1);
-    const [op, ...rest] = r;
-    if (op === "none") return true;
-    if (op === "any") return rest.some((x) => need(x as Requirement));
-    return rest.every((x) => need(x as Requirement));
-  };
-  if (!need(b.requires)) return null;
-  if (!have.has(id)) (have.add(id), out.push(id));
-  return out;
-}
 
 /** A town as if these buildings stood. */
 const withBuilt = (o: AdvObject, built: Iterable<number>): AdvObject => ({ ...o, town: { ...o.town!, built: [...built] } });
@@ -126,11 +108,24 @@ const add = (a: Flow, b: Flow, k = 1): Flow => ({ gold: a.gold + k * b.gold, oth
  * offer as far as the gold pays for them (dwellings without the gold to buy are worth little; gold without dwellings to
  * spend it on buys nothing), the services. With rivals the army counts most; alone, what the gold builds.
  */
-export function kingdomValue(p: number, f: Flow, extraGold: number): number {
+export function kingdomValue(p: number, f: Flow, extraGold: number, armyWorth?: number, extra?: number): number {
   const gold = f.gold + extraGold;
   const bought = f.price > 0 ? f.supply * Math.min(1, gold / f.price) : 0;
-  return (GOLD_SOLO + (GOLD_CONTESTED - GOLD_SOLO) * p) * gold + f.other + (ARMY + (ARMY_CONTESTED - ARMY) * p) * bought + f.services;
+  // (The army's worth: FR_ARMY alone, more with rivals near, or what the guards it would open say (needs.ts).)
+  const base = ARMY + (ARMY_CONTESTED - ARMY) * p;
+  const a = Math.max(base, armyWorth ?? 0);
+  const kingdom = (GOLD_SOLO + (GOLD_CONTESTED - GOLD_SOLO) * p) * gold + f.other + f.services;
+  if (!BOUND || !extra || a <= base) return kingdom + a * bought;
+  // The guards' prizes are worth so much once, to the first `extra` points of army, and the sooner the more: a
+  // day's growth of `bought` brings them in extra / bought days, a prize over the horizon losing its worth evenly.
+  // (Counted at the guards' price for every point grown over the horizon, a dwelling's troops were worth far more than
+  // the prizes they bring: the owner's Key to Victory replayed with HotA's Pathfinding on grass, one guard more came in reach
+  // on day 6, the price hit its cap, and two dwellings came before the City Hall, due by day 9, built on day 13.)
+  const prize = (a - base) * extra;
+  return kingdom + base * bought + (prize / HORIZON) * Math.max(0, 1 - extra / Math.max(1e-9, bought * HORIZON));
 }
+/** FR_ARMYBOUND=0: the guards' price counts for every point of army grown over the horizon (before 2026-11-05). */
+const BOUND = env("FR_ARMYBOUND") !== "0";
 
 /** The kingdom's flow: every town's, summed. */
 function kingdomFlow(s: AdventureState, w: World, towns: AdvObject[], worth: number[]): Flow {
@@ -184,7 +179,7 @@ export function plan(s: AdventureState, w: World, player: number, mind: Mind): P
   // (Mines' gold counts with the towns': it buys troops too.)
   const mines = dailyIncome(s, w, player)[6] - all.gold;
   const p = pressure(s, w, player);
-  const now = kingdomValue(p, all, mines);
+  const now = kingdomValue(p, all, mines, mind.armyPrice, mind.armyExtra);
   const res = s.players[player].resources;
   const income = dailyIncome(s, w, player);
   const capitol = towns.some((o) => o.town!.built.includes(B.CAPITOL));
@@ -210,10 +205,10 @@ export function plan(s: AdventureState, w: World, player: number, mind: Mind): P
       const days = Math.max(chain.length - 1 + (o.town!.builtToday ? 1 : 0), Math.min(daysToAfford(res, income, cost), daysToAfford(res.map((n, r) => (r === 6 ? n : n + 1000)), income.map((n, r) => (r === 6 ? n : n + 0.5)), cost) + 3));
       const left = HORIZON - days;
       if (!(left > 0)) continue;
-      const gainNow = kingdomValue(p, add(add(all, mine, -1), townFlow(s, w, withBuilt(o, [...o.town!.built, ...chain]), worth)), mines) - now;
+      const gainNow = kingdomValue(p, add(add(all, mine, -1), townFlow(s, w, withBuilt(o, [...o.town!.built, ...chain]), worth)), mines, mind.armyPrice, mind.armyExtra) - now;
       // (The chain's own buildings taken out of that future: a dwelling there is still worth its creatures.)
       const without = [...soon].filter((b) => !chain.includes(b));
-      const gainSoon = kingdomValue(p, add(others, townFlow(s, w, withBuilt(o, [...without, ...chain]), worth)), mines) - kingdomValue(p, add(others, townFlow(s, w, withBuilt(o, without), worth)), mines);
+      const gainSoon = kingdomValue(p, add(others, townFlow(s, w, withBuilt(o, [...without, ...chain]), worth)), mines, mind.armyPrice, mind.armyExtra) - kingdomValue(p, add(others, townFlow(s, w, withBuilt(o, without), worth)), mines, mind.armyPrice, mind.armyExtra);
       const gain = (gainNow + gainSoon) / 2;
       let v = gain * left;
       if (chain.includes(B.CAPITOL) && !capitol) v += MILESTONE;
@@ -250,6 +245,8 @@ export function runTowns(s: AdventureState, w: World, player: number, mind: Mind
   const need = [0, 0, 0, 0, 0, 0, 0];
   if (p) for (const b of p.chain.slice(0, NEED_STEPS)) buildingCost(w, p.town, b).forEach((n, r) => (need[r] += n));
   mind.need = need;
+  // (The plan's goal by name: the reason the heroes give for the resources they fetch.)
+  mind.planFor = p ? (TOWNS[p.town.subid].buildings[p.chain.at(-1)!]?.key ?? String(p.chain.at(-1))) : undefined;
   let reserve = [0, 0, 0, 0, 0, 0, 0];
   mind.goldShort = 0;
   if (p) {
@@ -281,14 +278,32 @@ export function runTowns(s: AdventureState, w: World, player: number, mind: Mind
       note(s, player, `builds a Shipyard: the sea opens more than it costs`);
       continue;
     }
-    const q = cheapest(s, w, player, o, mind, reserve);
+    const q = cheapest(s, w, player, o, mind, reserve, p ? p.cost[6] : 0);
     if (q !== undefined) act(s, w, player, { type: "build", town: o.id, building: q });
   }
   // A town a rival can take tomorrow spends everything on troops first.
   const d = dangerOf(s, w, player);
   const endangered = (o: AdvObject) => (d.one.get(visitTile(w, o)) ?? 0) > townHolds(s, w, o);
   for (const o of towns.filter(endangered)) recruit(s, w, player, o, [0, 0, 0, 0, 0, 0, 0]);
-  for (const o of towns) recruit(s, w, player, o, reserve);
+  // (Elsewhere only troops that fight: in the main army's best seven, or a garrison a rival can reach within two days.)
+  for (const o of towns) recruit(s, w, player, o, reserve, USEFUL && !d.two.has(visitTile(w, o)) ? mind : undefined);
+}
+
+/**
+ * FR_USEFUL (on by default; 0: off): would `count` of `creature` bought in town `o` reach a fighting army, the main hero's
+ * best seven stacks of its own and this town's garrison? (Province, seed 2, 2026-11-04: Tan held three towns of other
+ * factions and bought their every creature for 60 days; none could join its main hero's seven full slots, which stood at
+ * 189k while Blue's grew from 144k to 241k out of one town and beat it.)
+ */
+const USEFUL = env("FR_USEFUL") !== "0";
+function fights(s: AdventureState, w: World, player: number, o: AdvObject, mind: Mind, creature: number, count: number): boolean {
+  const main = mapHeroesOf(s, player).find((h) => h.id === mind.main);
+  if (!main) return true;
+  const by = new Map<number, number>();
+  for (const x of [...main.army, ...upperArmy(s, o)]) if (x && x.count > 0) by.set(x.creature, (by.get(x.creature) ?? 0) + x.count);
+  by.set(creature, (by.get(creature) ?? 0) + count);
+  const worth = (c: number) => (by.get(c) ?? 0) * priceOf(w, c);
+  return [...by.keys()].sort((a, b) => worth(b) - worth(a)).slice(0, 7).includes(creature);
 }
 
 /**
@@ -314,41 +329,89 @@ function shipyardPays(s: AdventureState, w: World, player: number, o: AdvObject,
 /** A building this town can put up today without touching the reserve, the best return first. */
 /** FR_IDLE: spare gold beyond which the other towns' bar for a building falls (0: always twice its price). */
 const IDLE = Number(env("FR_IDLE") ?? 0);
-function cheapest(s: AdventureState, w: World, player: number, o: AdvObject, mind: Mind, reserve: number[]): number | undefined {
+const IDLE_BAR = env("FR_IDLEBAR") !== "0";
+function cheapest(s: AdventureState, w: World, player: number, o: AdvObject, mind: Mind, reserve: number[], planGold: number): number | undefined {
   const res = s.players[player].resources;
   const worth = resourceWorth(s, w, player, mind);
   const towns = s.objects.filter((x) => x.town && !x.removed && x.owner === player && townInfo(x));
   const all = kingdomFlow(s, w, towns, worth);
   const mines = dailyIncome(s, w, player)[6] - all.gold;
   const p = pressure(s, w, player);
-  const now = kingdomValue(p, all, mines);
+  const now = kingdomValue(p, all, mines, mind.armyPrice, mind.armyExtra);
   const mine = townFlow(s, w, o, worth);
   let best: number | undefined;
   // A building must return twice its price over the horizon, while gold is short; gold piling up (more than IDLE spare
   // over the plan's reserve) is worth less, so the bar falls with it (Sands of Blood from the owner's seat, 2026-11-03: the
   // second town built once in a week while 48k gold sat idle on day 28).
   const spare = res[6] - reserve[6];
-  let bestScore = IDLE > 0 && spare > IDLE ? Math.max(0.5, (2 * IDLE) / spare) : 2;
+  const seen: string[] = [];
+  // Gold beyond what the plan's whole chain still asks has nothing better to wait for: the bar falls towards a building
+  // that only pays its price back (FR_IDLE=<gold>: that threshold instead; FR_IDLEBAR=0: always twice).
+  const idle = IDLE > 0 ? IDLE : Math.max(1000, planGold);
+  let bestScore = IDLE_BAR && spare > idle ? Math.max(1, (2 * idle) / spare) : 2;
+  let bestTrades: Trade[] | undefined;
   for (const key of Object.keys(TOWNS[o.subid].buildings)) {
     const id = Number(key);
-    if (cannotBuild(s, w, o, id) !== null || id === B.SHIPYARD) continue;
+    if (id === B.SHIPYARD) continue;
+    const why = cannotBuild(s, w, o, id);
     const cost = buildingCost(w, o, id);
-    if (cost.some((n, r) => res[r] - n < reserve[r])) continue;
-    const score = ((kingdomValue(p, add(add(all, mine, -1), townFlow(s, w, withBuilt(o, [...o.town!.built, id]), worth)), mines) - now) * HORIZON) / Math.max(500, goldOf(cost, worth));
-    if (score > bestScore) [best, bestScore] = [id, score];
+    // A building short of a resource the marketplace sells is bought with it, the trade's loss in its price (Sands of
+    // Blood from the owner's seat, 2026-11-05: the second town waited from day 14 to 28 for one crystal while 20 ore and
+    // 20,000-38,000 gold sat in the purse). FR_OTHERSTRADE=0: never.
+    let trades: Trade[] | undefined;
+    if (why === "Not enough resources." && OTHERS_TRADE) {
+      trades = marketTrades(s, player, cost.map((n, r) => n + reserve[r]), mind.need);
+      if (!trades) continue;
+    } else if (why !== null) continue;
+    const after = trades ? afterTrades(s, player, trades) : res;
+    if (cost.some((n, r) => after[r] - n < reserve[r])) continue;
+    // (What the building takes from the purse, the traded-away resources included.)
+    const spent = res.map((n, r) => n - after[r] + cost[r]);
+    const score = ((kingdomValue(p, add(add(all, mine, -1), townFlow(s, w, withBuilt(o, [...o.town!.built, id]), worth)), mines, mind.armyPrice, mind.armyExtra) - now) * HORIZON) / Math.max(500, goldOf(spent, worth));
+    if (env("FR_DEBUG")) seen.push(`${TOWNS[o.subid].buildings[id]?.key ?? id} ${score.toFixed(2)}${trades ? " (market)" : ""}`);
+    if (score > bestScore) [best, bestScore, bestTrades] = [id, score, trades];
   }
+  if (env("FR_DEBUG")) note(s, player, `  town ${o.id} others: bar ${bestScore.toFixed(2)} spare ${spare}: ${seen.join(", ")}`);
+  if (best !== undefined && bestTrades) for (const t of bestTrades) act(s, w, player, { type: "trade", ...t });
   return best;
 }
+const OTHERS_TRADE = env("FR_OTHERSTRADE") !== "0";
 
 /** Buys the resources a cost is short of: from those the plan doesn't need first, then with gold. */
 export function tradeFor(s: AdventureState, w: World, player: number, cost: number[], need: number[] = []): boolean {
+  const trades = marketTrades(s, player, cost, need);
+  if (!trades) return false;
+  for (const t of trades) act(s, w, player, { type: "trade", ...t });
+  return true;
+}
+
+interface Trade {
+  from: number;
+  to: number;
+  lots: number;
+}
+
+/** The purse after these trades (a copy). */
+function afterTrades(s: AdventureState, player: number, trades: Trade[]): number[] {
+  const res = [...s.players[player].resources];
   const markets = marketCount(s, player);
-  if (!markets) return false;
+  for (const t of trades) {
+    const { give, get } = tradeRate(markets, t.from, t.to);
+    res[t.from] -= give * t.lots;
+    res[t.to] += get * t.lots;
+  }
+  return res;
+}
+
+/** The trades that bring a cost within the purse (tradeFor), or undefined when the market can't (or none is needed). */
+function marketTrades(s: AdventureState, player: number, cost: number[], need: number[] = []): Trade[] | undefined {
+  const markets = marketCount(s, player);
+  if (!markets) return undefined;
   const res = s.players[player].resources;
   // Will it all come together? (Gold first counted for what it pays outright.)
   let gold = res[6] - cost[6];
   const spare = res.map((n, r) => (r === 6 ? 0 : Math.max(0, n - cost[r])));
-  const trades: { from: number; to: number; lots: number }[] = [];
+  const trades: Trade[] = [];
   for (let r = 0; r < 6; r++) {
     let missing = cost[r] - res[r];
     for (let f = 0; f < 6 && missing > 0; f++) {
@@ -378,13 +441,12 @@ export function tradeFor(s: AdventureState, w: World, player: number, cost: numb
       trades.unshift({ from: f, to: 6, lots });
       if (gold >= 0) break;
     }
-  if (gold < 0 || !trades.length) return false;
-  for (const t of trades) act(s, w, player, { type: "trade", ...t });
-  return true;
+  if (gold < 0 || !trades.length) return undefined;
+  return trades;
 }
 
 /** The town's creatures, the best first, into the garrison (or the hero at the gate), keeping the reserve. */
-export function recruit(s: AdventureState, w: World, player: number, o: AdvObject, reserve: number[]) {
+export function recruit(s: AdventureState, w: World, player: number, o: AdvObject, reserve: number[], only?: Mind) {
   const t = o.town!;
   const info = TOWNS[o.subid];
   const res = s.players[player].resources;
@@ -401,6 +463,10 @@ export function recruit(s: AdventureState, w: World, player: number, o: AdvObjec
       let n = t.available[l];
       for (let r = 0; r < 7; r++) if (c.cost[r] > 0) n = Math.min(n, Math.floor((res[r] - reserve[r]) / c.cost[r]));
       if (n <= 0) continue;
+      if (only && !fights(s, w, player, o, only, creature, n)) {
+        if (env("FR_DEBUG")) note(s, player, `  town ${o.id}: ${n} ${c.name} wouldn't fight`);
+        continue;
+      }
       act(s, w, player, { type: "recruit", town: o.id, level: l, upgraded: up, count: n });
       break;
     }

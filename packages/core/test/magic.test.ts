@@ -8,15 +8,18 @@ import {
   type SpellInfo,
   affects,
   applyAction,
+  canRetaliate,
   canShoot,
   castable,
   createBattle,
   expectedDamage,
   heal,
   speedOf,
+  spellArea,
   spellTargets,
   startBattle,
   logIsCast,
+  neighbours,
 } from "../src/index.ts";
 
 function creature(id: number, over: Partial<CreatureStats> = {}): CreatureStats {
@@ -382,4 +385,78 @@ test("the AI casts a Protection only against an enemy hero seen casting a spell 
   s.castLog = [[], [SPELL.IMPLOSION]];
   const cast = chooseSpell(s, 0, s.active!);
   assert.equal(cast?.type === "cast" && cast.spell, SPELL.PROT_EARTH, "against Implosion it guards");
+});
+
+// Spells walked against heroes.thelazy.net, page by page (2026-11-14).
+
+test("Summon Fire Elemental at Advanced: 2.5 x spell power rounded down, 87 at power 35 (h3hota.com Spells)", () => {
+  const z = battle([SPELL.FIRE_ELEMENTAL], [[14, 2]], 35);
+  const n = z.units.length;
+  applyAction(z, { type: "cast", unit: z.active!, spell: SPELL.FIRE_ELEMENTAL, target: 0 });
+  // (88 hit points a power, the VCMI mod's approximation, gave 88.)
+  assert.equal(z.units[n].count, 87);
+});
+
+test("Counterstrike: a dispel leaves its extra strikes back until the round ends (heroes.thelazy.net Counterstrike)", () => {
+  SPELLS[SPELL.DISPEL] = spell(SPELL.DISPEL, { key: "dispel", schools: ["water"] });
+  const s = battle([SPELL.DISPEL]);
+  const u = s.units.find((x) => x.side === 0)!;
+  u.effects = [{ spell: SPELL.COUNTERSTRIKE, rounds: 3, mastery: 1, value: 1 }];
+  u.retaliations = 1;
+  assert.ok(canRetaliate(s, u), "one more strike back with Counterstrike");
+  applyAction(s, { type: "cast", unit: s.active!, spell: SPELL.DISPEL, target: u.pos });
+  assert.equal(u.effects?.length ?? 0, 0, "the spell is gone");
+  assert.ok(canRetaliate(s, u), "its extra strike back stays this round");
+  s.round++;
+  assert.ok(!canRetaliate(s, u), "not in the next round");
+});
+
+test("Blind goes on the shooter at the back, not on the stack our melee is about to strike awake", async () => {
+  // (2026-11-20T23-27-32: "casting blind which is usually a solid choice but why not on my shooters".)
+  const { chooseSpell } = await import("../src/battle/aiMagic.ts");
+  const { neighbours } = await import("../src/battle/hex.ts");
+  SPELLS[SPELL.BLIND] = spell(SPELL.BLIND, { key: "blind", level: 2, schools: ["fire"], cost: [10, 8, 8, 8] });
+  table[3] = creature(3, { abilities: [{ type: "SHOOTER" }], shots: 12 });
+  const s = battle([SPELL.BLIND], [], 2, [1, 3]);
+  const [mine] = s.units.filter((u) => u.side === 0);
+  const [melee, shooter] = s.units.filter((u) => u.side === 1);
+  melee.pos = neighbours(mine.pos).find((h) => !s.units.some((x) => x.pos === h))!;
+  // (Within ten hexes: no range penalty on its shots, out of our walkers' reach. The stack beside us hits harder: on
+  // its blows alone Blind would go on it.)
+  shooter.pos = mine.pos + 8;
+  melee.count = 18;
+  const cast = chooseSpell(s, 0, s.active!);
+  assert.ok(cast?.type === "cast" && cast.spell === SPELL.BLIND, "Blind");
+  assert.equal(cast!.type === "cast" && cast!.target, shooter.pos, "on the shooter");
+});
+
+test("the queue lists only the stacks that will take their turn: not a blinded one, back when the spell is about to end", async () => {
+  // (2026-11-20T19-52-37 "blinded unit still in queue" and 11-21: "only units that will actually take their turns".)
+  const { takesTurn, upcoming } = await import("../src/battle/rules.ts");
+  const s = battle([], []);
+  const foe = s.units.find((u) => u.side === 1)!;
+  const inQueue = (next: boolean) => upcoming(s, 40).some((q) => q.unit === foe.id && q.nextRound === next);
+  assert.ok(inQueue(false) && inQueue(true), "a free stack: this round and the next");
+  foe.effects = [{ spell: SPELL.BLIND, rounds: 3, mastery: 1, value: 0 }];
+  assert.ok(!takesTurn(s, foe) && !takesTurn(s, foe, true), "blinded for three rounds: neither turn");
+  assert.ok(!inQueue(false) && !inQueue(true), "and not in the queue");
+  foe.effects[0].rounds = 1;
+  assert.ok(!inQueue(false), "its last blind round: not this round");
+  assert.ok(inQueue(true), "but it is back in the next one");
+});
+
+test("an area spell's reach: Inferno two rings (19 hexes), Fireball and Meteor Shower one ring and the centre, Frost Ring the ring alone, empty hexes too", () => {
+  SPELLS[SPELL.INFERNO] = spell(SPELL.INFERNO, { key: "inferno", level: 4, schools: ["fire"] });
+  SPELLS[SPELL.FIREBALL] = spell(SPELL.FIREBALL, { key: "fireball", level: 3, schools: ["fire"] });
+  SPELLS[SPELL.FROST_RING] = spell(SPELL.FROST_RING, { key: "frostRing", level: 3, schools: ["water"] });
+  const s = battle([SPELL.INFERNO, SPELL.FIREBALL, SPELL.FROST_RING]);
+  const mid = 8 * 17 + 8;
+  assert.equal(spellArea(s, 0, SPELLS[SPELL.INFERNO], mid).length, 19);
+  assert.deepEqual(new Set(spellArea(s, 0, SPELLS[SPELL.FIREBALL], mid)), new Set([mid, ...neighbours(mid)]));
+  assert.deepEqual(spellArea(s, 0, SPELLS[SPELL.FROST_RING], mid).sort(), neighbours(mid).sort());
+  assert.deepEqual(spellArea(s, 0, SPELLS[SPELL.MAGIC_ARROW], mid), []);
+  // The stacks it hits are the ones standing in it.
+  const foe = s.units[2];
+  const near = neighbours(foe.pos)[0];
+  assert.ok(spellTargets(s, 0, SPELLS[SPELL.INFERNO], near).includes(foe));
 });

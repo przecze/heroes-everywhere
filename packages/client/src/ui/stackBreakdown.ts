@@ -1,6 +1,7 @@
 // A stack's numbers told apart (an addition, EXTRAS stackBonus): what the hero, his specialty, his
 // artifacts, the places he visited and the like add to the creature's own. Shown collapsed in the
 // stack's window (stackWindow.ts).
+import { GLYPH } from "./blocks/palette.ts";
 import { type CreatureStats, type Hero, type MoraleLuckPart, type StackPart, stackSkillParts, stackSkills } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { heroPortrait, loadDef } from "../assets.ts";
@@ -62,7 +63,7 @@ export function stackInfo(h: Hero, c: CreatureStats, data: Names, ml?: MoraleLuc
         });
       }
   }
-  return { ...stackSkills(h, c), ...(ml ? { morale: ml.morale, luck: ml.luck } : {}), breakdown: lines };
+  return { ...stackSkills(h, c), ...(ml ? { morale: ml.morale, luck: ml.luck, moraleParts: ml.moraleParts, luckParts: ml.luckParts } : {}), breakdown: lines };
 }
 
 const STAT_WORD: Record<StatKey, string> = { attack: "Attack", defense: "Defense", speed: "Speed", morale: "Morale", luck: "Luck" };
@@ -101,7 +102,7 @@ export async function drawBreakdown(lines: BreakLine[], w: number, k = 1, font: 
 /** The desktop window's side panel (frame, title, rows). */
 export async function breakdownPanel(lines: BreakLine[], width: number, height: number): Promise<Container> {
   const panel = new Container();
-  panel.addChild(new Graphics().roundRect(0, 0, width, height, 4).fill({ color: 0x2a1c10, alpha: 0.96 }).stroke({ color: 0xe5d77b, width: 2 }));
+  panel.addChild(new Graphics().roundRect(0, 0, width, height, 4).fill({ color: 0x2a1c10, alpha: 0.96 }).stroke({ color: GLYPH, width: 2 }));
   const title = new GameText(screenSize.touch ? "medfont" : "smalfont", YELLOW);
   title.value = tr("Effects on this stack");
   title.position.set(Math.round((width - title.width) / 2), 8);

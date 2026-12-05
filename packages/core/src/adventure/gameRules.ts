@@ -18,7 +18,7 @@ export const RULE_INFO: Record<RuleKey, { letter: string; name: string; help: st
   moatDefenders: { letter: "m", name: "The moat hurts defenders too", help: "HotA: a defender wading into the moat is stopped and hurt like an attacker. Off (Shadow of Death): only attackers are." },
   machineCap: { letter: "c", name: "War machines survive a blow", help: "HotA: the Ballista, Cannon, Catapult and First Aid Tent lose at most 40% of their health to any one blow. Off (Shadow of Death): one blow can destroy them." },
   aiFair: { letter: "f", name: "The computer sees only what it explored", help: "On: the computer plays from the same view a player has: no heroes, towns or treasure under the shroud, Disguise not seen through, no rivals' resources or spellbooks. Off (the original's): the computer knows the whole map and where every hero is.", ours: true },
-  newAi: { letter: "n", name: "The New AI", help: "On: computer players without a chosen personality play with the New AI (it plans its whole town and army towards goals and plays every fight out before taking it). Off: the earlier computer, led by the map's AI tactic as in the original.", ours: true },
+  newAi: { letter: "n", name: "The New AI", help: "On: every computer player plays with the New AI (it plans its whole town and army towards goals and plays every fight out before taking it). Off: the earlier computer, led by the map's AI tactic as in the original.", ours: true },
 };
 
 export const ruleOn = (r: RuleOverrides | undefined, k: RuleKey): boolean => r?.[k] !== false;

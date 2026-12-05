@@ -251,6 +251,33 @@ test("Sacrifice: never a summoned or hypnotised stack of ours", () => {
   assert.throws(() => cast(s, SPELL.SACRIFICE, fallen.pos, ours.pos), /sacrifice/);
 });
 
+test("Sacrifice: never the mechanical, given up or raised; the fire-immune may be given up, not raised (heroes.thelazy.net Sacrifice)", () => {
+  TABLE[5] = creature(5, { abilities: [{ type: "SPELL_SCHOOL_IMMUNITY", subtype: "fire" }] });
+  TABLE[6] = creature(6, { abilities: [{ type: "MECHANICAL" }] });
+  for (const [fallenKind, victimKind, ok] of [[0, 0, true], [0, 5, true], [0, 6, false], [6, 0, false], [5, 0, false]] as const) {
+    const s = battle([SPELL.SACRIFICE], { power: 5, us: [[fallenKind, 10], [victimKind, 10]] });
+    const [fallen, victim] = s.units;
+    fallen.count = 0;
+    fallen.firstHp = 0;
+    s.active = victim.id;
+    if (ok) cast(s, SPELL.SACRIFICE, fallen.pos, victim.pos);
+    else assert.throws(() => cast(s, SPELL.SACRIFICE, fallen.pos, victim.pos), `${fallenKind} for ${victimKind}`);
+  }
+});
+
+test("Sacrifice raises n x (power + 3) plus the victims' health as it is, the top one hurt (heroes.thelazy.net Sacrifice)", () => {
+  const s = battle([SPELL.SACRIFICE], { power: 5, us: [[0, 30], [0, 3]] });
+  const [fallen, victim] = s.units;
+  fallen.count = 0;
+  fallen.firstHp = 0;
+  victim.firstHp = 40;
+  s.active = victim.id;
+  cast(s, SPELL.SACRIFICE, fallen.pos, victim.pos);
+  // 3 x (5 + 3) + 2 x 100 + 40 = 264 health: two whole creatures of 100 and 64 on the third.
+  assert.equal(fallen.count, 3);
+  assert.equal(fallen.firstHp, 64);
+});
+
 test("Chain Lightning picks at random among the stacks as near as each other", () => {
   const seen = new Set<number>();
   for (let seed = 0; seed < 30; seed++) {

@@ -1,17 +1,18 @@
 // The original level-up window (LVLUPBKG), laid out like the game (positions from VCMI's CLevelWindow).
 import { heroPortraitHold } from "./heroPortraitHold.ts";
 import { type Hero, LEVEL_NAMES, SKILL_NAMES } from "@heroes/core";
-import { Container, Graphics, Sprite } from "pixi.js";
+import { Container, Sprite } from "pixi.js";
 import { loadDef, heroPortrait } from "../assets.ts";
 import { WHITE } from "../text.ts";
-import { DefButton, label, loadImagePlayer } from "./kit.ts";
+import { DefButton, label } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { infoArea } from "./dialogs.ts";
 import { resolveText, heroClassName } from "./gameText.ts";
 import { levelUpCard } from "./levelUpCard.ts";
 import { phoneSized } from "./screen.ts";
 import { playSound } from "../audio.ts";
-import { skillHelp } from "./skillHelp.ts";
+import { skillOffer } from "./skillOffer.ts";
 import { said, fmt, type Text, fallback } from "../i18n/index.ts";
 
 const PRIMARY = ["Attack", "Defense", "Spell Power", "Knowledge"];
@@ -46,54 +47,38 @@ export async function levelUpWindow(modals: Modals, h: Hero, level: number, prim
   // (PRISKILL: the primary skill's name in the game files' words, the interface's language.)
   center(fmt`${(await resolveText({ file: "priskill", id: primary }))?.trim() || said(PRIMARY[primary])} +1`, 253);
 
-  // The offered skills, side by side in the box at y 300; click selects, double click chooses.
+  // The offered skills, side by side in the box at y 300 (ui/skillOffer.ts); click selects, double click chooses.
   const icons = (await loadDef("secskill.def")).get(0) ?? [];
-  let chosen = offer.length === 1 ? 0 : -1;
+  // (One skill, or none left to learn: OK takes it at once.)
+  let chosen = offer.length <= 1 ? 0 : -1;
   const orText = said(((await resolveText({ file: "genrltxt", id: 4 })) ?? "or").trim());
-  const frames: Graphics[] = [];
-  const boxX = 75;
-  const boxW = W - 150;
-  const slot = boxW / Math.max(1, offer.length);
   return new Promise((resolve) => {
     let close = () => {};
-    const pick = (i: number) => {
-      chosen = i;
-      frames.forEach((g, k) => (g.visible = k === i));
-    };
-    offer.forEach(([id, lvl], i) => {
-      const c = new Container();
-      const f = icons[id * 3 + 2 + lvl];
-      const x = Math.round(boxX + slot * i + slot / 2 - 22);
-      c.position.set(x, 300);
-      if (f) c.addChild(new Sprite(f.texture));
-      // VCMI's CSelectableComponent: a one-pixel bright yellow border round the picture.
-      const sel = new Graphics().rect(-0.5, -0.5, 45, 45).stroke({ color: 0xffff00, width: 1 });
-      sel.visible = i === chosen;
-      frames.push(sel);
-      c.addChild(sel);
-      const name = label(fmt`${said(LEVEL_NAMES[lvl])}\n${said(SKILL_NAMES[id])}`, "smalfont", WHITE, "center", 100);
-      name.position.set(22 - 50, 50);
-      c.addChild(name);
-      c.eventMode = "static";
-      c.cursor = "pointer";
-      let lastTap = 0;
-      // The right button held: the skill's description (a right-click doesn't pick it).
-      skillHelp(c, player, id, lvl);
-      c.on("pointertap", (e) => {
-        if (e.button !== 0) return;
+    let lastTap = 0;
+    const row = skillOffer({
+      offer,
+      icons: offer.map(([id, lvl]) => icons[id * 3 + 2 + lvl]?.texture),
+      names: offer.map(([id, lvl]) => fmt`${said(LEVEL_NAMES[lvl])}\n${said(SKILL_NAMES[id])}`),
+      or: orText,
+      w: W - 150,
+      k: 1,
+      font: "smalfont",
+      player,
+      chosen,
+      tapped: (i) => {
         const now = performance.now();
         if (chosen === i && now - lastTap < 400) done();
         else pick(i);
         lastTap = now;
-      });
-      win.addChild(c);
-      // "or" between the choices (GENRLTXT 4), level with the pictures' middle (VCMI's CComponentBox).
-      if (i > 0) {
-        const or = label(orText, "medfont", WHITE, "center", 60);
-        or.position.set(Math.round(boxX + slot * i - 30), 300 + 22 - 8);
-        win.addChild(or);
-      }
+      },
     });
+    row.root.position.set(75, 300);
+    win.addChild(row.root);
+    const pick = (i: number) => {
+      chosen = i;
+      row.pick(i);
+      ok.disabled = false;
+    };
     const done = () => {
       if (chosen < 0) return;
       close();
@@ -101,6 +86,8 @@ export async function levelUpWindow(modals: Modals, h: Hero, level: number, prim
     };
     const ok = new DefButton("iokay.def", 297, 413);
     ok.onClick = done;
+    // Greyed until a skill is picked, as the original's OK is while there is a choice to make.
+    ok.disabled = chosen < 0;
     win.addChild(ok);
     close = modals.show(win, {
       onKey: (key) => {

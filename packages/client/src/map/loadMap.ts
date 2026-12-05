@@ -31,7 +31,7 @@ export async function loadMap(file: string): Promise<H3Map> {
   if (random) return generateRandomMap(await loadData(), random, await terrainLook());
   const scene = parseSceneName(file);
   if (scene) {
-    const m = generateScene(await loadData(), scene, await terrainLook());
+    const m = generateScene(await loadData(), scene);
     // (The portals tour is for players, not only for checking: its words in their language.)
     // The scenes most played from the Wiki: their guide in the player's language too.
     const radius = /^Step up into the place above you( and beat its guards: from the top of the tower|:) the fog lifts in a circle (\d+) tiles around( it)?\. Now you see only (\d+) tiles around you and a little around your town; the map beyond the circle stays dark\.$/.exec(m.description ?? "");
@@ -44,7 +44,7 @@ export async function loadMap(file: string): Promise<H3Map> {
     return m;
   }
   const occasion = parseOccasionName(file);
-  if (occasion) return generateOccasion(await loadData(), occasion, await terrainLook());
+  if (occasion) return generateOccasion(await loadData(), occasion);
   if (parseStrategyName(file)) return generateStrategy(await loadData(), file);
   const camp = parseCampaignRef(file);
   if (camp) return campaignScenarioMap(await fetchRes(`${camp.file}.h3c`), camp.scenario);

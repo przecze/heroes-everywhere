@@ -33,7 +33,7 @@ export interface MapInfo {
   sub?: Text;
   turn?: boolean;
   /** "Your games" as timelines: the game's entry, and whether it goes on past its last point (being played here). */
-  timeline?: { game: TimelineGame; now?: boolean };
+  timeline?: { game: TimelineGame; now?: boolean; live?: { device: string; at: number; day: number }; campaign?: { games: TimelineGame[] } };
 }
 
 export const SIZES: Record<number, [string, number]> = { 36: ["S", 0], 72: ["M", 1], 108: ["L", 2], 144: ["XL", 3], 180: ["H", 4], 216: ["XH", 5], 252: ["G", 6] };

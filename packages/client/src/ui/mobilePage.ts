@@ -1,11 +1,12 @@
 // Windows of their own on phones (the hero screen, the kingdom...): one window over the dimmed game, a column of title
 // and page tabs down the left (upright a header and a foot), big text, and lists a finger drags.
+import { TRIM } from "./blocks/palette.ts";
 import { track } from "../usage.ts";
 import { Container, Graphics, Rectangle } from "pixi.js";
 import { type FontName, WHITE, YELLOW } from "../text.ts";
 import { DefButton, label, textButton, setEnabled } from "./kit.ts";
 import { type Modals } from "./modals.ts";
-import { FRAME_PAD, leatherWindow } from "./blocks/phoneWindow.ts";
+import { FRAME_PAD, leatherWindow } from "./blocks/phoneFrames.ts";
 import { wordBar } from "./blocks/windowParts.ts";
 import { screenPlayer } from "./creatureInfo.ts";
 
@@ -301,7 +302,7 @@ async function windowBacking(cut = 0): Promise<Container> {
   win.label = "window: the page's";
   c.addChild(win);
   const lines = new Graphics();
-  const gold = { color: 0xc8a046, alpha: 0.9 };
+  const gold = { color: TRIM, alpha: 0.9 };
   const { h } = pageSize();
   const m = RIM_ROOM;
   if (upright()) {
@@ -396,9 +397,12 @@ export function scrollList(content: Container, area: { x: number; y: number; w: 
   // and Sell artifacts did nothing). Nor do rows scrolled out of sight catch taps: a mask doesn't stop them.
   view.hitArea = new Rectangle(0, 0, area.w, Math.min(area.h, content.height));
   let y = offset;
+  // (A scroll bar beside the list follows it: `onScroll`.)
+  let onScroll = () => {};
   const clamp = () => {
     y = Math.max(Math.min(0, area.h - content.height), Math.min(0, y));
     content.y = y;
+    onScroll();
   };
   clamp();
   let from: number | null = null;
@@ -421,7 +425,17 @@ export function scrollList(content: Container, area: { x: number; y: number; w: 
   view.on("pointerup", up);
   view.on("pointerupoutside", up);
   view.on("wheel", (e) => ((y -= e.deltaY), clamp()));
-  return { view, moved: () => dragged, offset: () => y };
+  return {
+    view,
+    moved: () => dragged,
+    offset: () => y,
+    /** How far the list scrolls (0: it all fits). */
+    range: () => Math.max(0, content.height - area.h),
+    /** Scrolled to `to` (0 the top, -range() the foot). */
+    scrollTo: (to: number) => ((y = to), clamp()),
+    /** Called whenever the list moves. */
+    follow: (f: () => void) => ((onScroll = f), f()),
+  };
 }
 
 /**

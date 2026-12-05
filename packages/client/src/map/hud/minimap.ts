@@ -1,5 +1,6 @@
 // The touch HUD's minimap: its small picture as a widget (the white frame of what is in view on it), and the big one a
 // tap on it opens, with the surface / underground button.
+import { GLYPH } from "../../ui/blocks/palette.ts";
 import type { AdventureState, World } from "@heroes/core";
 import type { H3Map } from "@heroes/formats";
 import { Container, Graphics, Sprite } from "pixi.js";
@@ -51,7 +52,7 @@ export class MinimapWidget {
     // The white frame of what is in view, on the small picture too (the owner: it shows where you are).
     const frame = new Graphics();
     this.thumbFrame = frame;
-    mini.addChild(Object.assign(backing(side + 2 * GAP, side + 2 * GAP), { x: -GAP, y: -GAP }), new Graphics().rect(-2, -2, side + 4, side + 4).fill(0x000000).stroke({ color: 0xf2d674, width: 2 }), thumb, frame);
+    mini.addChild(Object.assign(backing(side + 2 * GAP, side + 2 * GAP), { x: -GAP, y: -GAP }), new Graphics().rect(-2, -2, side + 4, side + 4).fill(0x000000).stroke({ color: GLYPH, width: 2 }), thumb, frame);
     this.drawFrame();
     mini.eventMode = "static";
     mini.cursor = "pointer";
@@ -117,6 +118,10 @@ export class MinimapWidget {
     this.map.build(map, world, level);
     this.mapTiles = map.size;
     this.levels = map.levels;
+  }
+
+  mark(at: { x: number; y: number } | null) {
+    this.map.mark(at);
   }
 
   draw(s: AdventureState, world: World, level: number, me: number) {

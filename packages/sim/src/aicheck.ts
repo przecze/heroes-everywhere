@@ -17,7 +17,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { aiStamp, ratchet } from "./aiStamp.ts";
 import { join } from "node:path";
-import { ResourceStore } from "@heroes/formats/node";
 import {
   type AdventureEvent,
   type AdventureState,
@@ -44,7 +43,6 @@ import {
   canShoot,
   chooseAction,
   applyAdventureAction,
-  buildGameData,
   beginAdventure,
   createBattle,
   creatureRecipe,
@@ -59,16 +57,15 @@ import {
   startBattle,
   startFight,
   visitTile,
-  waitingFor,GAME_LINE_FILES,
+  waitingFor,
 } from "@heroes/core";
 import { snapshot } from "./objectcheck.ts";
 import { noUse } from "./aiNoUse.ts";
 import { isMainThread, pool, serve, threads } from "./pool.ts";
+import { loadGameData } from "./gameFiles.ts";
 
 const root = join(import.meta.dirname, "../../..");
-const store = new ResourceStore((process.env.HEROES_DATA_DIRS ?? "").split(":").filter(Boolean), (process.env.HEROES_LOOSE_DIRS ?? "").split(":").filter(Boolean));
-const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits", ...GAME_LINE_FILES] as const;
-const data = buildGameData(Object.fromEntries(files.map((f) => [f, store.get(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+const data = loadGameData();
 const spells = data.spells ?? [];
 const coverage = JSON.parse(readFileSync(join(root, "packages/client/src/coverage.json"), "utf8")) as { groups: { name: string; sections: { name: string; items: { name: string; scene?: string; play?: string }[] }[] }[] };
 const [onlyKind, onlyId] = process.argv.slice(2);
@@ -138,6 +135,7 @@ function play(name: string, prep?: Prep, stage?: (b: BattleState) => void, mapPr
     }
     if (player === 0) out.days[day] = snapshot(s, w, h);
   }
+  if (process.env.DIARY) for (const d of s.players[0].aiDiary ?? []) console.log(`day ${d.day}\n${d.lines.join("\n")}`);
   return out;
 }
 

@@ -42,13 +42,15 @@ import {
   startBattle,
   surrenderCost,
   upgradeAdventureState,
+  settleRandomDwellings,
   saveMapMismatch,
-  type AdventureSetup, ruleOn } from "@heroes/core";
+  type AdventureSetup, joinerEvents, ruleOn } from "@heroes/core";
 import type { H3Map } from "@heroes/formats";
 /**
  * Rule newAi (on by default): every computer player without a chosen personality plays with the New AI ("fresh");
  * off, the earlier computer led by the map's AI tactic. Applied at the game's start here, so the simulations that
- * build games themselves keep the engine they name.
+ * build games themselves keep the engine they name. (A seat with a chosen personality plays the New AI too while the
+ * rule is on, since 2026-11-06: aiRoles.ts engineOf.)
  */
 export function newAiChoices(choices: AdventureSetup["choices"], controllers: ("human" | "ai" | "none")[] | undefined, rules: AdventureSetup["rules"]): AdventureSetup["choices"] {
   if (!ruleOn(rules, "newAi")) return choices;
@@ -56,6 +58,15 @@ export function newAiChoices(choices: AdventureSetup["choices"], controllers: ("
     const ch = choices?.[c];
     return ch?.personality ? ch : { ...ch, personality: "fresh" as const };
   });
+}
+/**
+ * A game saved before the New AI was the default (2026-11-02): its computer players without a chosen personality move
+ * to the New AI when it is loaded (rule newAi on), as there is one AI (2026-11-04: an update should take over the
+ * games in progress). The New AI reads the map as it stands each day, so it goes on from wherever the old one left off.
+ */
+export function newAiSeats(state: AdventureState) {
+  if (!ruleOn(state.rules, "newAi")) return;
+  for (const p of state.players) if (p.controller === "ai" && !p.personality && !p.aiEngine) p.personality = "fresh";
 }
 import { type GameReport, battleReport, townOwners, townReports } from "./reports.ts";
 
@@ -83,7 +94,7 @@ export type ClientMessage =
 
 export type ServerMessage =
   /** `undo`: the decision this seat may take back (battleUndo); `rewound`: the battle went back (an undo), drawn afresh. */
-  | { t: "update"; state: BattleState; events: BattleEvent[]; undo?: UndoMove; rewound?: boolean }
+  | { t: "update"; state: BattleState; events: BattleEvent[]; undo?: UndoMove; rewound?: boolean; /** The battle may be restarted from the start (HotA's Restart after a quick combat). */ canRestart?: boolean }
   /** The player `from` asks to take back `move`, the last of the battle you share (battleUndoAnswer). */
   | { t: "undoAsk"; from: number; move: UndoMove }
   | { t: "adv"; state: AdventureState; events: AdventureEvent[] }
@@ -130,6 +141,10 @@ export class GameServer {
   /** An undo waiting for the other humans in the battle to agree (`waiting` still to answer). */
   private undoAsked: { battle: number; from: number; waiting: Set<number> } | null = null;
   private readonly data: GameData;
+  /** The game's tables, for the single-player worker to rename in another language (server.worker.ts relang). */
+  get gameData(): GameData {
+    return this.data;
+  }
   private readonly loadMap: MapLoader;
   private readonly send: Send;
 
@@ -180,6 +195,8 @@ export class GameServer {
   async handle(msg: ClientMessage, seat?: number): Promise<void> {
     try {
       const who = seat ?? this.adv?.state.players.findIndex((p) => p.controller === "human") ?? 0;
+      // (Another player doing anything at all: the kept state is behind the game now, so no restart.)
+      if (this.restart && this.restart.seat !== who) this.restart = null;
       // (Anything else done on the map: the last battle can't be restarted any more.)
       if (msg.t.startsWith("adv")) {
         this.restart = null;
@@ -206,10 +223,20 @@ export class GameServer {
   private publishBattle(seat: number, events: BattleEvent[], rewound = false) {
     const b = this.battleOf(seat);
     if (!b) return;
+    // The battle's first showing: its state whole, then what happened as the first round began (the artifacts' casts),
+    // played on it (the screen animates nothing in the update that opens it).
+    const opening = b.opening;
+    if (opening) {
+      delete b.opening;
+      this.publishBattle(seat, events.filter((e) => !opening.includes(e)), rewound);
+      this.publishBattle(seat, opening);
+      return;
+    }
     const last = this.undos.get(b.id)?.at(-1);
     const extra = { ...(last && b.winner === null ? { undo: last.move } : {}), ...(rewound ? { rewound } : {}) };
     if (!this.adv) return this.send({ t: "update", state: structuredClone(b), events, ...extra });
-    for (const p of this.battleHumans(b)) this.send({ t: "update", state: structuredClone(b), events, ...extra }, p);
+    // (HotA's Restart is offered to whoever the kept state belongs to, this player's game alone.)
+    for (const p of this.battleHumans(b)) this.send({ t: "update", state: structuredClone(b), events, ...extra, ...(this.restart?.seat === p ? { canRestart: true } : {}) }, p);
   }
 
   /** Kept before a human's decision, for an undo (at most UNDO_KEPT back). */
@@ -371,9 +398,11 @@ export class GameServer {
    * enemy heroes on ground they haven't explored are left out (with their movements), and other
    * players' explored maps too (allies' stay).
    */
-  private publishAdventure(events: AdventureEvent[]) {
+  private publishAdventure(given: AdventureEvent[]) {
     if (!this.adv) return;
     const { state: s, world: w } = this.adv;
+    // (Creatures given with no room anywhere outside an action, a campaign's bonus or a day's event: their window too.)
+    const events = [...given, ...joinerEvents(s)];
     if (this.onReport) {
       if (this.towns) for (const r of townReports(s, this.towns, this.reportedTown)) this.onReport(r);
       this.towns = townOwners(s);
@@ -394,6 +423,8 @@ export class GameServer {
    * until they return; then it is theirs again from where it stands.
    */
   setController(seat: number, controller: "human" | "ai") {
+    // (A colour changing hands moves the game on under the kept state.)
+    if (this.restart && this.restart.seat !== seat) this.restart = null;
     const a = this.adv;
     const p = a?.state.players[seat];
     if (!a || !p || p.controller === "none" || p.controller === controller || a.state.winner !== undefined) return;
@@ -418,6 +449,8 @@ export class GameServer {
     const a = this.adv;
     const p = a?.state.players[seat];
     if (!a || !p || p.controller !== "human" || a.state.winner !== undefined || !canAct(a.state, seat) || battleFor(a.state, seat)) return null;
+    // (A turn played for someone else moves the game on under a kept battle start.)
+    if (this.restart && this.restart.seat !== seat) this.restart = null;
     const log = emptyCaretakerLog();
     p.controller = "ai";
     try {
@@ -488,14 +521,19 @@ export class GameServer {
         this.undos.clear();
         this.battle = null;
         const state = upgradeAdventureState(msg.state);
+        newAiSeats(state);
         const map = await this.loadMap(state.mapFile);
         const changed = saveMapMismatch(state, map);
+        if (!changed) settleRandomDwellings(state, map, this.data);
         await this.openWorld(state, map);
         // (A save from an older build whose map has changed since, a random map generated otherwise now: it goes on, warned.)
         if (changed) console.warn(`GameServer: ${state.mapFile} changed since this game was saved: ${changed}`);
         const warn: AdventureEvent[] = changed ? state.players.filter((p) => p.controller === "human").map((p) => ({ e: "message", player: p.color, text: SAVE_MAP_CHANGED })) : [];
         this.publishAdventure(warn);
-        for (const p of Object.keys(this.adv!.state.battles)) this.publishBattle(Number(p), []);
+        // (A battle saved at its end, its winner known but not yet settled, or with the computer's side to act: played on
+        // and settled now. A player's note 2026-11-06 13:09: a game reloaded after the last enemy fell stood still in a
+        // battle with nobody left on the other side.)
+        for (const p of Object.keys(this.adv!.state.battles)) this.publishBattle(Number(p), []), this.runBattleAi(Number(p));
         this.runAdventureAi();
         break;
       }
@@ -543,8 +581,11 @@ export class GameServer {
         const events = applyAdventureAction(a.state, a.world, msg.action, seat);
         const fight = battleFor(a.state, seat);
         if (fight) this.stageOccasion(fight.pb.battle);
-        // A battle of ours begins: kept as it starts, for HotA's Restart (one human at this screen).
-        if (fight && !had && this.whole()) this.restart = { seat, state: structuredClone(a.state) };
+        // A battle of ours begins: kept as it starts, for HotA's Restart. In a room too (Michał,
+        // 2026-11-04: with Quick Combat on there was no way to fight the battle yourself): anything
+        // anyone else does drops the kept state, so the restart can only undo this player's own battle.
+        // (Never a battle between two people: one side could keep re-rolling the other's.)
+        if (fight && !had && this.battleHumans(fight.pb.battle).every((p) => p === seat)) this.restart = { seat, state: structuredClone(a.state) };
         this.publishAdventure(events);
         if (battleFor(a.state, seat)) {
           this.publishBattle(seat, []);

@@ -11,7 +11,8 @@
 import { hasAbility } from "../creatures.ts";
 import { COMBAT_SPELLS } from "../spells.ts";
 import { casterSpells, castsLeft } from "./creatureMagic.ts";
-import { alive, canShoot, stats } from "./rules.ts";
+import { canShoot } from "./rules.ts";
+import { alive, stats } from "./units.ts";
 import type { BattleState, Unit } from "./state.ts";
 
 /**

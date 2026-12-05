@@ -1,48 +1,31 @@
 // The hero exchange window: HD mod's (TRADE3, with its quick-exchange buttons) when its files are
 // there, else the original TRADE2; laid out like the game (positions from VCMI's CExchangeWindow,
-// and measured off TRADE3 for HD's rows).
+// and measured off TRADE3 for HD's rows). What it sends: exchangeModel.ts; phones draw it in mobileExchange.ts.
+import { SLOT_POS } from "./heroModel.ts";
 import { heroPortraitHold } from "./heroPortraitHold.ts";
-import { type AdventureAction, type GameData, type Hero, type TransferRef, LOCKED, experienceForLevel, LEVEL_NAMES, SKILL_NAMES, SLOT, effectivePrimary, maxMana, stackSkills } from "@heroes/core";
+import { type TransferRef, LOCKED, experienceForLevel, LEVEL_NAMES, SKILL_NAMES, SLOT, effectivePrimary, maxMana } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { artifactHold } from "./artifactHold.ts";
 import { heroPortrait, loadDef, specialtyIcon } from "../assets.ts";
 import { WHITE } from "../text.ts";
 import { playSound } from "../audio.ts";
-import { splitWindow } from "./split.ts";
-import { stackWindow } from "./stackWindow.ts";
-import { ArmyClicks } from "./armyClicks.ts";
 import { StackGrid } from "./blocks/stackGrid.ts";
 import { redraws } from "./redraw.ts";
-import { DefButton, dragSource, label, loadImagePlayer, slotAt } from "./kit.ts";
+import { DefButton, dragSource, label, slotAt } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
-import { infoArea, messageBox } from "./dialogs.ts";
-import { ArtifactHand, type HandPlace } from "./artifactHand.ts";
-import { gameTexts } from "./highScores.ts";
+import { infoArea, explain } from "./dialogs.ts";
+import { type HandPlace } from "./artifactHand.ts";
 import { phoneSized } from "./screen.ts";
 import { skillInfo } from "./skillHelp.ts";
 import { heroClassName, moraleLuckText, resolveText, textTable } from "./gameText.ts";
-import { specialties } from "./heroScreen.ts";
+import { specialties } from "./heroShared.ts";
 import { mobileExchange } from "./mobileExchange.ts";
+import { type ExchangeOptions, QUICK, exchangeModel } from "./exchangeModel.ts";
+import { exchangeClicks } from "./exchangeClicks.ts";
 import { quickPanel } from "./drawnButtons.ts";
-import { tr, said, fallback, fmt, type Text, NONE } from "../i18n/index.ts";
+import { tr, said, fmt, type Text, NONE } from "../i18n/index.ts";
 
-const SLOT_POS = [
-  [509, 30], [568, 242], [509, 80], [383, 69], [562, 184], [509, 131], [431, 69], [610, 184], [515, 295],
-  [383, 143], [399, 193], [415, 244], [431, 295], [564, 30], [610, 30], [610, 76], [610, 122], [610, 310], [381, 295],
-];
-
-export interface ExchangeOptions {
-  data: GameData;
-  /** Morale and luck as the hero screen shows them. */
-  moraleLuck: (h: Hero) => { morale: number; luck: number };
-  heroes: () => [Hero, Hero];
-  send: (a: AdventureAction) => void;
-  listen: (fn: () => void) => () => void;
-  /** A click on a hero's portrait: that hero's screen. */
-  openHero?: (id: number) => void;
-  /** The quest log's buttons beside the portraits (VCMI's questlogButton): greyed with no entries. */
-  quests?: { any: () => boolean; open: () => void };
-}
 
 export async function exchangeWindow(modals: Modals, player: number, o: ExchangeOptions): Promise<void> {
   // Phones: a page each for the armies and the artifacts, with big slots.
@@ -69,8 +52,8 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
     loadDef("ilck30.def").catch(() => loadDef("ilck22.def")),
   ]);
   const pskil21 = hd ? await loadDef("pskil21.def").catch(() => null) : null;
-  const ids = () => [o.heroes()[0].id, o.heroes()[1].id] as [number, number];
-  const { hand, army } = exchangeClicks(modals, player, o, () => void draw());
+  const m = exchangeModel(o);
+  const { hand, army } = exchangeClicks(modals, player, o, m, () => void draw());
   /** Where each hero's backpack is turned to (five places shown). */
   const bagScroll = [0, 0];
   const bagArrows: DefButton[][] = [];
@@ -78,7 +61,6 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
 
   const draw = redraws(shown, async (layer) => {
     const pair = o.heroes();
-    const ids: [number, number] = [pair[0].id, pair[1].id];
     const add = (x: number, y: number, c: Container) => (c.position.set(x, y), layer.addChild(c));
     // (The armies are the shared stack row below; these are the artifacts' places.)
     const click = (ref: TransferRef & { bagAt?: number }) => () => {
@@ -98,7 +80,7 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
             hand.drop();
             army.selected = null;
             if (to && (to.who !== ref.who || to.slot !== ref.slot || to.backpack !== ref.backpack))
-              o.send({ type: "transfer", heroes: ids, kind, from: { who: ref.who, slot: ref.slot, backpack: ref.backpack }, to: to.slot === undefined ? { who: to.who, backpack: to.bagAt } : { who: to.who, slot: to.slot, backpack: to.backpack } });
+              m.moveArtifact({ who: ref.who, slot: ref.slot, backpack: ref.backpack }, to.slot === undefined ? { who: to.who, backpack: to.bagAt } : { who: to.who, slot: to.slot, backpack: to.backpack });
             void draw();
           })
         : () => false;
@@ -160,8 +142,8 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
       area(sx, L.stats.y, 32, 32, async () => (await specialties())[h.type]?.[2], hs(27, tr("View Special Ability Info")));
       area(sx + 36, L.stats.y, 32, 32, () => resolveText({ file: "genrltxt", id: 2, args: [h.level, experienceForLevel(h.level + 1), h.experience] }), hs(9, tr("View Experience Info")));
       area(sx + 72, L.stats.y, 32, 32, () => resolveText({ file: "genrltxt", id: 205, args: [h.name, h.mana ?? 0, maxMana(h)] }), hs(22, tr("View Spell Points Info")));
-      area(sx + 108, L.stats.y, 32, 32, () => moraleLuckText(true, ml.morale), hs(ml.morale > 0 ? 3 : ml.morale < 0 ? 5 : 4, tr("View Morale Info")), frame("imrl82.def", ml.morale));
-      area(sx + 144, L.stats.y, 32, 32, () => moraleLuckText(false, ml.luck), hs(ml.luck > 0 ? 6 : ml.luck < 0 ? 8 : 7, tr("View Luck Info")), frame("ilck82.def", ml.luck));
+      area(sx + 108, L.stats.y, 32, 32, () => moraleLuckText(true, ml.morale, ml.moraleParts), hs(ml.morale > 0 ? 3 : ml.morale < 0 ? 5 : 4, tr("View Morale Info")), frame("imrl82.def", ml.morale));
+      area(sx + 144, L.stats.y, 32, 32, () => moraleLuckText(false, ml.luck, ml.luckParts), hs(ml.luck > 0 ? 6 : ml.luck < 0 ? 8 : 7, tr("View Luck Info")), frame("ilck82.def", ml.luck));
       // The portrait opens the hero's screen (unless an artifact is in hand).
       if (o.openHero) {
         const pa = new Graphics().rect(0, 0, 58, 64).fill({ color: 0, alpha: 0.001 });
@@ -195,12 +177,11 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
           who,
           clicks: army,
           changed: () => (hand.drop(), void draw()),
-          info: (slot, count) => ({ count, ...stackSkills(h, o.data.creatures[h.army[slot]?.creature ?? -1]) }),
           hover: (slot) => {
             const a = slot === null ? null : h.army[slot];
             status.value = a ? fmt`${a.count} ${said(o.data.creatures[a.creature]?.plural) ?? said("")}` : said("");
           },
-          drag: { layer: win, grids: () => armyGrids, move: (from, to) => o.send({ type: "transfer", heroes: ids, kind: "army", from: { who: from.who as 0 | 1, slot: from.slot }, to: { who: to.who as 0 | 1, slot: to.slot } }) },
+          drag: { layer: win, grids: () => armyGrids },
         },
       );
       armyGrids.push(grid);
@@ -223,7 +204,7 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
         if (lit && ((ref.slot !== undefined && hand.takes(who, ref.slot)) || hand.framed(hp))) c.addChild(Object.assign(new Sprite(lit.texture), { x: lit.x, y: lit.y }));
         tappable(c, "artifact", ref, art >= 0);
         c.on("pointerover", () => (status.value = art >= 0 ? (said(o.data.artifacts[art]?.name) ?? said("")) : said("")));
-        artifactHold(c, player, o.data, art, o.heroes()[who]);
+        artifactHold(c, player, o.data, art, o.heroes()[who], { slot: ref.slot, backpack: ref.backpack });
         add(x, y, c);
       };
       SLOT_POS.forEach(([x, y], slot) => place(x + dx, y + 151, h.equipped?.[slot] ?? -1, { who, slot }));
@@ -267,30 +248,11 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
       });
       win.addChild(g);
     };
-    const all = (kind: "army" | "artifact", from: 0 | 1 | "swap") => o.send({ type: "exchangeAll", heroes: ids(), kind, from });
-    hit(Q.x, Q.y, 48, 32, tr("Move the whole army to the right (one of the weakest stays)"), () => all("army", 0));
-    hit(Q.x + 50, Q.y, 48, 32, tr("Swap the armies"), () => all("army", "swap"));
-    hit(Q.x + 100, Q.y, 48, 32, tr("Move the whole army to the left (one of the weakest stays)"), () => all("army", 1));
-    hit(Q.x, Q.y + 36, 48, 32, tr("Move all artifacts to the right"), () => all("artifact", 0));
-    hit(Q.x + 50, Q.y + 36, 48, 32, tr("Swap the artifacts"), () => all("artifact", "swap"));
-    hit(Q.x + 100, Q.y + 36, 48, 32, tr("Move all artifacts to the left"), () => all("artifact", 1));
+    (["army", "artifact"] as const).forEach((kind, r) => QUICK[kind].forEach(([from, text], i) => hit(Q.x + 50 * i, Q.y + 36 * r, 48, 32, tr(text), () => m.all(kind, from))));
     // (Each stack's own arrow under it: TRADE3 draws them; TRADE2 has no room under its army row.)
     if (hd) for (const who of [0, 1] as const) {
       for (let slot = 0; slot < 7; slot++) {
-        hit((who ? 485 : 67) + 36 * slot, 155, 20, 14, tr("Move this stack to the other hero"), () => {
-          const pair = o.heroes();
-          const st = pair[who].army[slot];
-          if (!st) return;
-          const other = (1 - who) as 0 | 1;
-          const same = pair[other].army.findIndex((a) => a?.creature === st.creature);
-          const to = same >= 0 ? same : pair[other].army.findIndex((a) => !a);
-          if (to < 0) return;
-          // The hero's last stack leaves one creature behind (a hero can't be left without an army).
-          const last = pair[who].army.filter((a) => a).length === 1;
-          const count = last ? st.count - 1 : st.count;
-          if (count <= 0) return;
-          o.send({ type: "transfer", heroes: ids(), kind: "army", from: { who, slot }, to: { who: other, slot: to }, count: count === st.count ? undefined : count });
-        });
+        hit((who ? 485 : 67) + 36 * slot, 155, 20, 14, tr("Move this stack to the other hero"), () => void m.stackAcross(who, slot));
       }
     }
   }
@@ -310,7 +272,7 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
     for (const x of [hd ? 8 : 10, 740]) {
       const q = new DefButton("hsbtns4.def", x, hd ? 39 : 44, player);
       q.disabled = !o.quests.any();
-      q.explain(modals, player, () => tr("No quests yet."));
+      explain(q, modals, player, () => tr("No quests yet."));
       q.onClick = () => o.quests?.open();
       q.onHint = (h) => (status.value = h);
       win.addChild(q);
@@ -334,50 +296,13 @@ export async function exchangeWindow(modals: Modals, player: number, o: Exchange
       split.onHint = (h) => (status.value = h);
       win.addChild(split);
     }
-    // HD mod's keys (VCMI's exchangeArmySwap / exchangeArtifactsSwap): F10 swaps the armies, F11 the artifacts.
-    const ids = () => [o.heroes()[0].id, o.heroes()[1].id] as [number, number];
     close = modals.show(win, {
       onKey: (k) => {
         if (k === "Escape" || k === "Enter") (unlisten(), close(), resolve());
         else if (army.quickKey(k)) void draw();
-        else if (k === "F10") o.send({ type: "exchangeAll", heroes: ids(), kind: "army", from: "swap" });
-        else if (k === "F11") o.send({ type: "exchangeAll", heroes: ids(), kind: "artifact", from: "swap" });
+        else m.key(k); // HD mod's F10 / F11
         return true;
       },
     });
   });
-}
-
-/**
- * The two heroes' artifacts and stacks as the exchange moves them (any layout): the artifact in hand goes to either
- * hero (ArtifactHand), a picked stack moves, swaps, merges or splits between them (ArmyClicks), a stack's window can
- * dismiss it while the hero keeps another.
- */
-export function exchangeClicks(modals: Modals, player: number, o: ExchangeOptions, changed: () => void): { hand: ArtifactHand; army: ArmyClicks } {
-  const ids = () => [o.heroes()[0].id, o.heroes()[1].id] as [number, number];
-  const tref = (p: HandPlace): TransferRef => ({ who: p.who as 0 | 1, ...(p.slot !== undefined ? { slot: p.slot } : { backpack: p.backpack }) });
-  const hand: ArtifactHand = new ArtifactHand({
-    heroes: () => o.heroes(),
-    artifacts: o.data.artifacts,
-    move: (from, to) => o.send({ type: "transfer", heroes: ids(), kind: "artifact", from: tref(from), to: tref(to) }),
-    catapult: async () => void messageBox(modals, (await gameTexts()).general[312] || fallback("The Catapult must be equipped."), player),
-    changed,
-  });
-  const army: ArmyClicks = new ArmyClicks({
-    armies: () => o.heroes().map((h) => h.army),
-    move: (from, to, count) => o.send({ type: "transfer", heroes: ids(), kind: "army", from: { who: from.who as 0 | 1, slot: from.slot }, to: { who: to.who as 0 | 1, slot: to.slot }, count }),
-    split: (creature, left, right, minLeft, quick) => splitWindow(modals, player, o.data.creatures[creature], left, right, minLeft, quick),
-    details: (ref) => {
-      const h = o.heroes()[ref.who];
-      const a = h.army[ref.slot];
-      const c = a && o.data.creatures[a.creature];
-      if (!a || !c) return;
-      void stackWindow(modals, player, c, {
-        info: { count: a.count, ...stackSkills(h, c) },
-        dismiss: h.army.filter((x) => x).length > 1 ? () => o.send({ type: "dismissStack", hero: h.id, slot: ref.slot }) : undefined,
-      });
-    },
-    keepsOne: () => true,
-  });
-  return { hand, army };
 }

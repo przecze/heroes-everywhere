@@ -4,9 +4,10 @@ import { type BattleState, type Side, alive, luckOf, manaLimit, moraleOf } from 
 import { Container, Sprite, type Texture } from "pixi.js";
 import { heroPortrait, loadDef, loadImage, loadPng } from "../assets.ts";
 import { WHITE, YELLOW } from "../text.ts";
-import { label, loadImagePlayer } from "../ui/kit.ts";
+import { label } from "../ui/kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { gameTexts } from "../ui/highScores.ts";
-import { leatherWindow } from "../ui/blocks/phoneWindow.ts";
+import { leatherWindow } from "../ui/blocks/phoneFrames.ts";
 import { said, fmt, type Text, fallback } from "../i18n/index.ts";
 
 

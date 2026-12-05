@@ -13,12 +13,12 @@ import { savesDir } from "./paths.ts";
 import { json, param, readBytes } from "./http.ts";
 import { SAVES_FILES, SAVES_QUOTA, allow, folderUse, grew } from "./limits.ts";
 
-const ROOT = savesDir();
+const ROOT = () => savesDir();
 const MAX = 32 * 1024 * 1024;
 
 export function savesApi(req: IncomingMessage, res: ServerResponse, sub = "") {
   // A player's own folder (vite.config.ts), else the owner's.
-  const dir = sub ? resolve(ROOT, sub) : ROOT;
+  const dir = sub ? resolve(ROOT(), sub) : ROOT();
   const slot = decodeURIComponent((req.url ?? "/").split("?")[0].replace(/^\//, ""));
   if (!slot) {
     if (req.method !== "GET") return json(res, { error: "GET the list" }, 405);

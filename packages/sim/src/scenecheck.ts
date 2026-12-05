@@ -5,7 +5,6 @@
 //   node packages/sim/src/scenecheck.ts [kind]
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ResourceStore } from "@heroes/formats/node";
 import {
   type AdventureEvent,
   type AdventureState,
@@ -21,7 +20,6 @@ import {
   TOWNS,
   Terrain,
   applyAdventureAction,
-  buildGameData,
   beginAdventure,
   effectivePrimary,
   findPaths,
@@ -42,7 +40,7 @@ import {
   mapViews,
   viewSights,
   visit,
-  visitTile,GAME_LINE_FILES,
+  visitTile,
 } from "@heroes/core";
 import { type ArtifactProof, proveArtifact } from "./artifactcheck.ts";
 import { type ObjectCtx, ANSWER_OPTION, fightAndSettle, proveObject, snapshot, visitAgain } from "./objectcheck.ts";
@@ -51,14 +49,13 @@ import { type SkillRun, proveSkill } from "./skillcheck.ts";
 import { type HeroRun, proveHero } from "./herocheck.ts";
 import { proveBuilding } from "./buildingcheck.ts";
 import { reactionsFor } from "../../client/src/map/reactions.ts";
+import { loadGameData } from "./gameFiles.ts";
 
 /** Questions the rules put to the player that were checked to show on screen. */
 let questions = 0;
 
 const root = join(import.meta.dirname, "../../..");
-const store = new ResourceStore((process.env.HEROES_DATA_DIRS ?? "").split(":").filter(Boolean), (process.env.HEROES_LOOSE_DIRS ?? "").split(":").filter(Boolean));
-const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits", ...GAME_LINE_FILES] as const;
-const data = buildGameData(Object.fromEntries(files.map((f) => [f, store.get(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+const data = loadGameData();
 const coverage = JSON.parse(readFileSync(join(root, "packages/client/src/coverage.json"), "utf8")) as { groups: { sections: { name: string; items: { name: string; scene?: string }[] }[] }[] };
 const only = process.argv[2];
 
@@ -268,7 +265,7 @@ function prove(name: string): string | null | ArtifactProof {
 function proveMapSpell(id: number, s: AdventureState, w: World, h: Hero): string | null {
   const sp = data.spells?.[id];
   if (!sp) return "no such spell";
-  const m = heroMastery(h, sp);
+  const m = heroMastery(w, h, sp);
   if (m !== 3) return `cast at mastery ${m}, not Expert`;
   const mana = h.mana ?? 0;
   const cast = (target?: number) => act(s, w, h, { type: "castSpell", hero: h.id, spell: id, target });

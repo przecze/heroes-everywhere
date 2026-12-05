@@ -1,10 +1,10 @@
 // The fresh adventure AI (docs/fresh-ai.md): it plays a computer's days on its own, picked as the "New AI" personality.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { B, buildGameData, createAdventure, generateRandomMap, nextAiPlayer, parseRandomMapName, playAiTurn } from "../src/index.ts";
+import { B, buildGameData, createAdventure, generateRandomMap, parseRandomMapName } from "../src/index.ts";
 import { engineOf } from "../src/adventure/aiRoles.ts";
 import { chainTo } from "../src/adventure/fresh/economy.ts";
-import { townInfo } from "../src/adventure/town.ts";
+import { townInfo } from "../src/adventure/buildings.ts";
 import { fakeRes } from "../../../tools/shots/fake.ts";
 
 const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
@@ -17,12 +17,12 @@ function solo(name: string) {
   return { s, w, me: s.players[first] };
 }
 
-test("the New AI personality picks the fresh engine, on a random map's name too", () => {
+test("the New AI personality picks the plan engine, on a random map's name too", () => {
   const name = "random:36:2:1:1:4:ai-fresh";
   assert.equal(parseRandomMapName(name)?.ai, "fresh");
   const map = generateRandomMap(data, parseRandomMapName(name)!);
   const { state: s } = createAdventure(map, data, { seed: 1, mapFile: name, controllers: map.players.map((p) => (p.canHuman || p.canComputer ? "ai" : "none")) });
-  for (const p of s.players.filter((p) => p.controller === "ai")) assert.equal(engineOf(s, p.color), "fresh");
+  for (const p of s.players.filter((p) => p.controller === "ai")) assert.equal(engineOf(s, p.color), process.env.AI_NEW ?? "plan");
 });
 
 test("a building's chain puts what it needs first", () => {
@@ -37,21 +37,4 @@ test("a building's chain puts what it needs first", () => {
     have.add(id);
   }
 });
-
-test("alone on a map for two weeks, the fresh engine builds, hires and its main hero grows", () => {
-  const { s, w, me } = solo("random:36:2:1:1:6");
-  me.aiEngine = "fresh";
-  const town = s.objects.find((o) => o.town && o.owner === me.color)!;
-  const built = town.town!.built.length;
-  while (s.day <= 14 && s.winner === undefined) {
-    const player = nextAiPlayer(s);
-    if (player < 0) break;
-    playAiTurn(s, w, player);
-  }
-  assert.ok(s.day > 14, `stuck on day ${s.day}`);
-  // (It saves up to a week for the next hall, so fewer, bigger buildings.)
-  assert.ok(town.town!.built.length >= built + 3, `only ${town.town!.built.length - built} buildings in two weeks`);
-  const heroes = s.heroes.filter((h) => !h.removed && h.owner === me.color);
-  assert.ok(heroes.length >= 2, "a second hero hired");
-  assert.ok(Math.max(...heroes.map((h) => h.experience)) > 0, "the main hero fought");
-});
+// (The two weeks alone on a map: aiFreshTwoWeeks.test.ts.)

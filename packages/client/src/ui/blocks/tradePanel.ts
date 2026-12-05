@@ -4,6 +4,7 @@
 // two picked cards with how much goes and comes, the shared slider with HotA's Min and Max, the handshake (TPMRKB),
 // Done. Upright the panels one over the other; sideways yours and theirs in one column, the deal at the thumb's side
 // (one-handed: that side). The town's marketplace (town/mobileMarket.ts) and the Freelancer's Guild use it.
+import { explain } from "../dialogs.ts";
 import { Container, Sprite } from "pixi.js";
 import { type FrameTexture, loadDef } from "../../assets.ts";
 import { tr, type Text } from "../../i18n/index.ts";
@@ -12,12 +13,15 @@ import { DefButton, label } from "../kit.ts";
 import { type Modals } from "../modals.ts";
 import { frameSprite, selectionFrame } from "../marketKit.ts";
 import { oneHand, screenSize } from "../screen.ts";
-import { TPMRKPTS, TPMRKRES, partTexture } from "./windowParts.ts";
-import { FRAME_PAD as P, SPLIT, fitUpright, placeSideways, sidewaysScale, splitLine } from "./phoneWindow.ts";
+import { TPMRKPTS, TPMRKRES, partTexture, slicedBox, tiledPart } from "./windowParts.ts";
+import { SPLIT, fitUpright, placeSideways, sidewaysScale, splitLine } from "./phoneWindow.ts";
+import { FRAME_PAD as P } from "./phoneFrames.ts";
 import { Slider, minMax } from "./slider.ts";
 import { block } from "./block.ts";
 
 export const GAP = 12;
+/** How far the deal's colour band reaches round its cards. */
+const BAND = 6;
 /** A resource card: TPMRKRES's slot (picture over a caption strip), its picture and caption's centre. */
 export const CARD = { ...TPMRKRES.parts.card, image: [20, 9], caption: [36, 56] } as const;
 /** A player's card: TPMRKPTS's (a flag's place over a strip). */
@@ -133,7 +137,7 @@ export async function dealPart(o: DealOptions): Promise<{ deal: Container; heigh
   dealB.position.set(Math.round((PANEL_W - dealB.width) / 2), Math.round((topH - dealB.height) / 2));
   dealB.label = "button: Trade";
   dealB.onClick = () => o.ready && lots > 0 && o.trade();
-  if (o.modals) dealB.explain(o.modals, o.player, () => (o.ready ? tr("Move the slider to pick how many.") : tr("Pick what to trade first.")));
+  if (o.modals) explain(dealB, o.modals, o.player, () => (o.ready ? tr("Move the slider to pick how many.") : tr("Pick what to trade first.")));
   // The two cards follow the slider without a redraw (the knob stays under the finger).
   const cards = new Container();
   const showDeal = () => {
@@ -145,8 +149,18 @@ export async function dealPart(o: DealOptions): Promise<{ deal: Container; heigh
     less.disabled = lots <= 0;
     most.disabled = lots >= o.max;
   };
+  // As the original's deal: the two cards and the handshake on a band of the player's colour, the slider in its box
+  // (TPMRKRES's; neither with stand-in art).
+  const [band, boxTex] = await Promise.all([tiledPart(TPMRKRES, "dealColour", o.player, PANEL_W + 2 * BAND, topH + 2 * BAND), partTexture(TPMRKRES, "sliderBox", o.player)]);
+  if (band) {
+    band.label = "picture: deal band";
+    band.position.set(-BAND, 0);
+    for (const c of [cards, dealB]) c.y += BAND;
+    deal.addChild(band);
+  }
   deal.addChild(cards, dealB);
-  let y = topH + GAP;
+  let y = topH + GAP + (band ? 2 * BAND : 0);
+  if (boxTex) deal.addChild(Object.assign(slicedBox(boxTex, PANEL_W + 6, 22, 1, "part: slider box"), { x: -3, y: y - 3 }));
   slider.position.set(0, y);
   slider.range(o.max, lots);
   slider.block(!o.ready);

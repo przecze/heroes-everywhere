@@ -1,5 +1,6 @@
 // The original's message windows over the Modals stack: the message box, the pick-one box, the list to choose from,
 // right-click popups and the areas that explain themselves.
+import { PICKED, TRIM } from "./blocks/palette.ts";
 import { Container, type FederatedPointerEvent, Graphics, Rectangle, Sprite } from "pixi.js";
 import { WHITE, YELLOW } from "../text.ts";
 import { creaturePopup, showPopup } from "./creatureInfo.ts";
@@ -62,13 +63,16 @@ function placeComponents(win: Container, comps: Component[], slot: number, width
   for (let r = 0; r * per < comps.length; r++) {
     const row = comps.slice(r * per, (r + 1) * per);
     const rowH = Math.max(...row.map((c) => c.texture.height));
-    const caps = row.map((c) => label(c.caption, captionFont(), WHITE, "center", slot - 6));
     const span = Math.max(slot, (width - 2 * SIDE) / row.length);
+    // (A caption has its picture's whole share of the row, not only the picture's slot: a lone "Inexhaustible Cart of
+    // Ore" was cut at the slot's edge on a phone, the owner 2026-11-20.)
+    const capW = Math.floor(span) - 6;
+    const caps = row.map((c) => label(c.caption, captionFont(), WHITE, "center", capW));
     row.forEach((c, i) => {
       const x = Math.round(width / 2 - (row.length * span) / 2 + i * span + span / 2);
       const icon = new Sprite(c.texture);
       icon.position.set(Math.round(x - icon.width / 2), at + Math.round((rowH - icon.height) / 2));
-      caps[i].position.set(Math.round(x - (slot - 6) / 2), at + rowH + 6);
+      caps[i].position.set(Math.round(x - capW / 2), at + rowH + 6);
       win.addChild(icon, caps[i]);
       placed.push({ icon, caption: caps[i], x, rowY: at, rowH, span, first: i === 0 });
     });
@@ -166,8 +170,9 @@ export function explainHeld(icon: Container, c: Shown, player: number): void {
 export function scrollingText(body: Container, w: number, h: number, atEnd = false): Container & { moved: () => boolean } {
   const view = new Container();
   const mask = new Graphics().rect(0, 0, w, h).fill(0xffffff);
-  const track = new Graphics().rect(w - 12, 0, 10, h).fill({ color: 0x000000, alpha: 0.45 }).stroke({ color: 0xc9a046, width: 1 });
+  const track = new Graphics().rect(w - 12, 0, 10, h).fill({ color: 0x000000, alpha: 0.45 }).stroke({ color: TRIM, width: 1 });
   const knob = new Graphics();
+  (track as Container & { padScroll?: boolean }).padScroll = true;
   // (Measured before the mask: a masked container measures only what shows, and nothing scrolled.)
   const full = body.height;
   view.addChild(new Graphics().rect(0, 0, w, h).fill({ color: 0, alpha: 0.001 }), body, mask, track, knob);
@@ -181,7 +186,7 @@ export function scrollingText(body: Container, w: number, h: number, atEnd = fal
   const set = (v: number) => {
     y = Math.max(0, Math.min(most, v));
     body.y = -Math.round(y);
-    knob.clear().rect(w - 11, most ? Math.round((y / most) * (h - knobH)) : 0, 8, knobH).fill(0xc9a046);
+    knob.clear().rect(w - 11, most ? Math.round((y / most) * (h - knobH)) : 0, 8, knobH).fill(TRIM);
   };
   set(atEnd ? most : 0);
   let from: number | null = null;
@@ -332,7 +337,7 @@ export async function pickBox(
   placeComponents(win, choices, slot, width, iconsY).placed.forEach(({ icon, x, rowY, rowH, span, first }, i) => {
     icon.eventMode = "static";
     icon.cursor = "pointer";
-    const mark = new Graphics().rect(icon.x - 0.5, icon.y - 0.5, icon.width + 1, icon.height + 1).stroke({ color: 0xffff00, width: 1 });
+    const mark = new Graphics().rect(icon.x - 0.5, icon.y - 0.5, icon.width + 1, icon.height + 1).stroke({ color: PICKED, width: 1 });
     mark.visible = i === 0;
     marks.push(mark);
     icon.on("pointertap", (e: FederatedPointerEvent) => {
@@ -411,5 +416,16 @@ export async function choiceBox(modals: Modals, title: Text, options: Text[], pl
     cancel.onClick = () => done(-1);
     win.addChild(cancel);
     close = modals.show(win, { onKey: (k) => (k === "Escape" ? (done(-1), true) : true) });
+  });
+}
+
+/**
+ * Why a button is greyed, told by a tap on it (a message box with OK): the build window's "Cannot build", the
+ * Upgrade's "Not enough resources"... `reason` is asked at the tap; nothing is said when it returns nothing.
+ */
+export function explain<B extends DefButton>(button: B, modals: Modals, player: number, reason: () => Text | null | undefined): B {
+  return button.whenGreyed(() => {
+    const t = reason();
+    if (t) void messageBox(modals, t, player);
   });
 }

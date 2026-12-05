@@ -735,6 +735,11 @@ button.removeBtn:disabled { opacity: 0.5; }
 /* A phone held sideways: the Feedback corner (and one-handed, the buttons beside it) out of the
    right-hand 72 px, where Android's navigation bar sits. */
 :where(body.coarse.pageLow) #feedback:not(.open) { right: calc(78px + var(--safe-right)); }
+/* (The same before the page's first layout gives the body its classes, screen.ts: a page loading on a slow phone showed
+   Feedback in the navigation bar for its first moments. Not turned yet then, so the window's shape is the page's.) */
+@media (pointer: coarse) and (min-aspect-ratio: 1/1) and (max-height: 560px) {
+  body:not(.pageUp):not(.pageLand) #feedback:not(.open) { right: calc(78px + var(--safe-right)); }
+}
 body:where(.coarse.pageLow).oneHandRight #menuToggle { right: calc(168px + var(--safe-right)); }
 body:where(.coarse.pageLow).oneHandRight #fullscreen { right: calc(214px + var(--safe-right)); }
 body:where(.coarse.pageLow).oneHandRight:has(#fbVoice:not([hidden])) #menuToggle { right: calc(222px + var(--safe-right)); }
@@ -801,6 +806,10 @@ html.framed .fromClaude .head { background: var(--menu-bg) 0 0 / auto repeat, #3
 .myNotesBig { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.85); display: flex; align-items: center; justify-content: center; }
 .myNotesBig img { max-width: 96vw; max-height: 96dvh; }
 .myNotes .head button { padding: 8px 16px; font-size: 15px; }
+/* The splash (index.html), until the first screen is drawn. */
+#splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; background: #000; color: #e8c860; font: 20px Georgia, serif; z-index: 50; }
+#splash span.splashIcon { color: #9a8a6a; font-size: 16px; }
+#splashArt { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; visibility: hidden; }
 /* The splash's icon only when the loading picture is slow to come (a first visit): not a flash of it before the picture. */
 #splash .splashIcon { opacity: 0; animation: splashIcon 0s 0.6s forwards; }
 @keyframes splashIcon { to { opacity: 1; } }
@@ -876,6 +885,7 @@ body.ownButtons #feedback:not(.open) { top: auto; left: auto; bottom: calc(10px 
 
 .notifyPanel .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid #3a2c18; }
 .notifyPanel .row.hint { display: block; border-top: 0; }
+.notifyPanel input.notifyAddr { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 8px; }
 .notifyPanel .row.buttons { justify-content: center; }
 .notifyPanel button { min-height: 44px; }
 .notifyPanel { max-height: calc(var(--page-h) - 24px); overflow-y: auto; }
@@ -1069,8 +1079,15 @@ button.ico.glyph.on { border-color: var(--gold) !important; }
 .lobbyPanel .row.mpStart > button { margin-left: auto; max-width: 100%; }
 /* A colour's row on that colour's marble (ADOP?PNL, lobby.ts lobbyArt), as the original's player rows. */
 .lobbyPanel .mpSlot { background: linear-gradient(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.35)), var(--slot-bg, none) center / 100% 100%; border: 1px solid #8a6b36; outline: 1px solid #000; margin: 4px 0; padding: 2px 8px; text-shadow: 1px 1px 0 #000; }
+.lobbyPanel .mpSlot.slot0 { --slot-bg: var(--slot-0); } .lobbyPanel .mpSlot.slot1 { --slot-bg: var(--slot-1); } .lobbyPanel .mpSlot.slot2 { --slot-bg: var(--slot-2); } .lobbyPanel .mpSlot.slot3 { --slot-bg: var(--slot-3); }
+.lobbyPanel .mpSlot.slot4 { --slot-bg: var(--slot-4); } .lobbyPanel .mpSlot.slot5 { --slot-bg: var(--slot-5); } .lobbyPanel .mpSlot.slot6 { --slot-bg: var(--slot-6); } .lobbyPanel .mpSlot.slot7 { --slot-bg: var(--slot-7); }
+input.untilDate { min-width: 8.5em; }
+input.grow { flex: 1; }
 .lobbyPanel .mpSlot.me { border-color: #f0d78c; background: linear-gradient(rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.25)), var(--slot-bg, none) center / 100% 100%; }
 .lobbyPanel .mpSlot .row.opts { color: #e8dcc0; }
+/* A colour's row wraps its picks on a narrow screen instead of running past the panel's edge (upright phone, cluster 4). */
+.lobbyPanel .mpSlot .row { flex-wrap: wrap; gap: 4px; }
+.lobbyPanel .mpSlot .row > * { max-width: 100%; }
 .lobbyPanel.chkArt input[type="checkbox"] { appearance: none; -webkit-appearance: none; background: var(--chk-off) center / contain no-repeat; border: 0; cursor: pointer; }
 .lobbyPanel.chkArt input[type="checkbox"]:checked { background-image: var(--chk-on); }
 .lobbyPanel.chkArt input[type="checkbox"]:disabled { opacity: 0.6; cursor: default; }

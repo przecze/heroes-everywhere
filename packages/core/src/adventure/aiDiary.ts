@@ -9,7 +9,7 @@ import type { World } from "./world.ts";
 
 /** Turns kept, and lines a turn (a long turn's last lines are dropped, the count said). */
 const DAYS = 3;
-const LINES = 80;
+const LINES = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.AI_DIARY_LINES ?? 80);
 
 /** The player's turn begins: a fresh page, the oldest dropped. */
 export function diaryOpen(s: AdventureState, player: number, line: string) {

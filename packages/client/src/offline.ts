@@ -10,23 +10,18 @@ import { tr } from "./i18n/index.ts";
 import { type PageWindow, pageWindow } from "./chrome/look.ts";
 import { cloudWaiting } from "./cloudSaves.ts";
 import { waitingNotes } from "./feedback/outbox.ts";
-import type { Out as FetchOut } from "./offlineFetch.worker.ts";
+import type { Out as FetchOut, Item } from "./offlineFetch.worker.ts";
+import { CACHE } from "./offlineStore.ts";
+import { keep, kept } from "./kept.ts";
+import { applySizes } from "./html.ts";
 
-interface Item {
-  url: string;
-  size: number;
-  cache: string;
-  key: string;
-}
 interface Part {
   label: string;
   items: Item[];
   on: boolean;
 }
 
-const GAME = "heroes-game-files-v1";
-const MEDIA = "heroes-media-v1";
-const APP = "heroes-app-v1";
+const { game: GAME, media: MEDIA, app: APP } = CACHE;
 /** Files fetched at once: the live site is reached over HTTP/2, many requests share one connection. */
 const PARALLEL = 16;
 /** The campaigns' videos (the original's, Armageddon's Blade's, Shadow of Death's and HotA's): their scenarios' openings
@@ -141,12 +136,8 @@ export async function offlinePanel() {
     { label: tr("Campaign videos"), on: false, items: video.filter((v) => CAMPAIGN_VIDEO.test(v.url.slice(7, -5))) },
   ];
   // The parts chosen last time (music left out stays out).
-  try {
-    const chosen = JSON.parse(localStorage.getItem("heroes.offlineParts") ?? "null") as boolean[] | null;
-    if (Array.isArray(chosen) && chosen.length === parts.length) chosen.forEach((on, i) => (parts[i].on = !!on));
-  } catch {
-    // no storage: the defaults
-  }
+  const chosen = kept<boolean[] | null>("heroes.offlineParts", null);
+  if (Array.isArray(chosen) && chosen.length === parts.length) chosen.forEach((on, i) => (parts[i].on = !!on));
   // What's here already.
   const caches_: Record<string, Cache> = { [GAME]: await caches.open(GAME), [MEDIA]: await caches.open(MEDIA), [APP]: await caches.open(APP) };
   // (Many lookups at once: tens of thousands one by one kept the panel waiting, and a whole
@@ -181,20 +172,18 @@ export async function offlinePanel() {
     // The button and its bar first, under the one line saying what it is; then what goes onto the device.
     panel.innerHTML = `<p class="sub">${tr("The whole game on this device: a single-player game then goes on without a connection (notes wait for it). It stays through updates.")}</p>
       <div class="go"><button data-go data-ico="${goIco}" ${!job && !missing ? "disabled" : ""}>${job ? (job.paused ? tr("Resume") : tr("Pause")) : missing ? tr("Download") : tr("All here")}</button>
-        <div class="meter"><div class="bar"><div style="width:${pct}%"></div></div><p class="sub">${line}</p></div></div>
+        <div class="meter"><div class="bar"><div data-w="${pct}"></div></div><p class="sub">${line}</p></div></div>
       ${!job && lastFailed ? `<p class="sub warn">${tr("%1 files didn't come in: Download tries them again.", lastFailed)}</p>` : ""}
       ${job ? `<p class="sub">${tr("It goes on while you play: ☰ → Play offline shows how far it is.")}</p>` : ""}
       <div class="parts">${rows}</div>
       <p class="sub" data-store></p>
       <p class="sub" data-wait></p>
       <div class="danger"><button data-clear data-ico="remove" ${job ? "disabled" : ""}>${tr("Clear the download")}</button></div>`;
+    applySizes(panel);
     panel.querySelectorAll<HTMLInputElement>("[data-part]").forEach((x) => (x.onchange = () => {
           parts[Number(x.dataset.part)].on = x.checked;
-          try {
-            localStorage.setItem("heroes.offlineParts", JSON.stringify(parts.map((p) => p.on)));
-          } catch {
-            // not remembered
-          }
+          // not remembered
+          keep("heroes.offlineParts", parts.map((p) => p.on));
           render();
         }));
     panel.querySelector<HTMLElement>("[data-go]")!.onclick = () => {

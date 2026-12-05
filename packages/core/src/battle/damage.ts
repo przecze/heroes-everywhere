@@ -1,6 +1,7 @@
 // Damage in battle: attack and defense with everything that changes them, the damage a blow does
 // (the preview's range and the roll), health and what a blow kills.
-import { ARCHERY, ARMORER, OFFENCE, skillLevel } from "../skills.ts";
+import { ARCHERY, ARMORER, OFFENCE, type SkillKey, skillLevel } from "../skills.ts";
+import { kept } from "./memo.ts";
 import { blessSpecialtyPercent, creatureBonus, skillFactor, specialtyStat } from "../specialty.ts";
 import { SPELL } from "../spells.ts";
 import { type CreatureStats, ability, hasAbility } from "../creatures.ts";
@@ -10,8 +11,10 @@ import { ruleOn } from "../adventure/gameRules.ts";
 import { TOWER_POS, inMoat, moatHolds, towerDamageRange, wallPenalty } from "./siege.ts";
 import { type BattleState, type Side, type Unit, type UnitEffect } from "./state.ts";
 import { groundDefense } from "./ground.ts";
-import { alive, creaturesBonus, effectOf, gainRunes, hasHeroBonus, heroBonus, onNativeTerrain, runeBonus, stats } from "./rules.ts";
+import { alive, creaturesBonus, effectOf, gainRunes, hasHeroBonus, heroBonus, onNativeTerrain, runeBonus, stats } from "./units.ts";
 import { unitHexes } from "./reach.ts";
+// (The computer's files still take these from here; theirs to repoint, their checks are stamped on their code.)
+export { disabled } from "./units.ts";
 
 // ---- damage --------------------------------------------------------------
 
@@ -57,9 +60,23 @@ export function rangePenalty(s: BattleState, a: Unit, d: Unit): boolean {
   return unitHexes(s, d).every((h) => hexDistance(a.pos, h) > 10) && !hasAbility(stats(s, a), "NO_DISTANCE_PENALTY") && !hasHeroBonus(s, a.side, "NO_DISTANCE_PENALTY");
 }
 
+/**
+ * A shot over the town walls does half damage, unless the shooter (Sharpshooters) or its hero (the Golden Bow, the Bow
+ * of the Sharpshooter) ignores the walls. The damage and the shot cursor (the broken arrow) both ask this one.
+ */
+export function wallShotPenalty(s: BattleState, a: Unit, d: Unit): boolean {
+  return !hasAbility(stats(s, a), "NO_WALL_PENALTY") && !hasHeroBonus(s, a.side, "NO_WALL_PENALTY") && wallPenalty(s, a, d);
+}
+
+/** Whether a shot from `a` at `d` is halved by distance or by the walls (the cursor's broken arrow). */
+export function shotPenalty(s: BattleState, a: Unit, d: Unit): boolean {
+  return rangePenalty(s, a, d) || wallShotPenalty(s, a, d);
+}
+
 export function defenseOf(s: BattleState, u: Unit): number {
   if (effectOf(u, SPELL.FRENZY)) return 0;
-  return standingDefense(s, u) + (u.defending ? defendBonus(s, u) : 0);
+  const standing = standingDefense(s, u);
+  return standing + (u.defending ? defendBonusOf(s, u, standing) : 0);
 }
 
 /** Defense before the Defend bonus: anyone standing in the moat has 3 less (VCMI's moats; heroes.thelazy.net Moat: defenders too). */
@@ -70,11 +87,17 @@ function standingDefense(s: BattleState, u: Unit): number {
 /** What Defend adds: +20% Defense, at least 1; HotA War Mammoths +100% (the mod's 80 more, limited to defending). */
 export function defendBonus(s: BattleState, u: Unit): number {
   if (effectOf(u, SPELL.FRENZY)) return 0;
+  return defendBonusOf(s, u, standingDefense(s, u));
+}
+function defendBonusOf(s: BattleState, u: Unit, standing: number): number {
   const pct = 20 + (stats(s, u).abilities.find((a) => a.type === "PRIMARY_SKILL" && a.subtype === "defenceWhileDefending")?.val ?? 0);
-  return Math.max(1, Math.round((standingDefense(s, u) * pct) / 100));
+  return Math.max(1, Math.round((standing * pct) / 100));
 }
 
-export const isLiving = (c: CreatureStats) => !hasAbility(c, "UNDEAD") && !hasAbility(c, "NON_LIVING") && !hasAbility(c, "GARGOYLE");
+/** Alive: not the undead, nor the non-living: Golems, Elementals, Gargoyles and HotA's Mechanicals, which "have identical
+ *  attributes as other Non-living creatures" (heroes.thelazy.net Non-living): no Life Drain, Aging, Poison, Disease, Death
+ *  Stare, Death Cloud, Elixir of Life, First Aid, Resurrection or Sacrifice. They carry MECHANICAL, not NON_LIVING. */
+export const isLiving = (c: CreatureStats) => !hasAbility(c, "UNDEAD") && !hasAbility(c, "NON_LIVING") && !hasAbility(c, "GARGOYLE") && !hasAbility(c, "MECHANICAL");
 
 /** Immune to mind spells: the undead, the non-living, HotA's mechanical creatures, war machines, and those with the immunity of their own. */
 export const mindImmune = (c: CreatureStats, u?: Unit) =>
@@ -86,13 +109,13 @@ export const mindImmune = (c: CreatureStats, u?: Unit) =>
  */
 export const fearless = (c: CreatureStats, u?: Unit) => mindImmune(c, u) || c.abilities.some((a) => a.type === "FEARFUL" && a.val === 0);
 
-/** Out of action: blinded, turned to stone or paralysed. */
 /** Meditating (HotA Couatls): attacks and spells can't touch it until its first turn in the next round (heroes.thelazy.net Couatl). */
 export const meditating = (_s: BattleState, u: Unit) => u.meditating !== undefined;
-export const disabled = (u: Unit) => !!(effectOf(u, SPELL.BLIND) || effectOf(u, SPELL.STONE_GAZE) || effectOf(u, SPELL.PARALYZE) || effectOf(u, SPELL.FROZEN));
 
 /** Number of successes in n tries at probability p. */
 export function binomial(s: BattleState, n: number, p: number): number {
+  // (Even dice: the expected number, not none of a hundred at one in ten.)
+  if (s.dice === "even") return Math.round(n * p);
   let k = 0;
   for (let i = 0; i < n; i++) if (random(s) < p) k++;
   return k;
@@ -123,6 +146,9 @@ function damageFactor(s: BattleState, a: Unit, d: Unit, ranged: boolean, moved: 
   // Hatred: +50% against the hated creature.
   const hate = ac.abilities.find((x) => x.type === "HATE" && x.subtype === stats(s, d).key);
   if (hate) inc += (hate.val ?? 50) / 100;
+  // Opposing elementals (Air and Storm against Earth and Magma, Fire and Energy against Water and Ice) do 200% base
+  // damage to each other, though they don't hate (heroes.thelazy.net Damage, I5; the elementals' pages).
+  if (ELEMENT[ac.key] !== undefined && ELEMENT[ac.key] === OPPOSED[ELEMENT[stats(s, d).key] ?? ""]) inc += 1;
   // Death Blow doubles the base damage (I5 = 1.0); the Cannon's Artillery adds 1 or 2 the same way.
   inc += +deathBlow;
   // I2: Offense (melee) or Archery (ranged) of the attacker's hero; R2: Armorer of the defender's.
@@ -153,7 +179,7 @@ function damageFactor(s: BattleState, a: Unit, d: Unit, ranged: boolean, moved: 
   // Frozen by a Great Shaman's shot: a quarter more damage taken.
   if (effectOf(d, SPELL.FROZEN)) f *= 1.25;
   // Shooting over the town walls.
-  if (ranged && !hasAbility(ac, "NO_WALL_PENALTY") && !hasHeroBonus(s, a.side, "NO_WALL_PENALTY") && wallPenalty(s, a, d)) f *= 0.5;
+  if (ranged && wallShotPenalty(s, a, d)) f *= 0.5;
   if (!ranged && hasAbility(ac, "SHOOTER") && !hasAbility(ac, "NO_MELEE_PENALTY")) f *= 0.5;
   if (a.numbed) f *= 0.25;
   // Forgetfulness: half the stack forgets its shots at basic; HotA's advanced and expert stop the
@@ -165,6 +191,14 @@ function damageFactor(s: BattleState, a: Unit, d: Unit, ranged: boolean, moved: 
 
 /** Average damage, for the AI and the hover preview. */
 export function expectedDamage(s: BattleState, a: Unit, d: Unit, ranged: boolean, moved = 0): { min: number; max: number } {
+  const memo = kept(s);
+  if (!memo) return expected(s, a, d, ranged, moved);
+  const key = ((a.id * 1024 + d.id) * 2 + (ranged ? 1 : 0)) * 4096 + moved;
+  let out = memo.damage.get(key);
+  if (!out) memo.damage.set(key, (out = expected(s, a, d, ranged, moved)));
+  return { min: out.min, max: out.max };
+}
+function expected(s: BattleState, a: Unit, d: Unit, ranged: boolean, moved: number): { min: number; max: number } {
   const c = stats(s, a);
   // Arrow towers and the Ballista have their own damage (as rollDamage); the preview showed 1-1.
   if (a.machine === "tower" && s.siege) {
@@ -179,13 +213,15 @@ export function expectedDamage(s: BattleState, a: Unit, d: Unit, ranged: boolean
     const art = skillLevel(hero?.skills, "artillery");
     const f = damageFactor(s, a, d, ranged, moved, art >= 3);
     const top = damageFactor(s, a, d, ranged, moved, art > 0);
-    return { min: Math.max(1, Math.floor((c.minDamage || 2) * k * f)), max: Math.max(1, Math.floor((c.maxDamage || 3) * k * top)) };
+    const [lo, hi] = machineDice(a, c.minDamage || 2, c.maxDamage || 3);
+    return { min: Math.max(1, Math.floor(lo * k * f)), max: Math.max(1, Math.floor(hi * k * top)) };
   }
   if (a.machine === "cannon") {
     const hero = s.sides[a.side].hero;
     const k = (hero?.primary[0] ?? 0) + 1;
     const f = damageFactor(s, a, d, ranged, moved, CANNON_ARTILLERY[skillLevel(hero?.skills, "artillery")]);
-    return { min: Math.max(1, Math.floor((c.minDamage || 4) * k * f)), max: Math.max(1, Math.floor((c.maxDamage || 7) * k * f)) };
+    const [lo, hi] = machineDice(a, c.minDamage || 4, c.maxDamage || 7);
+    return { min: Math.max(1, Math.floor(lo * k * f)), max: Math.max(1, Math.floor(hi * k * f)) };
   }
   const f = damageFactor(s, a, d, ranged, moved);
   const bless = effectOf(a, SPELL.BLESS);
@@ -207,6 +243,24 @@ export function expectedDamage(s: BattleState, a: Unit, d: Unit, ranged: boolean
  * the minimum" is wrong (heroes.thelazy.net Curse; VCMI's ALWAYS_MINIMUM_DAMAGE 0 / 1).
  */
 const cursed = (min: number, curse: UnitEffect | undefined) => Math.max(1, min - (curse?.value ? 1 : 0));
+
+/**
+ * A Ballista's or Cannon's dice (before the hero's Attack multiplies them), Blessed or Cursed as a creature's:
+ * "damage dealing related buffs are effective for Ballista and Cannon" (heroes.thelazy.net War Machine).
+ */
+function machineDice(a: Unit, lo: number, hi: number): [number, number] {
+  const bless = effectOf(a, SPELL.BLESS);
+  if (bless) return [hi + (bless.value ? 1 : 0), hi + (bless.value ? 1 : 0)];
+  const curse = effectOf(a, SPELL.CURSE);
+  return curse ? [cursed(lo, curse), cursed(lo, curse)] : [lo, hi];
+}
+
+/** Each elemental's element, and which element it does double base damage to. */
+const ELEMENT: Partial<Record<string, string>> = {
+  airElemental: "air", stormElemental: "air", earthElemental: "earth", magmaElemental: "earth",
+  fireElemental: "fire", energyElemental: "fire", waterElemental: "water", iceElemental: "water",
+};
+const OPPOSED: Partial<Record<string, string>> = { air: "earth", earth: "air", fire: "water", water: "fire" };
 
 /** The Cannon's bonus term by the hero's Artillery: none, none, +100%, +200%. */
 const CANNON_ARTILLERY = [0, 0, 1, 2];
@@ -230,7 +284,7 @@ export function rollDamage(s: BattleState, a: Unit, d: Unit, ranged: boolean, mo
   // Ballista (HotA): 2-3 x (hero's attack + 5); Artillery may double it (50% / 75% / 100%).
   if (a.machine === "ballista") {
     const hero = s.sides[a.side].hero;
-    const base = randInt(s, c.minDamage || 2, c.maxDamage || 3) * ((hero?.primary[0] ?? 0) + 5);
+    const base = randInt(s, ...machineDice(a, c.minDamage || 2, c.maxDamage || 3)) * ((hero?.primary[0] ?? 0) + 5);
     const art = skillLevel(hero?.skills, "artillery");
     // The double is a bonus term as the Death Blow's (heroes.thelazy.net Damage, I5), added to the attack's, not a multiplier on top.
     const twice = art > 0 && random(s) < [0, 0.5, 0.75, 1][art];
@@ -240,7 +294,7 @@ export function rollDamage(s: BattleState, a: Unit, d: Unit, ranged: boolean, mo
   // terms beside the attack's (heroes.thelazy.net War Machine, the Ballista vs. Cannon table).
   if (a.machine === "cannon") {
     const hero = s.sides[a.side].hero;
-    const base = randInt(s, c.minDamage || 4, c.maxDamage || 7) * ((hero?.primary[0] ?? 0) + 1);
+    const base = randInt(s, ...machineDice(a, c.minDamage || 4, c.maxDamage || 7)) * ((hero?.primary[0] ?? 0) + 1);
     return done(base, damageFactor(s, a, d, ranged, moved, CANNON_ARTILLERY[skillLevel(hero?.skills, "artillery")], parts));
   }
   // Big stacks roll ten times and scale, like the original.
@@ -283,10 +337,11 @@ export function hpOf(s: BattleState, u: Unit): number {
     const health = (s.sides[u.side]?.hero?.bonuses ?? []).filter((b) => b.type === "STACK_HEALTH");
     // (The Elixir's quarter only for the living: not undead nor unliving, the HotA mod's text.)
     for (const b of health) base += b.artifact === 131 ? (isLiving(stats(s, u)) ? Math.floor((stats(s, u).hp * (b.val ?? 0)) / 100) : 0) : (b.val ?? 0);
-    // First Aid (HotA): the tent gives the whole army +5% / 10% / 15% health (5% more of it per level for its specialists).
+    // First Aid (HotA): the tent gives the whole army +5% / 10% / 15% health; its specialists 5% more of that per
+    // level, the percentage rounded down (heroes.thelazy.net First Aid: Expert at level 5 18%, 10 22%, 20 30%).
     const hero = s.sides[u.side]?.hero;
     const aid = ownsMachine(s, u.side, 6) ? skillLevel(hero?.skills, "firstAid") : 0;
-    if (aid) base += Math.floor((stats(s, u).hp * 5 * aid * skillFactor(hero, "firstAid")) / 100);
+    if (aid) base += Math.floor((stats(s, u).hp * Math.floor(5 * aid * skillFactor(hero, "firstAid") + 1e-9)) / 100);
   }
   // Aging halves it (rounded up), poison takes its share of what's left: together down to a quarter.
   if (!age && !poison) return base;
@@ -297,10 +352,20 @@ export function totalHp(s: BattleState, u: Unit): number {
   return u.count <= 0 ? 0 : (u.count - 1) * hpOf(s, u) + u.firstHp;
 }
 
-/** The damage a blow really does: HotA's Ballista, Catapult and First Aid Tent lose at most 40% of their health to any one. */
+/** Which skill of its hero guards each war machine from losing more than 40% of its health to one blow. */
+const MACHINE_GUARD: Partial<Record<string, SkillKey>> = { ballista: "artillery", cannon: "artillery", catapult: "ballistics", tent: "firstAid" };
+
+/**
+ * The damage a blow really does: HotA's Ballista and Cannon (Artillery), Catapult (Ballistics) and First Aid Tent
+ * (First Aid) lose at most 40% of their health to any one, only while their hero has that skill (h3hota.com
+ * documentation, Secondary skills: "War machine skills ... now prevent their respective war machines from losing
+ * more than 40%"; heroes.thelazy.net Artillery, Ballistics, First Aid at every level).
+ */
 function blowOn(s: BattleState, u: Unit, dmg: number): number {
   if (!ruleOn(s.rules, "machineCap")) return dmg;
-  return u.machine === "ballista" || u.machine === "cannon" || u.machine === "catapult" || u.machine === "tent" ? Math.min(dmg, Math.floor(hpOf(s, u) * 0.4)) : dmg;
+  const skill = u.machine ? MACHINE_GUARD[u.machine] : undefined;
+  if (!skill || !skillLevel(s.sides[u.side].hero?.skills, skill)) return dmg;
+  return Math.min(dmg, Math.floor(hpOf(s, u) * 0.4));
 }
 
 /** How many creatures a blow of this much damage would kill (as takeDamage, without dealing it). */
@@ -319,6 +384,7 @@ export function takeDamage(s: BattleState, u: Unit, dmg: number): number {
   const hp = hpOf(s, u);
   dmg = blowOn(s, u, dmg);
   const before = u.count;
+  if (dmg > 0) s.hurt = s.round;
   if (dmg > 0) gainRunes(s, u, 2);
   // Frozen by a Great Shaman: any damage thaws it (the blow that does still takes the quarter more).
   if (dmg > 0 && u.effects?.length) u.effects = u.effects.filter((e) => e.spell !== SPELL.FROZEN);

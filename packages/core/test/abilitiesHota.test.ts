@@ -74,6 +74,9 @@ const TABLE: CreatureStats[] = [
   creature(STEEL_ELF, { shots: 8, abilities: [{ type: "SHOOTER" }, { type: "NO_MELEE_PENALTY" }, { type: "FREE_SHOOTING" }] }),
   creature(ENCHANTER, { shots: 32, abilities: [{ type: "SHOOTER" }, { type: "ENCHANTER", subtype: "cure", val: 3 }, { type: "ENCHANTER", subtype: "airShield", val: 3 }, { type: "ENCHANTER", subtype: "haste", val: 3 }] }),
 ];
+const AIR_EL = 24, STORM_EL = 25, EARTH_EL = 26, MAGMA_EL = 27, FIRE_EL = 28, WATER_EL = 29;
+for (const [id, key] of [[AIR_EL, "airElemental"], [STORM_EL, "stormElemental"], [EARTH_EL, "earthElemental"], [MAGMA_EL, "magmaElemental"], [FIRE_EL, "fireElemental"], [WATER_EL, "waterElemental"]] as const)
+  TABLE[id] = creature(id, { key, hp: 1000, abilities: [{ type: "NON_LIVING" }] });
 TABLE[HASPID] = creature(HASPID, { key: "haspid", abilities: [{ type: "REVENGE" }] });
 TABLE[WIDE] = creature(WIDE, { hp: 1000, abilities: [{ type: "DOUBLE_WIDE" }] });
 TABLE[146] = creature(146, { key: "ballista", hp: 250, shots: 24, abilities: [{ type: "DOUBLE_WIDE" }, { type: "SHOOTER" }] });
@@ -117,6 +120,17 @@ test("Psychic Elementals do half damage to the mind-immune, Magic Elementals to 
   assert.equal(expectedDamage(s, psychic, immune, false).max, expectedDamage(s, psychic, plain, false).max);
   assert.equal(expectedDamage(s, magic, immune, false).max, expectedDamage(s, magic, plain, false).max / 2);
   assert.equal(expectedDamage(s, magic, undead, false).max, expectedDamage(s, magic, plain, false).max);
+});
+
+test("Opposing elementals do 200% base damage to each other: Air and Storm against Earth and Magma, Fire against Water (heroes.thelazy.net Damage, I5)", () => {
+  const s = battle([[AIR_EL, 10], [STORM_EL, 10], [FIRE_EL, 10]], [[EARTH_EL, 10], [MAGMA_EL, 10], [WATER_EL, 10], [PLAIN, 10]]);
+  const [air, storm, fire, earth, magma, water, plain] = s.units;
+  const plainHit = expectedDamage(s, air, plain, false).max;
+  assert.equal(expectedDamage(s, air, earth, false).max, plainHit * 2);
+  assert.equal(expectedDamage(s, storm, magma, false).max, plainHit * 2);
+  assert.equal(expectedDamage(s, earth, air, false).max, plainHit * 2, "both ways");
+  assert.equal(expectedDamage(s, fire, water, false).max, plainHit * 2);
+  assert.equal(expectedDamage(s, air, water, false).max, plainHit, "not across");
 });
 
 test("Halfling Grenadiers ignore 20% of the enemy's Defense with their shots only", () => {
@@ -219,6 +233,20 @@ test("Halflings' luck is at least +1 but under the Hourglass; Leprechauns double
   assert.ok(doubled > 70 && doubled < 140, `with Leprechauns ${doubled}`);
 });
 
+test("HotA's unlucky strikes come as often as bad morale: 1 in 12 at -1 luck, 1 in 4 at -3 (h3hota.com documentation)", () => {
+  const unlucky = (luck: number) => {
+    let n = 0;
+    for (let seed = 1; seed <= 1200; seed++) {
+      const t = battle([[PLAIN, 10]], [[PLAIN, 100]], seed, [hero(0, { luck })]);
+      n += strikeBeside(t, 0, 1).filter((e) => e.e === "attack" && !e.retaliation && e.luck === "bad").length;
+    }
+    return n;
+  };
+  const [one, three] = [unlucky(-1), unlucky(-3)];
+  assert.ok(one > 70 && one < 140, `-1: ${one} of 1200 (was 2%: ~24)`);
+  assert.ok(three > 240 && three < 360, `-3: ${three} of 1200`);
+});
+
 test("Argali: enemies beside them take 20% more spell damage (however many Argali), the Argali themselves don't", () => {
   const s = battle([[ARGALI, 5], [ARGALI, 5]], [[PLAIN, 10], [PLAIN, 10]]);
   const [a1, a2, near, far] = s.units;
@@ -256,6 +284,24 @@ test("Couatls meditate untouchable until their own turn next round, even when a 
   applyAction(s, { type: "wait", unit: fast.id });
   assert.equal(s.active, c.id);
   assert.equal(c.meditating, undefined, "over at its own turn");
+});
+
+test("a Crimson Couatl that meditates and then strikes takes no retaliation: nothing touches it (note 2026-11-22T17-48-35)", () => {
+  const s = battle([[COUATL, 2]], [[PLAIN, 10]]);
+  // Crimson: Meditation keeps its turn (the mod's meditation02).
+  s.creatures[COUATL] = { ...s.creatures[COUATL], abilities: [{ type: "SPELLCASTER", subtype: "meditation02", val: 0 }, { type: "CASTS", val: 1 }] };
+  const [c, plain] = s.units;
+  c.pos = hexAt(5, 5);
+  plain.pos = hexAt(7, 5);
+  s.active = c.id;
+  applyAction(s, { type: "creatureCast", unit: c.id, target: c.pos });
+  assert.equal(s.active, c.id, "its turn goes on");
+  const hp = c.count * 160;
+  const events = applyAction(s, { type: "attack", unit: c.id, target: plain.id, from: hexAt(6, 5) });
+  assert.ok(events.some((e) => e.e === "attack" && !e.retaliation), "it strikes");
+  assert.ok(!events.some((e) => e.e === "attack" && e.retaliation), "no blow comes back");
+  assert.equal(c.count * 160 - (160 - c.firstHp), hp);
+  assert.equal(plain.retaliations, 0, "the retaliation isn't spent on it");
 });
 
 test("Mechanics repair mechanical stacks, even fallen ones; not war machines, not Automatons that detonated", () => {
@@ -404,4 +450,54 @@ test("Bad morale strikes as a stack's turn begins, not again when it comes back 
     }
   }
   assert.ok(frozen > 10, `bad morale struck (${frozen})`);
+});
+
+// ---- Creature audit against the wiki (2026-11-14) ----
+
+test("Titan's Lightning Bolt: Earth and Magma Elementals are immune, Air and Storm Elementals take double (heroes.thelazy.net Earth / Air Elemental)", async () => {
+  const { parseCreatures } = await import("../src/creatures.ts");
+  const { affects } = await import("../src/battle/magic.ts");
+  const row = (name: string) => [name, `${name}s`, "10", "0", "0", "0", "0", "0", "0", "10", "1", "5", "5", "5", "100", "5", "5", "5", "10", "10", "0", "1", "1", ""];
+  const table = parseCreatures([["Singular"], ["x"], ...Array.from({ length: 150 }, (_, i) => row(`C${i}`))]);
+  const bolt = spell(SPELL.TITANS_BOLT, "titanBolt", 5, 0, [600, 600, 600, 600], ["air"]);
+  const s = createBattle({ seed: 1, field: "grass_hills", sides: [
+    { name: "A", controller: "human", stacks: [{ creature: 0, count: 1 }], hero: hero(0) },
+    { name: "B", controller: "human", stacks: [112, 113, 125, 127, 0].map((creature) => ({ creature, count: 10 })) },
+  ] }, table, [bolt]);
+  const [, air, earth, magma, storm, plain] = s.units;
+  assert.ok(!affects(s, bolt, earth) && !affects(s, bolt, magma), "the earth elementals shrug it off");
+  assert.ok(affects(s, bolt, air));
+  assert.equal(spellDamage(s, 0, bolt, air), 2 * spellDamage(s, 0, bolt, plain));
+  assert.equal(spellDamage(s, 0, bolt, storm), 2 * spellDamage(s, 0, bolt, plain));
+  assert.equal(parseCreatures([["Singular"], ["x"], ...Array.from({ length: 150 }, (_, i) => row(`C${i}`))])[113].abilities.filter((a) => a.subtype === "titanBolt").length, 1, "added once however often the table is read");
+});
+
+const FAERIE = 30;
+TABLE[FAERIE] = creature(FAERIE, { key: "faerieDragon", hp: 500, speed: 15, abilities: [{ type: "DRAGON_NATURE" }, { type: "FLYING" }, { type: "SPELLCASTER", subtype: "magicArrow", val: 2 }, { type: "SPELLCASTER", subtype: "fireball", val: 2 }, { type: "CASTS", val: 5 }, { type: "CREATURE_SPELL_POWER", val: 500 }] });
+SPELLS[SPELL.FIREBALL] = spell(SPELL.FIREBALL, "fireball", 3, 10, [15, 15, 30, 60], ["fire"]);
+
+test("Faerie Dragons cast under the Orb of Inhibition, and on Cursed Ground to no effect but Magic Arrow's (heroes.thelazy.net Faerie Dragon)", async () => {
+  const { creatureSpellAt } = await import("../src/battle/creatureMagic.ts");
+  const keys = (s: BattleState) => creatureSpellAt(s, s.units[0], s.units[1].pos).map((sp) => sp.key).sort();
+  // The Orb on the enemy hero: the dragons still cast, the hero can't.
+  const orb = battle([[FAERIE, 5]], [[PLAIN, 10]], 3, [hero(0), hero(1, { bonuses: [{ type: "BLOCK_ALL_MAGIC" }] } as Partial<BattleHero>)]);
+  assert.deepEqual(keys(orb), ["fireball", "magicArrow"]);
+  // Recanter's Cloak still stops what's above level 2 (the wiki speaks of the Orb only).
+  const cloak = battle([[FAERIE, 5]], [[PLAIN, 10]], 3, [hero(0), hero(1, { bonuses: [{ type: "BLOCK_MAGIC_ABOVE", val: 2 }] } as Partial<BattleHero>)]);
+  assert.deepEqual(keys(cloak), ["magicArrow"]);
+  // Cursed Ground: both spells, but only the arrow hurts.
+  const cursed = battle([[FAERIE, 5]], [[PLAIN, 10]]);
+  cursed.field = "cursed_ground";
+  assert.deepEqual(keys(cursed), ["fireball", "magicArrow"]);
+  const caster = { name: "Faerie Dragons", mastery: 2, power: 25, duration: 1, faerie: true };
+  const target = cursed.units[1];
+  assert.equal(spellDamage(cursed, 0, SPELLS[SPELL.FIREBALL], target, caster), 0);
+  assert.ok(spellDamage(cursed, 0, SPELLS[SPELL.MAGIC_ARROW], target, caster) > 0);
+  const { castSpell } = await import("../src/battle/magic.ts");
+  const { totalHp } = await import("../src/battle/damage.ts");
+  const before = totalHp(cursed, target);
+  castSpell(cursed, 0, SPELL.FIREBALL, target.pos, [], undefined, caster);
+  assert.equal(totalHp(cursed, target), before, "the fireball does nothing");
+  castSpell(cursed, 0, SPELL.MAGIC_ARROW, target.pos, [], undefined, caster);
+  assert.ok(totalHp(cursed, target) < before, "the arrow hurts");
 });

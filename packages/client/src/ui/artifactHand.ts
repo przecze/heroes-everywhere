@@ -3,7 +3,7 @@
 // place shows empty) while the slots that take it light up (ARTIFACT.DEF's frame 144); a click on
 // one of them puts it down, and what was there is picked up in turn; a click in the backpack puts
 // it there. The spellbook stays (in the hero screen a click opens it); the catapult stays (GENRLTXT 312).
-import { type Hero, LOCKED, SLOT, slotsOf } from "@heroes/core";
+import { type Hero, SLOT, artifactMoveRefusal, slotsOf } from "@heroes/core";
 import { artifactCursors, holdArtifactCursor } from "../cursors.ts";
 
 /** A place: hero `who` (of the window's heroes), a worn slot or a backpack index. */
@@ -69,8 +69,12 @@ export class ArtifactHand {
   /** The worn slot of hero `who` takes the artifact in hand (lit up). */
   takes(who: number, slot: number): boolean {
     if (!this.held || slot === SLOT.SPELLBOOK || slot === SLOT.MACH4) return false;
-    const h = this.o.heroes()[who];
-    return !!h && slotsOf(this.o.artifacts, this.art).includes(slot) && h.equipped?.[slot] !== LOCKED;
+    // The rule the move obeys (core artifactMoveRefusal): its slot, a combination's parts finding free slots, a swap
+    // that fits back.
+    const heroes = this.o.heroes();
+    const [src, dst] = [heroes[this.held.who], heroes[who]];
+    if (!src?.equipped || !dst?.equipped) return false;
+    return artifactMoveRefusal(this.o.artifacts as Parameters<typeof artifactMoveRefusal>[0], src, this.held, dst, { slot }) === null;
   }
 
   /** Drawn empty: the place the artifact in hand came from (with a mouse; it's on the cursor). */

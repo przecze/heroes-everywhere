@@ -88,7 +88,24 @@ test("HotA: Liches aim at empty hexes too (the living only); nobody aims next to
   assert.deepEqual(areaShotTargets(s, lich, gap).map((u) => u.id).sort(), [a.id, friend.id].sort(), "the undead stack is spared, the friend is not");
   lich.pos = neighbours(gap).find((h) => !s.units.some((u) => u.pos === h))!;
   assert.deepEqual(areaShotTargets(s, lich, gap), [], "too close to aim at");
-  assert.throws(() => applyAction(s, { type: "shootHex", unit: lich.id, hex: gap }), /nobody|can.t shoot/);
+  assert.throws(() => applyAction(s, { type: "shootHex", unit: lich.id, hex: gap }), /too close|can.t shoot/);
+});
+
+test("HotA: the blast may land where it catches only friends, or nobody (any empty hex but next to the shooters)", () => {
+  const s = battle(false);
+  const lich = s.units[0];
+  s.creatures[1] = { ...MAGOG, key: "lich", abilities: [{ type: "SHOOTER" }, { type: "SPELL_LIKE_ATTACK", subtype: "deathCloud" }] };
+  for (const u of s.units) if (u.side === 1) u.pos = 16;
+  const friend = s.units[1];
+  lich.pos = 5 * 17 + 1;
+  const gap = 5 * 17 + 9;
+  friend.pos = neighbours(gap)[0];
+  const before = totalHp(s, friend);
+  const shots = lich.shots;
+  assert.deepEqual(areaShotTargets(s, lich, gap), [friend]);
+  applyAction(s, { type: "shootHex", unit: lich.id, hex: gap });
+  assert.ok(totalHp(s, friend) < before, "the friend is caught");
+  assert.equal(lich.shots, shots - 1);
 });
 
 test("HotA: Forgetfulness from a specialist: more of the stack forgets", () => {
@@ -123,4 +140,19 @@ test("the starting armies' sizes are the player's HOTRAITS.TXT's, the creatures 
   assert.deepEqual(HERO_INFO[0].army.map(([, lo, hi]) => [lo, hi]), [[3, 9], [2, 5], [1, 2]], "how many: the file's");
   assert.equal(HERO_INFO[86].army[0][0], 70, "Dungeon: Troglodytes");
   HERO_INFO[0].army.splice(0, 3, ...(before as [number, number, number][]));
+});
+
+test("HotA's balance file reaches HotA's own creatures and artifacts: the Cannon costs 3000 (heroes.thelazy.net War Machine)", async () => {
+  const { HOTA_CREATURES } = await import("../src/hotaData.ts");
+  const { HOTA_ARTIFACTS } = await import("../src/adventure/artifacts.ts");
+  const cannon = HOTA_CREATURES.find((c) => c.key === "cannon")!;
+  assert.equal(cannon.cost[6], 3000);
+  assert.deepEqual([cannon.aiValue, cannon.fightValue], [825, 900]);
+  assert.equal(HOTA_ARTIFACTS[146].cost, 3000);
+  assert.equal(HOTA_CREATURES.find((c) => c.key === "seadog")!.amount.join("-"), "12-20");
+});
+
+test("a map monster of no given size gets its creature's own range (CRTRAITS / the mod's advMapAmount, VCMI CGCreature::initObj)", () => {
+  const c = parseCreatures([]).find((x) => x?.key === "pirate");
+  assert.ok(c?.mapStack && c.mapStack[1] > 0, "HotA's creatures carry their range");
 });

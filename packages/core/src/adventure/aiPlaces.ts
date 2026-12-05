@@ -3,6 +3,7 @@
 // subtype where a type holds several kinds). Kinds with no record of their own are the configurable places
 // (rewardable.ts: warehouses, sea barrels, HotA's huts and springs) and the creature banks.
 import { BANKS } from "../bankData.ts";
+import { bankKnown } from "./aiValues.ts";
 import { feelsMorale } from "../creatures.ts";
 import { SPELL } from "../spells.ts";
 import { MAX_SKILLS, skillLevel } from "../skills.ts";
@@ -22,11 +23,14 @@ import { scriptQuestReady } from "./scripts.ts";
 import { type AdventureState, type AdvObject, type ArmySlot, type Hero, Obj } from "./types.ts";
 import { type World, isRevealed, visitTile } from "./world.ts";
 import { BUILD_ORDER, fits, recruitAll, upgradeAll } from "./aiTowns.ts";
-import { GRAIL_WORTH, act, landRegions, leaderBonus, locked, mainHero, whirlpoolWorth } from "./ai.ts";
+import { act } from "./aiAct.ts";
+import { landRegions, locked, whirlpoolWorth } from "./aiMap.ts";
+import { mainHero } from "./aiRoles.ts";
+import { leaderBonus } from "./aiThreat.ts";
 import { WALLS, army, beatsSiege, carriesArmy, ferries, leavesTownsOpen, power } from "./aiThreat.ts";
 import { weekIndex } from "../calendar.ts";
 import { traitsOf } from "./aiPersonality.ts";
-import { LOSS_WEIGHT, RESOURCE_VALUE, UNBEATABLE, WORTH, XP_VALUE, aiEnv } from "./aiValues.ts";
+import { GRAIL_WORTH, LOSS_WEIGHT, RESOURCE_VALUE, UNBEATABLE, WORTH, XP_VALUE, aiEnv } from "./aiValues.ts";
 import { GOAL_WORTH, aiGoal, artifactWorth, goalGuards, livingArmy, mapHasWater, objectValue, skillWorth } from "./aiWorth.ts";
 
 /** A hero weighing a place: who, where, the place, its strength and this week's index. */
@@ -82,7 +86,24 @@ const campfire: Place = { worth: () => 500 + 5 * 416 };
 /** @wiki thing/artifact An artifact on the ground: what it is worth to this hero (artifactWorth). */
 const artifact: Place = { worth: ({ s, w, h, o }) => artifactWorth(s, w, h, o.subid) };
 /** @wiki thing/pandora-s-box Pandora's Box: a fixed guess at what's inside. */
-const pandorasBox: Place = { worth: () => 3000 };
+const pandorasBox: Place = {
+  // (A box whose guards beat one of the player's heroes is left until a hero can beat them (combat.ts keeps what the
+  // player met, metGuards); after two such boxes the others are expected to hold the weaker guard of those met.
+  // [HotA] Heritage of the Ancients, seed 1 at Hard, 2026-11-14: 29 boxes, each a fight no starting hero wins; the
+  // three computers lost every hero by day 14 and, once they hired again, 86 more in 60 days, each at a box.
+  // AI_BOXGUARDS=0: every box a fixed 3,000.)
+  worth: ({ s, w, h, o, mine }) => {
+    if (!BOX_GUARDS) return 3000;
+    const metAt = (x: AdvObject) => (x.data?.metGuards as Record<number, number> | undefined)?.[h.owner];
+    let them = metAt(o);
+    if (them === undefined) {
+      const met = s.objects.filter((x) => x.type === Obj.PANDORAS_BOX && metAt(x) !== undefined).map((x) => metAt(x)!);
+      if (met.length >= 2) them = Math.min(...met);
+    }
+    return them !== undefined && !(mine > odds.margin * traitsOf(s, h.owner).margin * them) ? 0 : 3000;
+  },
+};
+const BOX_GUARDS = aiEnv("AI_BOXGUARDS") !== "0";
 /** @wiki thing/lean-to thing/wagon thing/corpse Lean To, Wagon, Skeleton: something for the first visitor only (they stay on the map). */
 const firstVisitorOnly: Place = { worth: ({ o }) => (o.visitedWeek === -1 ? 0 : 900) };
 /** @wiki thing/shipwreck-survivor thing/flotsam thing/sea-chest thing/scholar Shipwreck Survivor, Flotsam, Sea Chest, Scholar: a small pickup. */
@@ -202,9 +223,9 @@ const town: Place = {
       // (A scout comes for them only to take them out to a far-away main army: see ferries.)
       return g > 0.15 * army(w, h.army) && g > 0 ? (carrier ? g * 1.5 : ferries(s, w, h, o) ? g : 0) : 0;
     }
-    // Without a town of our own the player is out in a week (Maelstrom starts so): any town that
+    // Without a town of our own (out in a week once one was lost; Maelstrom starts so, with no clock): any town that
     // can be won comes first, at even odds.
-    if (s.players[h.owner].townlessSince !== undefined) return mine > (o.town?.built.includes(B.FORT) ? WALLS : 1) * army(w, o.town?.garrison ?? []) ? WORTH.townWhenTownless : 0;
+    if (s.players[h.owner].noTown) return mine > (o.town?.built.includes(B.FORT) ? WALLS : 1) * army(w, o.town?.garrison ?? []) ? WORTH.townWhenTownless : 0;
     // (A hero in the garrison defends with its army and skills: a computer's, or a player's, holding the town.)
     // (Not while a rival hero we can't beat could take a town of ours meanwhile: see leavesTownsOpen. The map's town to
     // take is the game, and goes on.)
@@ -651,17 +672,18 @@ const WASTELAND = 11;
  * A creature bank (the original's and HotA's, bankData.ts): the mean of its levels' loot, when its guards are beaten
  * at a margin (more before the level is known).
  */
-function bankWorth({ w, o, mine }: Visit): number {
+function bankWorth({ w, h, o, mine }: Visit): number {
   const bank = BANKS[`${o.type}:${o.subid}`];
-  if (!bank || o.bank?.cleared) return 0;
+  const known = bankKnown(o, h.owner);
+  if (!bank || known?.cleared) return 0;
   // The level is rolled on the first visit: what to expect is the chances' mean (the guards of the first level are what the gate test uses).
-  const guards = o.bank?.guards ?? bank.levels[0].guards.map(([creature, count]) => ({ creature, count }));
+  const guards = known?.guards ?? bank.levels[0].guards.map(([creature, count]) => ({ creature, count }));
   const worth = (l: (typeof bank.levels)[number]) =>
     (l.resources ?? []).reduce((a, n, i) => a + n * RESOURCE_VALUE[i], 0) + (l.artifacts?.length ?? 0) * 3000 + (l.creatures ?? []).reduce((a, [c, n]) => a + n * (w.creatures[c]?.aiValue ?? 0) * 0.5, 0) + (l.spells ? 600 * l.spells : 0);
-  const levels = o.bank ? [bank.levels[o.bank.level]] : bank.levels;
+  const levels = known ? [bank.levels[known.level]] : bank.levels;
   const total = levels.reduce((a, l) => a + l.chance, 0) || 1;
   const loot = levels.reduce((a, l) => a + (l.chance * worth(l)) / total, 0);
-  return mine > 1.8 * army(w, guards) * (o.bank ? 1 : 1.5) ? loot + 1000 : 0;
+  return mine > 1.8 * army(w, guards) * (known ? 1 : 1.5) ? loot + 1000 : 0;
 }
 
 /** Anything without a record: a configurable place, else a creature bank (else nothing). */

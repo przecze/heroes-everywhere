@@ -1,4 +1,5 @@
 // The touch HUD's "more" grid: the original's rarer commands as their pictures, opened beside the buttons.
+import { explain } from "../../ui/dialogs.ts";
 import { Container } from "pixi.js";
 import { en, tr, reason } from "../../i18n/index.ts";
 import { extra } from "../../settings.ts";
@@ -58,8 +59,8 @@ export class MoreMenu {
       const wide = def === "iam000.def";
       const b = new DefButton(def, 0, 0, player);
       b.label = `button: ${name}`;
-      b.disabled = (!myTurn && ["nextHero", "sleep", "move", "dig"].includes(button)) || (button === "move" && (hud.last?.s.heroes[hud.last.selected]?.movement ?? 1) <= 0);
-      if (b.disabled && hud.offTurn) b.explain(hud.offTurn.modals, player, () => reason(hud.offTurn!.why()));
+      b.disabled = (!myTurn && ["nextHero", "sleep", "move", "dig"].includes(button)) || (button === "move" && (hud.last?.s.heroes[hud.last.selected]?.movement ?? 1) <= 0) || (button === "nextHero" && hud.wandering?.() === false);
+      if (b.disabled && hud.offTurn) explain(b, hud.offTurn.modals, player, () => reason(hud.offTurn!.why()));
       b.onClick = () => {
         track(`menu:${button}`);
         hud.closePopups();

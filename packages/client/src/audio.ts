@@ -4,6 +4,7 @@ import { logPlay } from "./feedback/recent.ts";
 import { decodeWav } from "@heroes/formats";
 import { fetchRes } from "./assets.ts";
 import { outsidePage } from "./pages.ts";
+import { keep, keepText, kept, keptText } from "./kept.ts";
 
 // Browsers only allow audio after a user gesture; the context resumes on the first click/key.
 const ctx = new AudioContext();
@@ -31,11 +32,8 @@ const buffers = new Map<string, Promise<AudioBuffer | null>>();
 let muted = false;
 /** No sound at all on this page (the UI catalog draws screens, it doesn't play them): silence(). */
 let silent = false;
-try {
-  muted = localStorage.getItem("heroes.muted") === "1";
-} catch {
-  // Storage unavailable: default to sound on.
-}
+// (Storage unavailable: sound on.)
+muted = keptText("heroes.muted") === "1";
 
 const music = new Audio();
 music.loop = true;
@@ -51,12 +49,7 @@ try {
 /** Volumes 0..1, remembered per browser. */
 // Music a little under the effects, as the original's equal sliders with its louder effects.
 const volumes = { music: 0.5, sfx: 0.8 };
-try {
-  const saved = JSON.parse(localStorage.getItem("heroes.volume") ?? "null");
-  if (saved) Object.assign(volumes, saved);
-} catch {
-  // defaults
-}
+Object.assign(volumes, kept<Partial<typeof volumes>>("heroes.volume", {}));
 musicGain.gain.value = volumes.music;
 sfxGain.gain.value = volumes.sfx;
 
@@ -71,11 +64,8 @@ export function setVolume(kind: "music" | "sfx", v: number) {
     musicGain.gain.value = volumes.music;
   }
   else sfxGain.gain.value = volumes.sfx;
-  try {
-    localStorage.setItem("heroes.volume", JSON.stringify(volumes));
-  } catch {
-    // not persisted
-  }
+  // not persisted
+  keep("heroes.volume", volumes);
 }
 
 function load(name: string): Promise<AudioBuffer | null> {
@@ -244,11 +234,8 @@ export function isMuted() {
 
 export function setMuted(m: boolean) {
   muted = m;
-  try {
-    localStorage.setItem("heroes.muted", m ? "1" : "0");
-  } catch {
-    // Not persisted; fine.
-  }
+  // Not persisted; fine.
+  keepText("heroes.muted", m ? "1" : "0");
   if (m) music.pause();
   else if (hushed) hushed.music = true;
   else void music.play().catch(() => {});
@@ -309,8 +296,8 @@ window.addEventListener("pageshow", onVisibility);
 /** Current music track (for debugging). */
 /** The audio context's state ("suspended" until the first touch unlocks it). */
 export const audioState = (): string => ctx.state;
-export function nowPlaying(): { src: string; paused: boolean; volume: number; time: number } {
-  return { src: music.src, paused: music.paused, volume: musicGain.gain.value, time: music.currentTime };
+export function nowPlaying(): { src: string; paused: boolean; volume: number; time: number; duration: number } {
+  return { src: music.src, paused: music.paused, volume: musicGain.gain.value, time: music.currentTime, duration: music.duration };
 }
 /** The last effects started, with when (a feedback note's sound state). */
 const lastSounds: { name: string; at: number; s: number }[] = [];

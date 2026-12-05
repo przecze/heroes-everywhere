@@ -86,8 +86,7 @@ export class ResourceDock {
     });
     if (hud.root.destroyed) return void dock.destroy({ children: true });
     dock.scale.set(k);
-    dock.eventMode = "static";
-    dock.cursor = "pointer";
+    dock.takesTaps();
     dock.on("pointertap", (e) => {
       e.stopPropagation();
       track("hud:treasury");

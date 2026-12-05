@@ -1,7 +1,7 @@
 // Scenario score and its creature rank, as in the original's high scores (VCMI's HighScore.cpp
 // and highscoreCreatures.json).
 import type { AdventureState } from "./adventure/types.ts";
-import { B } from "./adventure/town.ts";
+import { B } from "./adventure/buildings.ts";
 import { CREATURE_INFO } from "./creatureData.ts";
 
 /** Score multipliers of Easy, Normal, Hard, Expert, Impossible. */

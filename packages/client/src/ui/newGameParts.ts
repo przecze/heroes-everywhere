@@ -10,7 +10,8 @@ import { tr, trn, type Text } from "../i18n/index.ts";
 import { fetchRetry } from "../net.ts";
 import { originalWords, packLines } from "./gameText.ts";
 import { localRandomDescription, localRandomName } from "./randomNames.ts";
-import { DIFFICULTIES, type MapInfo } from "./newGameModel.ts";
+import { DIFFICULTIES, type MapInfo, type RandomMapSetup } from "./newGameModel.ts";
+import { extra } from "../settings.ts";
 
 // i18n-keys
 const PERSONALITY_NAMES = { warrior: "Warrior", builder: "Builder", explorer: "Explorer", random: "Random", mixed: "Mixed", fresh: "New AI" };
@@ -84,6 +85,11 @@ export function randomMapInfo(o: RandomMapOptions, template?: RmgTemplate): MapI
  * one that fits at random, as the original picks; the generator's own layout with water or when the
  * game files have no templates.
  */
+/** The random map as the panel now sets it (the computer's and the touch screens' New Game alike). */
+export function setupMapInfo(rnd: RandomMapSetup): Promise<MapInfo> {
+  return templatedMapInfo(rnd.options(extra("rmgRoads")), rnd.templateKey);
+}
+
 export async function templatedMapInfo(o: RandomMapOptions, key?: string): Promise<MapInfo> {
   const templates = (await loadData().catch(() => null))?.rmgTemplates ?? [];
   const fit = rmgTemplatesFor(templates, o.size, o.underground ? 2 : 1, o.humans, o.players);

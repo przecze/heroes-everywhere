@@ -5,26 +5,40 @@ import { randInt } from "../rng.ts";
 import { SORCERY, skillLevel } from "../skills.ts";
 import { schoolDamageSpecialty, skillFactor, spellDamageSpecialty } from "../specialty.ts";
 import { COMBAT_SPELLS, SPELL, type SpellInfo } from "../spells.ts";
-import { isAirship, maxMovement } from "./movement.ts";
+import { closedFrom, isAirship, maxMovement } from "./movement.ts";
 import { battleBonuses, effectivePrimary, heroSpells } from "./artifacts.ts";
 import { type AdventureState, type AdvObject, type Hero, Obj, type TextRef } from "./types.ts";
 import { Terrain, type World, heroSight, reveal, visitOffset, visitTile } from "./world.ts";
 import { Refusal } from "../refusal.ts";
 import { lineText } from "../gameLines.ts";
+import { groundSchoolLevel, groundSpellCap } from "../battle/ground.ts";
+import { groundPatch } from "./grounds.ts";
 
 const SCHOOL_SKILL = { earth: "earthMagic", water: "waterMagic", fire: "fireMagic", air: "airMagic" } as const;
 
-/** Mastery 0..3 of the hero for a spell: the best of its schools. */
-export function heroMastery(h: Hero, spell: SpellInfo): number {
-  return Math.max(0, ...spell.schools.map((sc) => skillLevel(h.skills, SCHOOL_SKILL[sc])));
+/** The ground the hero stands on (a magic ground's battlefield id: "rocklands", "cursed_ground"...), if any. */
+export const heroGround = (w: World, h: Hero): string | undefined => groundPatch(w, h)?.field;
+
+/**
+ * The hero's level 0..3 in a school where they stand: the skill, or expert on a ground of that school (Magic Plains,
+ * Rocklands, Fiery Fields, Lucid Pools, Magic Clouds), as in battle there (VCMI: the hero takes the ground's
+ * MAGIC_SCHOOL_SKILL on the map too, CGHeroInstance::updateSpecialTerrain).
+ */
+export function heroSchoolLevel(w: World, h: Hero, school: keyof typeof SCHOOL_SKILL): number {
+  return Math.max(skillLevel(h.skills, SCHOOL_SKILL[school]), groundSchoolLevel(heroGround(w, h), school));
+}
+
+/** Mastery 0..3 of the hero for a spell where they stand: the best of its schools. */
+export function heroMastery(w: World, h: Hero, spell: SpellInfo): number {
+  return Math.max(0, ...spell.schools.map((sc) => heroSchoolLevel(w, h, sc)));
 }
 
 /** What a damage spell would do to a target with no defences when this hero casts it (the book's right-click on the map, as in battle's spellEstimate); 0 for the rest. */
-export function heroSpellEstimate(h: Hero, spell: SpellInfo): number {
+export function heroSpellEstimate(w: World, h: Hero, spell: SpellInfo): number {
   if (!COMBAT_SPELLS[spell.id]?.damage || spell.id === SPELL.TITANS_BOLT) return 0;
   const orb = Math.max(0, ...spell.schools.map((sc) => battleBonuses(h).filter((b) => b.type === "SPELL_DAMAGE" && b.subtype === sc).reduce((a, b) => a + (b.val ?? 0), 0) + schoolDamageSpecialty(h, sc))) / 100;
   const sorcery = 1 + SORCERY[skillLevel(h.skills, "sorcery")] * skillFactor(h, "sorcery");
-  const dmg = (spell.power * effectivePrimary(h)[2] + spell.effect[heroMastery(h, spell)]) * sorcery * (1 + orb) * (1 + spellDamageSpecialty(h, spell.id) / 100);
+  const dmg = (spell.power * effectivePrimary(h)[2] + spell.effect[heroMastery(w, h, spell)]) * sorcery * (1 + orb) * (1 + spellDamageSpecialty(h, spell.id) / 100);
   return Math.max(0, Math.floor(dmg));
 }
 
@@ -35,33 +49,71 @@ export const ADVENTURE_SPELLS = new Set<number>([
 /** Spells that need a map tile picked as their target. */
 export const TARGETED = new Set<number>([SPELL.SCUTTLE_BOAT, SPELL.DIMENSION_DOOR]);
 
+/**
+ * Where a targeted spell may be aimed, around the hero: Dimension Door "8 squares in top direction and 9 squares in
+ * any other direction" (heroes.thelazy.net Dimension Door; its Obelisk page: "a Dimension Door preview square measures
+ * 19x18 tiles"); null where the rules set no bounds. One rule for the cast and the map's target picker.
+ */
+export function aimRange(h: { x: number; y: number; z: number }, spell: number): { x0: number; y0: number; x1: number; y1: number; z: number } | null {
+  if (spell === SPELL.DIMENSION_DOOR) return { x0: h.x - 9, x1: h.x + 9, y0: h.y - 8, y1: h.y + 9, z: h.z };
+  return null;
+}
+export const inAim = (r: ReturnType<typeof aimRange>, x: number, y: number, z: number) => !r || (z === r.z && x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1);
+
 const pos = (w: World, i: number) => ({ x: i % w.size, y: Math.floor(i / w.size) % w.size, z: Math.floor(i / (w.size * w.size)) });
 const isWater = (w: World, i: number) => w.map.tiles[i]?.terrain === Terrain.WATER;
+/** A Dimension Door landing on other ground than the hero stands on: water from land, land from a boat. */
+export const wrongGround = (w: World, h: { boat?: number }, i: number) => isWater(w, i) !== (h.boat !== undefined);
 
 /** Free water tiles next to the hero (where a summoned boat can go). */
-export function waterNextTo(w: World, h: { x: number; y: number; z: number }): number[] {
+export function waterNextTo(w: World, h: { x: number; y: number; z: number }, s?: AdventureState): number[] {
   const out: number[] = [];
+  const here = w.index(h.x, h.y, h.z);
+  const entrance = s && here >= 0 && !!w.visitBy[here];
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
       const i = w.index(h.x + dx, h.y + dy, h.z);
-      if ((dx || dy) && i >= 0 && isWater(w, i) && !w.blocked(i) && !w.visitBy[i] && !w.heroAt[i]) out.push(i);
+      if ((dx || dy) && i >= 0 && isWater(w, i) && !w.blocked(i) && !w.visitBy[i] && !w.heroAt[i] && !(entrance && closedFrom(w, s, here, dx, dy))) out.push(i);
     }
   }
   return out;
 }
 
 /**
- * The towns a Town Portal can reach: your own and allies', with no hero in the gate; below Advanced
- * only the nearest town, and none when a hero stands in its gate (heroes.thelazy.net Town Portal).
+ * Every allied town for Town Portal's list, each with whether the spell can go there now: a hero in its gate closes
+ * it, and below Advanced only the nearest is open (heroes.thelazy.net Town Portal). HotA lists the closed ones too,
+ * in yellow (2026-11-18 15:02). The list keeps the town list's order (the caster's own towns as the
+ * map screen lists them, then the allies'), not the distance, so a town stays in its place from cast to cast
+ * (2026-11-25 13:27).
  */
-export function portalTowns(s: AdventureState, w: World, h: Hero, mastery: number): AdvObject[] {
+export function portalChoices(s: AdventureState, w: World, h: Hero, mastery: number): { town: AdvObject; open: boolean }[] {
+  const near = byDistance(s, w, h);
+  const nearest = near[0]?.o;
+  // The town list's order (visit.ts ownTowns): owned from the start first, then by when they were taken.
+  const listed = (o: AdvObject) => [o.owner === h.owner ? 0 : 1, o.owner, o.taken ?? 0];
+  return near
+    .slice()
+    .sort((a, b) => {
+      const [x, y] = [listed(a.o), listed(b.o)];
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+    })
+    .map(({ o, gate }) => ({ town: o, open: (mastery >= 2 || o === nearest) && !w.heroAt[gate] }));
+}
+
+/** Allied towns with a gate, nearest first. */
+function byDistance(s: AdventureState, w: World, h: Hero): { o: AdvObject; gate: number }[] {
   const team = (p: number) => s.players[p]?.team ?? p;
-  const towns = s.objects
+  return s.objects
     .filter((o) => o.town && !o.removed && o.owner >= 0 && team(o.owner) === team(h.owner))
     .map((o) => ({ o, gate: visitTile(w, o) }))
     .filter(({ gate }) => gate >= 0)
     .sort((a, b) => dist(w, h, a.gate) - dist(w, h, b.gate));
-  return (mastery >= 2 ? towns : towns.slice(0, 1)).filter(({ gate }) => !w.heroAt[gate]).map(({ o }) => o);
+}
+
+/** The towns a Town Portal can reach now (portalChoices' open ones), nearest first. */
+export function portalTowns(s: AdventureState, w: World, h: Hero, mastery: number): AdvObject[] {
+  const open = new Set(portalChoices(s, w, h, mastery).filter((c) => c.open).map((c) => c.town));
+  return byDistance(s, w, h).map(({ o }) => o).filter((o) => open.has(o));
 }
 
 /** HotA's Town Gate: any allied town with a free gate, nearest first. */
@@ -116,7 +168,9 @@ export function cannotCastAdventure(s: AdventureState, w: World, h: Hero, spell:
 export function castRefusal(s: AdventureState, w: World, h: Hero, spell: SpellInfo, target?: number): Said | null {
   if (!ADVENTURE_SPELLS.has(spell.id)) return said("That spell isn't in the game yet.");
   if (!heroSpells(h, w.data.spells ?? [])?.includes(spell.id)) return said("The hero doesn't know that spell.");
-  const m = heroMastery(h, spell);
+  // Cursed Ground: nothing above level 1, on the map too (VCMI's BLOCK_MAGIC_ABOVE, AdventureSpellMechanics::canBeCast; GENRLTXT 537, battle's line).
+  if (spell.level > groundSpellCap(heroGround(w, h))) return gameSaid("genrltxt", 537);
+  const m = heroMastery(w, h, spell);
   if ((h.mana ?? 0) < spell.cost[m]) return gameSaid("genrltxt", 206, [spell.cost[m], h.mana ?? 0]);
   w.refresh(s);
   // Standing in an Anti-magic Garrison: no adventure spells either (heroes.thelazy.net Garrison).
@@ -125,7 +179,7 @@ export function castRefusal(s: AdventureState, w: World, h: Hero, spell: SpellIn
   switch (spell.id) {
     case SPELL.SUMMON_BOAT:
       if (h.boat !== undefined) return gameSaid("genrltxt", 333, [h.name]);
-      if (!waterNextTo(w, h).length) return gameSaid("genrltxt", 334);
+      if (!waterNextTo(w, h, s).length) return gameSaid("genrltxt", 334);
       return null;
     case SPELL.SCUTTLE_BOAT: {
       if (target === undefined) return null;
@@ -139,17 +193,18 @@ export function castRefusal(s: AdventureState, w: World, h: Hero, spell: SpellIn
       return h.boat !== undefined ? gameSaid("genrltxt", 135) : null;
     case SPELL.DIMENSION_DOOR: {
       const cost = m >= 3 ? 200 : 300;
-      if (h.boat !== undefined) return gameSaid("genrltxt", 135);
+      // From a boat it may be cast too, but only to sea (heroes.thelazy.net Dimension Door; VCMI's DimensionDoorEffect:
+      // the landing must be the terrain the hero stands on). Not from an airship.
+      if (h.airship) return gameSaid("genrltxt", 135);
       const used = h.doors?.day === s.day ? h.doors.n : 0;
       if (used >= Math.max(1, spell.effect[m])) return gameSaid("genrltxt", 338, [h.name]);
       if (h.movement <= cost) return gameSaid("genrltxt", 125);
       if (target === undefined) return null;
       const p = pos(w, target);
-      const up = h.y - p.y;
-      if (p.z !== h.z || Math.abs(p.x - h.x) > 9 || p.y - h.y > 9 || up > 8) return said("Too far for Dimension Door.");
-      // (A shrouded tile will do; water takes the casting and fails, below.)
-      if (isWater(w, target)) return null;
-      if (w.blocked(target) || (w.visitBy[target] && s.objects[w.visitBy[target] - 1]?.type !== Obj.EVENT) || w.heroAt[target]) return said("Dimension Door needs a free spot on land.");
+      if (!inAim(aimRange(h, spell.id), p.x, p.y, p.z)) return said("Too far for Dimension Door.");
+      // (A shrouded tile will do; the wrong ground, water from land or land from a boat, takes the casting and fails, below.)
+      if (wrongGround(w, h, target)) return null;
+      if (w.blocked(target) || (w.visitBy[target] && s.objects[w.visitBy[target] - 1]?.type !== Obj.EVENT) || w.heroAt[target]) return said(h.boat !== undefined ? "Dimension Door needs a free spot at sea." : "Dimension Door needs a free spot on land.");
       return null;
     }
     case SPELL.TOWN_PORTAL: {
@@ -179,14 +234,14 @@ export function castAdventureSaid(s: AdventureState, w: World, h: Hero, spell: S
   if (why) throw new Refusal(why);
   // (Before the spell points go.)
   if (target === undefined && TARGETED.has(spell.id)) throw new Refusal(spell.id === SPELL.SCUTTLE_BOAT ? "pick a boat" : "pick a destination");
-  const m = heroMastery(h, spell);
+  const m = heroMastery(w, h, spell);
   h.mana = (h.mana ?? 0) - spell.cost[m];
   const chance = spell.effect[m];
   switch (spell.id) {
     case SPELL.SUMMON_BOAT: {
       // The chance first (heroes.thelazy.net Summon Boat): a failure costs the spell points.
       if (randInt(s, 1, 100) > chance) return gameSaid("genrltxt", 336, [h.name]);
-      const spot = waterNextTo(w, h)[0];
+      const spot = waterNextTo(w, h, s)[0];
       const t = w.data.templates.find((x) => x.id === Obj.BOAT);
       // The nearest of the player's own free boats (left or bought by them), else a neutral one; never
       // another player's. From Advanced a new one is made when there's none (up to 64 on the map).
@@ -227,9 +282,9 @@ export function castAdventureSaid(s: AdventureState, w: World, h: Hero, spell: S
       return said("");
     case SPELL.DIMENSION_DOOR: {
       const p = pos(w, target!);
-      // Onto water the spell fails. The original took its spell points, movement and one of the day's
+      // Onto water the spell fails (onto land from a boat too). The original took its spell points, movement and one of the day's
       // castings; HotA 1.7.1 takes nothing ("doesn't spend mana anymore", its changelog).
-      if (isWater(w, target!)) {
+      if (wrongGround(w, h, target!)) {
         h.mana += spell.cost[m];
         return gameSaid("genrltxt", 70);
       }

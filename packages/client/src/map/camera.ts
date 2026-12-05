@@ -8,6 +8,7 @@ import { covered, viewport } from "./viewport.ts";
 import { TILE } from "./view.ts";
 import { keepAwake, steadyTick } from "../ui/frameRate.ts";
 import { smoothZoom } from "./smoothZoom.ts";
+import { scrollCursor } from "../cursors.ts";
 
 /** The map's sizes on the wheel (1 is the original's). */
 // (Up to three times the original's size: the owner, 2026-10-26 22:27 "allow zoom more".)
@@ -60,11 +61,14 @@ export class MapCamera {
       // (Far outside the game's box, past a corner of it, nothing: only along its sides.)
       const near = e.clientX > r.left - 400 && e.clientX < r.right + 400 && e.clientY > r.top - 80 && e.clientY < r.bottom + 80;
       this.edge = near ? { x: ex, y: ey } : { x: 0, y: 0 };
+      // The page's margins beside the game show the arrow too (the canvas's own cursor is map/input.ts's).
+      const arrow = this.scrolling ? scrollCursor(this.edge.x, this.edge.y) : "";
+      if (document.body.style.cursor !== arrow) document.body.style.cursor = arrow;
     };
     // (The canvas's pixels per game pixel changed: the zoomed-out map's smoothing follows.)
     onCssScale.add(() => smoothZoom(host.root, this.zoom, host.app.renderer.resolution));
     window.addEventListener("pointermove", edgeAt);
-    document.documentElement.addEventListener("pointerleave", () => (this.edge = { x: 0, y: 0 }));
+    document.documentElement.addEventListener("pointerleave", () => ((this.edge = { x: 0, y: 0 }), (document.body.style.cursor = "")));
     keepAwake(() => (!!this.edge.x || !!this.edge.y) && host.active());
     steadyTick(host.app, (tk) => {
       if ((!this.edge.x && !this.edge.y) || !host.active()) return;
@@ -72,6 +76,11 @@ export class MapCamera {
       this.panBy((this.edge.x * speed) / this.zoom, (this.edge.y * speed) / this.zoom);
       this.userMoved();
     });
+  }
+
+  /** The mouse at the screen's edge is moving the map now: which way (null: it isn't). */
+  get scrolling(): { x: number; y: number } | null {
+    return (this.edge.x || this.edge.y) && this.host.active() ? this.edge : null;
   }
 
   /** Puts the map layer where the camera looks; the middle of the view stays on the map, as in the original. */

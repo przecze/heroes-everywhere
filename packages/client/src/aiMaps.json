@@ -1,0 +1,1401 @@
+{
+ "census": {
+  "date": "2026-11-21",
+  "commit": "f4ce3527b",
+  "difficulty": 2,
+  "days": 60,
+  "seeds": [
+   1
+  ]
+ },
+ "maps": {
+  "A Viking We Shall Go Allied.h3m": {
+   "grade": "good",
+   "firstTown": 23,
+   "out": 0,
+   "players": 6
+  },
+  "A Viking We Shall Go.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 0,
+   "players": 6
+  },
+  "A Warm and Familiar Place.h3m": {
+   "grade": "good",
+   "firstTown": 38,
+   "out": 1,
+   "players": 2
+  },
+  "Adventures of Jared Haret.h3m": {
+   "grade": "good",
+   "firstTown": null,
+   "out": 1,
+   "players": 3
+  },
+  "All for One.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 1,
+   "players": 3
+  },
+  "And One for All.h3m": {
+   "grade": "good",
+   "firstTown": 17,
+   "out": 0,
+   "players": 4
+  },
+  "Arrogance Allied.h3m": {
+   "grade": "good",
+   "firstTown": 15,
+   "out": 0,
+   "players": 4
+  },
+  "Arrogance.h3m": {
+   "grade": "good",
+   "firstTown": 21,
+   "out": 0,
+   "players": 4
+  },
+  "Ascension.h3m": {
+   "grade": "good",
+   "firstTown": 40,
+   "out": 1,
+   "players": 3
+  },
+  "Back For Revenge - Allied.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 8,
+   "reason": "other"
+  },
+  "Back For Revenge.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 3,
+   "players": 8
+  },
+  "Barbarian Breakout.h3m": {
+   "grade": "good",
+   "firstTown": 10,
+   "out": 2,
+   "players": 4
+  },
+  "Barbarian BreakoutA.h3m": {
+   "grade": "good",
+   "firstTown": 6,
+   "out": 2,
+   "players": 4
+  },
+  "Battle of the Sexes Allied.h3m": {
+   "grade": "slow",
+   "firstTown": 47,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Battle of the Sexes.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 0,
+   "players": 4
+  },
+  "Brave New World.h3m": {
+   "grade": "good",
+   "firstTown": 35,
+   "out": 1,
+   "players": 8
+  },
+  "Buried Treasure.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 0,
+   "players": 4
+  },
+  "Carpe Diem - Allied.h3m": {
+   "grade": "good",
+   "firstTown": 5,
+   "out": 0,
+   "players": 6
+  },
+  "Carpe Diem.h3m": {
+   "grade": "good",
+   "firstTown": 24,
+   "out": 1,
+   "players": 6
+  },
+  "Caught in the Middle.h3m": {
+   "grade": "good",
+   "firstTown": 26,
+   "out": 0,
+   "players": 5
+  },
+  "Chasing a Dream.h3m": {
+   "grade": "slow",
+   "firstTown": 53,
+   "out": 0,
+   "players": 3,
+   "reason": "other"
+  },
+  "Crimson and Clover.h3m": {
+   "grade": "good",
+   "firstTown": 47,
+   "out": 1,
+   "players": 4
+  },
+  "Crimson and CloverA.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 1,
+   "players": 4
+  },
+  "Darwin's Prize(Allies).h3m": {
+   "grade": "good",
+   "firstTown": 54,
+   "out": 1,
+   "players": 4
+  },
+  "Darwin's Prize.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Dawn of War.h3m": {
+   "grade": "good",
+   "firstTown": 37,
+   "out": 3,
+   "players": 6
+  },
+  "Dead and Buried.h3m": {
+   "grade": "good",
+   "firstTown": 40,
+   "out": 1,
+   "players": 3
+  },
+  "Deluge.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 0,
+   "players": 3
+  },
+  "Divided Loyalties.h3m": {
+   "grade": "good",
+   "firstTown": 16,
+   "out": 0,
+   "players": 4
+  },
+  "Divided LoyaltiesA.h3m": {
+   "grade": "good",
+   "firstTown": 16,
+   "out": 0,
+   "players": 4
+  },
+  "Dragon Orb.h3m": {
+   "grade": "good",
+   "firstTown": 27,
+   "out": 1,
+   "players": 4
+  },
+  "Dragon Pass (Allies).h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Dragon Pass.h3m": {
+   "grade": "slow",
+   "firstTown": 57,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Dungeon Keeper.h3m": {
+   "grade": "good",
+   "firstTown": 48,
+   "out": 1,
+   "players": 2
+  },
+  "Dwarven Gold.h3m": {
+   "grade": "good",
+   "firstTown": 42,
+   "out": 1,
+   "players": 3
+  },
+  "Dwarven Tunnels(Allies).h3m": {
+   "grade": "slow",
+   "firstTown": 46,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Dwarven Tunnels.h3m": {
+   "grade": "slow",
+   "firstTown": 52,
+   "out": 0,
+   "players": 4,
+   "reason": "unseen-rival"
+  },
+  "Elbow Room(Allies).h3m": {
+   "grade": "good",
+   "firstTown": 3,
+   "out": 3,
+   "players": 6
+  },
+  "Elbow Room.h3m": {
+   "grade": "good",
+   "firstTown": 4,
+   "out": 2,
+   "players": 6
+  },
+  "Emerald Isles.h3m": {
+   "grade": "good",
+   "firstTown": 36,
+   "out": 1,
+   "players": 4
+  },
+  "Emerald IslesA.h3m": {
+   "grade": "good",
+   "firstTown": 27,
+   "out": 1,
+   "players": 4
+  },
+  "Faeries.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "blocked"
+  },
+  "For Sale.h3m": {
+   "grade": "good",
+   "firstTown": 9,
+   "out": 1,
+   "players": 3
+  },
+  "Fort Noxis.h3m": {
+   "grade": "good",
+   "firstTown": 14,
+   "out": 0,
+   "players": 2
+  },
+  "Free for All.h3m": {
+   "grade": "good",
+   "firstTown": 15,
+   "out": 0,
+   "players": 8
+  },
+  "Freedom.h3m": {
+   "grade": "good",
+   "firstTown": 37,
+   "out": 1,
+   "players": 3
+  },
+  "Gelea's Champions (Allies).h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 5,
+   "reason": "other"
+  },
+  "Gelea's Champions.h3m": {
+   "grade": "good",
+   "firstTown": 42,
+   "out": 1,
+   "players": 5
+  },
+  "Goblins in the Pantry.h3m": {
+   "grade": "good",
+   "firstTown": 18,
+   "out": 0,
+   "players": 3
+  },
+  "Golems Aplenty Allied.h3m": {
+   "grade": "good",
+   "firstTown": 26,
+   "out": 0,
+   "players": 4
+  },
+  "Golems Aplenty.h3m": {
+   "grade": "good",
+   "firstTown": 42,
+   "out": 0,
+   "players": 4
+  },
+  "Good Witch, Bad Witch.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "Good to Go.h3m": {
+   "grade": "good",
+   "firstTown": 11,
+   "out": 2,
+   "players": 4
+  },
+  "Gorlam's Tentacle Swampland.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "Hatchet Axe and Saw.h3m": {
+   "grade": "good",
+   "firstTown": 26,
+   "out": 0,
+   "players": 2
+  },
+  "Heroes of Might not Magic Allied.h3m": {
+   "grade": "good",
+   "firstTown": 45,
+   "out": 2,
+   "players": 6
+  },
+  "Heroes of Might not Magic.h3m": {
+   "grade": "good",
+   "firstTown": 33,
+   "out": 3,
+   "players": 6
+  },
+  "Hoard(Allies).h3m": {
+   "grade": "good",
+   "firstTown": 19,
+   "out": 0,
+   "players": 4
+  },
+  "Hoard.h3m": {
+   "grade": "good",
+   "firstTown": 14,
+   "out": 0,
+   "players": 4
+  },
+  "Hold the middle.h3m": {
+   "grade": "good",
+   "firstTown": 34,
+   "out": 0,
+   "players": 4
+  },
+  "Irrational Hostility.h3m": {
+   "grade": "good",
+   "firstTown": 6,
+   "out": 2,
+   "players": 4
+  },
+  "Island King Allied.h3m": {
+   "grade": "good",
+   "firstTown": 12,
+   "out": 1,
+   "players": 7
+  },
+  "Island King.h3m": {
+   "grade": "good",
+   "firstTown": 24,
+   "out": 0,
+   "players": 7
+  },
+  "Island of Fire.h3m": {
+   "grade": "good",
+   "firstTown": null,
+   "out": 0,
+   "players": 1
+  },
+  "Islands and Caves.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 0,
+   "players": 6
+  },
+  "Jihad.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 7,
+   "reason": "portal-pocket"
+  },
+  "Judgement Day.h3m": {
+   "grade": "good",
+   "firstTown": 5,
+   "out": 2,
+   "players": 3
+  },
+  "Just A Visit.h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 1,
+   "players": 4
+  },
+  "Key to Victory.h3m": {
+   "grade": "good",
+   "firstTown": 51,
+   "out": 1,
+   "players": 2
+  },
+  "King of Pain.h3m": {
+   "grade": "good",
+   "firstTown": 27,
+   "out": 0,
+   "players": 3
+  },
+  "Kingdom for sale(allies).h3m": {
+   "grade": "slow",
+   "firstTown": 49,
+   "out": 0,
+   "players": 5,
+   "reason": "sea"
+  },
+  "Kingdom for sale.h3m": {
+   "grade": "good",
+   "firstTown": 47,
+   "out": 1,
+   "players": 5
+  },
+  "Knight of Darkness.h3m": {
+   "grade": "good",
+   "firstTown": 50,
+   "out": 1,
+   "players": 4
+  },
+  "Land of Titans (Allied).h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Land of Titans.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Last Chance Allies.h3m": {
+   "grade": "good",
+   "firstTown": 54,
+   "out": 1,
+   "players": 4
+  },
+  "Last Chance.h3m": {
+   "grade": "good",
+   "firstTown": 45,
+   "out": 2,
+   "players": 4
+  },
+  "Loss of Innocence(Allies).h3m": {
+   "grade": "good",
+   "firstTown": 37,
+   "out": 0,
+   "players": 6
+  },
+  "Loss of Innocence.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 0,
+   "players": 6
+  },
+  "Manifest Destiny.h3m": {
+   "grade": "good",
+   "firstTown": 27,
+   "out": 1,
+   "players": 8
+  },
+  "Marshland Menace.h3m": {
+   "grade": "good",
+   "firstTown": 27,
+   "out": 0,
+   "players": 5
+  },
+  "Meeting in Muzgob(Allies).h3m": {
+   "grade": "good",
+   "firstTown": 19,
+   "out": 0,
+   "players": 8
+  },
+  "Meeting in Muzgob.h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 0,
+   "players": 8
+  },
+  "Merchant Princes Allied.h3m": {
+   "grade": "good",
+   "firstTown": 24,
+   "out": 0,
+   "players": 4
+  },
+  "Merchant Princes.h3m": {
+   "grade": "good",
+   "firstTown": 17,
+   "out": 0,
+   "players": 4
+  },
+  "Middletown.h3m": {
+   "grade": "good",
+   "firstTown": 42,
+   "out": 1,
+   "players": 4
+  },
+  "Monk's Retreat Allied.h3m": {
+   "grade": "slow",
+   "firstTown": 56,
+   "out": 0,
+   "players": 6,
+   "reason": "other"
+  },
+  "Monk's Retreat.h3m": {
+   "grade": "good",
+   "firstTown": 35,
+   "out": 2,
+   "players": 6
+  },
+  "Myth and Legend.h3m": {
+   "grade": "good",
+   "firstTown": 15,
+   "out": 0,
+   "players": 8
+  },
+  "Noahs Ark.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 1,
+   "players": 3
+  },
+  "One Bad Day - Allied.h3m": {
+   "grade": "good",
+   "firstTown": 43,
+   "out": 0,
+   "players": 4
+  },
+  "Overthrow Thy Neighbors.h3m": {
+   "grade": "good",
+   "firstTown": 40,
+   "out": 1,
+   "players": 3
+  },
+  "Pandora's Box .h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 0,
+   "players": 5
+  },
+  "Peaceful Ending - Allied.h3m": {
+   "grade": "slow",
+   "firstTown": 52,
+   "out": 0,
+   "players": 6,
+   "reason": "other"
+  },
+  "Peaceful Ending.h3m": {
+   "grade": "slow",
+   "firstTown": 54,
+   "out": 0,
+   "players": 6,
+   "reason": "portal-pocket"
+  },
+  "Peacemaker.h3m": {
+   "grade": "good",
+   "firstTown": 34,
+   "out": 2,
+   "players": 5
+  },
+  "Pestilence Lake Allies.h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 0,
+   "players": 3
+  },
+  "Pestilence Lake.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 0,
+   "players": 3
+  },
+  "Pirates.h3m": {
+   "grade": "good",
+   "firstTown": 6,
+   "out": 3,
+   "players": 5
+  },
+  "Race for Ardintinny.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 5,
+   "reason": "other"
+  },
+  "Race for the Town.h3m": {
+   "grade": "good",
+   "firstTown": 10,
+   "out": 1,
+   "players": 5
+  },
+  "Ready or Not.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 3,
+   "reason": "sea"
+  },
+  "Realm of Chaos.h3m": {
+   "grade": "good",
+   "firstTown": 26,
+   "out": 1,
+   "players": 8
+  },
+  "Realm of ChaosA.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 1,
+   "players": 8
+  },
+  "Rebellion.h3m": {
+   "grade": "good",
+   "firstTown": 40,
+   "out": 1,
+   "players": 3
+  },
+  "Reclamation Allied.h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 0,
+   "players": 7
+  },
+  "Reclamation.h3m": {
+   "grade": "good",
+   "firstTown": 20,
+   "out": 0,
+   "players": 7
+  },
+  "Rediscovery.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "sea"
+  },
+  "Resource War Allies.h3m": {
+   "grade": "good",
+   "firstTown": 24,
+   "out": 0,
+   "players": 6
+  },
+  "Resource War.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 0,
+   "players": 6
+  },
+  "Rise of the Phoenix Allied.h3m": {
+   "grade": "good",
+   "firstTown": 30,
+   "out": 1,
+   "players": 4
+  },
+  "Rise of the Phoenix.h3m": {
+   "grade": "good",
+   "firstTown": 51,
+   "out": 1,
+   "players": 4
+  },
+  "Rumble in the Bogs.h3m": {
+   "grade": "good",
+   "firstTown": 29,
+   "out": 0,
+   "players": 5
+  },
+  "Rumble in the BogsA.h3m": {
+   "grade": "good",
+   "firstTown": 28,
+   "out": 0,
+   "players": 5
+  },
+  "Sands of Blood.h3m": {
+   "grade": "good",
+   "firstTown": 36,
+   "out": 3,
+   "players": 4
+  },
+  "Sangraal's Thief Allied.h3m": {
+   "grade": "good",
+   "firstTown": 35,
+   "out": 2,
+   "players": 7
+  },
+  "Sangraal's Thief.h3m": {
+   "grade": "good",
+   "firstTown": 39,
+   "out": 1,
+   "players": 7
+  },
+  "Search for the Grail.h3m": {
+   "grade": "good",
+   "firstTown": 11,
+   "out": 1,
+   "players": 4
+  },
+  "Serpents Treasure.h3m": {
+   "grade": "good",
+   "firstTown": 39,
+   "out": 1,
+   "players": 7
+  },
+  "Shadow Valleys.h3m": {
+   "grade": "good",
+   "firstTown": 17,
+   "out": 1,
+   "players": 5
+  },
+  "South of Hell (Allies).h3m": {
+   "grade": "slow",
+   "firstTown": 50,
+   "out": 0,
+   "players": 3,
+   "reason": "other"
+  },
+  "South of Hell.h3m": {
+   "grade": "good",
+   "firstTown": 16,
+   "out": 0,
+   "players": 3
+  },
+  "Southern Cross.h3m": {
+   "grade": "good",
+   "firstTown": 43,
+   "out": 1,
+   "players": 5
+  },
+  "Step by Step (Allies).h3m": {
+   "grade": "good",
+   "firstTown": 40,
+   "out": 0,
+   "players": 6
+  },
+  "Step by Step.h3m": {
+   "grade": "good",
+   "firstTown": 36,
+   "out": 0,
+   "players": 6
+  },
+  "Tale of two lands.h3m": {
+   "grade": "slow",
+   "firstTown": 49,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Terrible Rumor.h3m": {
+   "grade": "good",
+   "firstTown": 20,
+   "out": 1,
+   "players": 6
+  },
+  "The Battle of Daeyan's Ford.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 0,
+   "players": 6
+  },
+  "The Challenge.h3m": {
+   "grade": "good",
+   "firstTown": 26,
+   "out": 0,
+   "players": 3
+  },
+  "The Five Rings.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 6,
+   "reason": "other"
+  },
+  "The Gauntlet.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 6,
+   "reason": "sea"
+  },
+  "The Great Race.h3m": {
+   "grade": "good",
+   "firstTown": 15,
+   "out": 1,
+   "players": 4
+  },
+  "The Mandate of Heaven.h3m": {
+   "grade": "good",
+   "firstTown": 28,
+   "out": 1,
+   "players": 5
+  },
+  "The Newcomers.h3m": {
+   "grade": "good",
+   "firstTown": 10,
+   "out": 0,
+   "players": 4
+  },
+  "Thousand Islands (allies).h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 7,
+   "reason": "other"
+  },
+  "Thousand Islands.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "Time's Up.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 7,
+   "reason": "blocked"
+  },
+  "Titans Winter.h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 1,
+   "players": 6
+  },
+  "Too Many Monsters.h3m": {
+   "grade": "good",
+   "firstTown": 5,
+   "out": 1,
+   "players": 4
+  },
+  "Tovar's Fortress (Allies).h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 1,
+   "players": 5
+  },
+  "Tovar's Fortress.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 2,
+   "players": 5
+  },
+  "Treasure Hunt.h3m": {
+   "grade": "good",
+   "firstTown": 57,
+   "out": 1,
+   "players": 3
+  },
+  "Twins.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "blocked"
+  },
+  "Undead Unrest.h3m": {
+   "grade": "good",
+   "firstTown": 53,
+   "out": 1,
+   "players": 3
+  },
+  "Unexpected Inheritance.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "Unholy Quest.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "Valleys of War.h3m": {
+   "grade": "slow",
+   "firstTown": 47,
+   "out": 0,
+   "players": 4,
+   "reason": "sea"
+  },
+  "Vial of Life.h3m": {
+   "grade": "good",
+   "firstTown": 23,
+   "out": 0,
+   "players": 4
+  },
+  "War of the Mighty (Allies).h3m": {
+   "grade": "slow",
+   "firstTown": 52,
+   "out": 0,
+   "players": 5,
+   "reason": "other"
+  },
+  "War of the Mighty.h3m": {
+   "grade": "slow",
+   "firstTown": 60,
+   "out": 0,
+   "players": 5,
+   "reason": "other"
+  },
+  "Warlords.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 1,
+   "players": 8
+  },
+  "WarlordsA.h3m": {
+   "grade": "good",
+   "firstTown": 58,
+   "out": 1,
+   "players": 8
+  },
+  "Warmongers.h3m": {
+   "grade": "good",
+   "firstTown": 30,
+   "out": 0,
+   "players": 6
+  },
+  "When Dragons Clash.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "Wings of War.h3m": {
+   "grade": "good",
+   "firstTown": 34,
+   "out": 2,
+   "players": 5
+  },
+  "Xathras Prize.h3m": {
+   "grade": "good",
+   "firstTown": 14,
+   "out": 1,
+   "players": 7
+  },
+  "[HotA] A Cold Day In Hell.h3m": {
+   "grade": "good",
+   "firstTown": 23,
+   "out": 1,
+   "players": 4
+  },
+  "[HotA] A New Day Tomorrow.h3m": {
+   "grade": "good",
+   "firstTown": 20,
+   "out": 0,
+   "players": 8
+  },
+  "[HotA] Air Supremacy.h3m": {
+   "grade": "slow",
+   "firstTown": 47,
+   "out": 0,
+   "players": 3,
+   "reason": "portal-pocket"
+  },
+  "[HotA] Air Tyrants.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "blocked"
+  },
+  "[HotA] Around the Bay.h3m": {
+   "grade": "good",
+   "firstTown": 29,
+   "out": 0,
+   "players": 4
+  },
+  "[HotA] Barren Lands.h3m": {
+   "grade": "good",
+   "firstTown": null,
+   "out": 7,
+   "players": 8
+  },
+  "[HotA] Bay of Broken Ships.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "[HotA] Before the Storm.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 2,
+   "players": 8
+  },
+  "[HotA] Beltway.h3m": {
+   "grade": "good",
+   "firstTown": 21,
+   "out": 0,
+   "players": 4
+  },
+  "[HotA] Beware of Demons!.h3m": {
+   "grade": "good",
+   "firstTown": 24,
+   "out": 1,
+   "players": 3
+  },
+  "[HotA] Blazing Archipelago.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "sea"
+  },
+  "[HotA] Broken Compass.h3m": {
+   "grade": "good",
+   "firstTown": 26,
+   "out": 1,
+   "players": 7
+  },
+  "[HotA] Captive.h3m": {
+   "grade": "good",
+   "firstTown": 51,
+   "out": 1,
+   "players": 2
+  },
+  "[HotA] Carnival of the Abyss.h3m": {
+   "grade": "good",
+   "firstTown": 11,
+   "out": 1,
+   "players": 5
+  },
+  "[HotA] Carpe Jugulum.h3m": {
+   "grade": "good",
+   "firstTown": 31,
+   "out": 0,
+   "players": 2
+  },
+  "[HotA] Challenge.h3m": {
+   "grade": "good",
+   "firstTown": 35,
+   "out": 1,
+   "players": 5
+  },
+  "[HotA] Claws.h3m": {
+   "grade": "good",
+   "firstTown": 16,
+   "out": 1,
+   "players": 5
+  },
+  "[HotA] Daggerwin Valley.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "[HotA] Dead Man's Tales.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 3,
+   "reason": "other"
+  },
+  "[HotA] Divide et impera Allied.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "other"
+  },
+  "[HotA] Divide et impera.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "sea"
+  },
+  "[HotA] Face To Face.h3m": {
+   "grade": "good",
+   "firstTown": 42,
+   "out": 0,
+   "players": 2
+  },
+  "[HotA] Fiery Riches.h3m": {
+   "grade": "good",
+   "firstTown": 21,
+   "out": 0,
+   "players": 8
+  },
+  "[HotA] Fortune Favors Fools.h3m": {
+   "grade": "good",
+   "firstTown": 20,
+   "out": 2,
+   "players": 4
+  },
+  "[HotA] From the Depths of Hell.h3m": {
+   "grade": "good",
+   "firstTown": 7,
+   "out": 3,
+   "players": 8
+  },
+  "[HotA] Glorious Days.h3m": {
+   "grade": "slow",
+   "firstTown": 49,
+   "out": 0,
+   "players": 5,
+   "reason": "sea"
+  },
+  "[HotA] Gold Rush.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 3,
+   "reason": "other"
+  },
+  "[HotA] Headhunting.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 5,
+   "reason": "other"
+  },
+  "[HotA] Help!.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 5,
+   "reason": "sea"
+  },
+  "[HotA] Heritage of the Ancients.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 3,
+   "reason": "stuck-hero"
+  },
+  "[HotA] Ice Assault.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 6,
+   "reason": "other"
+  },
+  "[HotA] In Defense.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "[HotA] Invasion.h3m": {
+   "grade": "slow",
+   "firstTown": 51,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  },
+  "[HotA] Island of Dust.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 0,
+   "players": 4
+  },
+  "[HotA] Just Win, Or Else.h3m": {
+   "grade": "good",
+   "firstTown": 11,
+   "out": 0,
+   "players": 3
+  },
+  "[HotA] Key To Victory - The Second Key.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "blocked"
+  },
+  "[HotA] King of the Hill.h3m": {
+   "grade": "good",
+   "firstTown": 22,
+   "out": 1,
+   "players": 8
+  },
+  "[HotA] Long Road.h3m": {
+   "grade": "good",
+   "firstTown": 28,
+   "out": 0,
+   "players": 2
+  },
+  "[HotA] Maelstrom.h3m": {
+   "grade": "good",
+   "firstTown": 19,
+   "out": 1,
+   "players": 6
+  },
+  "[HotA] Marsh.h3m": {
+   "grade": "good",
+   "firstTown": 41,
+   "out": 1,
+   "players": 4
+  },
+  "[HotA] Mysterious Ways.h3m": {
+   "grade": "good",
+   "firstTown": 9,
+   "out": 2,
+   "players": 5
+  },
+  "[HotA] Noble Nemesis.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 8,
+   "reason": "other"
+  },
+  "[HotA] Paradise Lost.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 0,
+   "players": 5
+  },
+  "[HotA] Paradise of the Mind.h3m": {
+   "grade": "good",
+   "firstTown": 34,
+   "out": 1,
+   "players": 7
+  },
+  "[HotA] Pirate's Utopia.h3m": {
+   "grade": "good",
+   "firstTown": 39,
+   "out": 1,
+   "players": 6
+  },
+  "[HotA] Province.h3m": {
+   "grade": "good",
+   "firstTown": 43,
+   "out": 2,
+   "players": 4
+  },
+  "[HotA] Sails and Propellers.h3m": {
+   "grade": "good",
+   "firstTown": 21,
+   "out": 0,
+   "players": 4
+  },
+  "[HotA] Scorched Earth.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 3,
+   "reason": "stuck-hero"
+  },
+  "[HotA] Seven Days.h3m": {
+   "grade": "good",
+   "firstTown": 7,
+   "out": 1,
+   "players": 2
+  },
+  "[HotA] Strait of Storms - Invasion.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 4,
+   "reason": "sea"
+  },
+  "[HotA] Strait of Storms - Skirmish.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "sea"
+  },
+  "[HotA] Strife in the Woods.h3m": {
+   "grade": "good",
+   "firstTown": 9,
+   "out": 0,
+   "players": 7
+  },
+  "[HotA] Talent Shortage.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 3,
+   "reason": "other"
+  },
+  "[HotA] Taming of the Shrew.h3m": {
+   "grade": "good",
+   "firstTown": 25,
+   "out": 0,
+   "players": 6
+  },
+  "[HotA] Terra Incognita.h3m": {
+   "grade": "good",
+   "firstTown": 32,
+   "out": 1,
+   "players": 3
+  },
+  "[HotA] The Cataclysm (Allied).h3m": {
+   "grade": "good",
+   "firstTown": 53,
+   "out": 1,
+   "players": 5
+  },
+  "[HotA] The Cataclysm.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 5,
+   "reason": "other"
+  },
+  "[HotA] The Cursed Legions.h3m": {
+   "grade": "good",
+   "firstTown": 43,
+   "out": 0,
+   "players": 3
+  },
+  "[HotA] The Devil Is in the Detail.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 8,
+   "reason": "other"
+  },
+  "[HotA] The Great Wasteland.h3m": {
+   "grade": "good",
+   "firstTown": 47,
+   "out": 1,
+   "players": 4
+  },
+  "[HotA] Treasures of the Pyramid.h3m": {
+   "grade": "good",
+   "firstTown": 39,
+   "out": 0,
+   "players": 4
+  },
+  "[HotA] Trial of Flame.h3m": {
+   "grade": "good",
+   "firstTown": null,
+   "out": 1,
+   "players": 1
+  },
+  "[HotA] Upper Kingdom.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "unseen-rival"
+  },
+  "[HotA] Ville'de'Porte.h3m": {
+   "grade": "good",
+   "firstTown": null,
+   "out": 1,
+   "players": 3
+  },
+  "[HotA] With Sword and Fire.h3m": {
+   "grade": "weak",
+   "firstTown": null,
+   "out": 0,
+   "players": 2,
+   "reason": "other"
+  }
+ }
+}

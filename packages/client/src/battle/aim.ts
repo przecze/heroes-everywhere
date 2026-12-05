@@ -1,15 +1,16 @@
 // What the pointer means on the battle field: the action under it (intent.ts), its hexes shaded and its line, the
 // cursor, the movement shadow, the outlines, a spell being aimed, HotA's alternate action (Alt, Shift).
+import { LIT, THREAT } from "../ui/blocks/palette.ts";
 import type { BattleView } from "./view.ts";
 import { extra, settings } from "../settings.ts";
-import { aimsAt, landsAnywhere, COMBAT_SPELLS, canTeleport, sacrificeable, mastery, spellTargets, type BattleState, type Unit, activeUnit, alive, expectedDamage, canFly, rangePenalty, wallPenalty, hexRow, reachable, stats, unitAt, unitHexes, WALL_HEX, TOWER_POS, controlSide, tacticsSpot, inTacticsZone, killedBy, hexCol, obstacleAt, placeHexes, heatStrokeArea, areaShooter, isPlayable, neighbours, alternateAction, type AlternateAction, areAdjacent, canShootAt, stackName } from "@heroes/core";
+import { meditating, aimsAt, landsAnywhere, COMBAT_SPELLS, canTeleport, sacrificeable, mastery, spellArea, spellTargets, type BattleState, type Unit, activeUnit, alive, expectedDamage, canFly, shotPenalty, hexRow, reachable, stats, unitAt, unitHexes, WALL_HEX, TOWER_POS, controlSide, tacticsSpot, inTacticsZone, killedBy, hexCol, obstacleAt, placeHexes, heatStrokeArea, areaShooter, isPlayable, neighbours, alternateAction, type AlternateAction, areAdjacent, canShootAt, stackName, splashTargets, spellDamage, totalHp, SPELL, type Side, type BattleAction, raiseForecast } from "@heroes/core";
 import { screenSize } from "../ui/screen.ts";
 import { Container, Sprite } from "pixi.js";
 import { loadDefOutline } from "../assets.ts";
-import { type Intent as IntentAction, intentOf, pointingAt } from "./intent.ts";
-import { cellOrigin, hexAtPoint } from "./layout.ts";
-import { altTip } from "./altButton.ts";
-import { OUTLINE_CYAN, OUTLINE_GOLD, hexRing, hexShape } from "./unitSprite.ts";
+import { type Intent as IntentAction, intentOf, pointingAt, tacticsHead } from "./intent.ts";
+import { cellOrigin, hexAtPoint, hexCenter } from "./layout.ts";
+import { type AltMode, altTip } from "./altButton.ts";
+import { OUTLINE_CYAN, OUTLINE_GOLD, hexRing, hexShape, rangeRegion } from "./unitSprite.ts";
 import { CombatCursor, combatCursor, swordFor } from "../cursors.ts";
 import { tr, said, fmt, type Text } from "../i18n/index.ts";
 import { PART_NAMES } from "./texts.ts";
@@ -51,6 +52,7 @@ export class BattleAim {
     const turn = s ? `${s.round}:${activeUnit(s)?.id}` : "";
     if (turn !== this.altTurn) {
       this.alt = false;
+      this.ground = false;
       this.altTurn = turn;
     }
     const u = this.v.myActive();
@@ -65,12 +67,39 @@ export class BattleAim {
     return this.alt !== (this.shift && !areaShooter(s, u));
   }
 
+  /**
+   * Magogs, Liches and Power Liches: their blast aimed at the ground, also at a hex they could walk to (as Shift held;
+   * A player 2026-11-19: "I can't cast the death cloud on a hex within movement range. HotA has a button for the casting
+   * mode"). The button's middle step for them: shoot, aim at the ground, fight hand to hand.
+   */
+  ground = false;
+  /** The step the alternate action is at (the button's picture, tip and hold all read it). */
+  altMode(): AltMode {
+    return this.ground ? "ground" : this.alt ? "alternate" : "usual";
+  }
+
+  /** Does the stack whose turn it is have the blast's three steps (Magogs, Liches, Power Liches)? */
+  altBlast(): boolean {
+    const s = this.v.state;
+    const u = this.v.myActive();
+    return !!s && !!u && areaShooter(s, u) && this.altKind() === "melee";
+  }
+
+  /** What the alternate action's button says now. */
+  altLine(touch = false): Text {
+    return altTip(this.altKind(), this.altMode(), touch, this.altBlast());
+  }
+
   toggleAlt() {
     if (!this.altKind()) return;
-    this.alt = !this.alt;
+    const blast = this.altBlast();
+    // (Three steps for a blast, two for everyone else.)
+    if (blast && !this.alt && !this.ground) this.ground = true;
+    else if (this.ground) [this.ground, this.alt] = [false, true];
+    else this.alt = !this.alt;
     this.v.bar.refreshAltButtons();
     // Over the button itself the line says what it does now.
-    if (this.v.bar.barTip?.startsWith("Alternate action")) this.v.bar.barTip = altTip(this.altKind(), this.alt);
+    if (this.v.bar.barTip?.startsWith("Alternate action")) this.v.bar.barTip = this.altLine();
     this.refreshHover();
   }
 
@@ -103,7 +132,13 @@ export class BattleAim {
     void this.refreshOutline();
   }
 
+  /** The shade again, then its one picture (BattleView.shade is drawn as one: see there). */
   refreshShade() {
+    this.drawShade();
+    this.v.shade.updateCacheTexture();
+  }
+
+  private drawShade() {
     this.v.bar.refreshCastButton();
     this.v.bar.refreshAltButtons();
     void this.refreshOutline();
@@ -113,13 +148,19 @@ export class BattleAim {
       // The area the troops may be placed in, and the chosen stack's free spots.
       const s = this.v.state;
       const sel = this.v.tacticSel;
+      // (A picked two-hex stack: every hex its whole body can stand on, not only its head's spots, as the original;
+      // The owner's note 2026-11-07 21:55.)
+      const shaded = new Set<number>();
       for (let h = 0; h < 187; h++) {
-        const ok = sel ? tacticsSpot(s, sel, h) : inTacticsZone(s, h);
-        if (!ok) continue;
-        this.v.shade.addChild(this.shadowAt(h));
+        if (sel ? !tacticsSpot(s, sel, h) : !inTacticsZone(s, h)) continue;
+        for (const x of sel ? unitHexes(s, sel, h) : [h]) shaded.add(x);
       }
+      for (const h of shaded) this.v.shade.addChild(this.shadowAt(h));
       // In the shade, not the hover layer: every tap clears that.
-      if (sel) this.markHexes(unitHexes(s, sel), 0xffe070, 0.4, this.v.shade);
+      if (sel) this.markHexes(unitHexes(s, sel), LIT, 0.4, this.v.shade);
+      // The picked stack's reach from where it stands, kept up with the shade (a tap clears the hover layer, and a
+      // phone has no pointer to rest on the stack; The owner, 2026-11-10: "show range in tactics").
+      if (sel && alive(sel)) this.markRange(s, sel, sel.pos, true, this.v.shade);
       return;
     }
     const u = this.v.myActive();
@@ -145,7 +186,7 @@ export class BattleAim {
       this.v.shade.addChild(Object.assign(new Sprite(this.v.cellGrid), { x: o.x, y: o.y, alpha: 0.5 }));
     }
     if (colours) for (const x of own) {
-      const g = hexShape(0xffe070, 0.35);
+      const g = hexShape(LIT, 0.35);
       const o = cellOrigin(x);
       g.position.set(o.x, o.y);
       this.v.shade.addChild(g);
@@ -155,7 +196,7 @@ export class BattleAim {
   /** The stacks the active one could strike (from a hex it reaches) or shoot this turn. */
   private targetsOf(s: BattleState, u: Unit, reach = reachable(s, u)): Unit[] {
     if (u.machine === "catapult" || u.machine === "tent") return [];
-    return s.units.filter((t) => alive(t) && t.pos >= 0 && controlSide(t) !== controlSide(u) && (canShootAt(s, u, t) || (!u.machine && [...reach.keys()].some((h) => areAdjacent(s, u, h, t)))));
+    return s.units.filter((t) => alive(t) && t.pos >= 0 && controlSide(t) !== controlSide(u) && !meditating(s, t) && (canShootAt(s, u, t) || (!u.machine && [...reach.keys()].some((h) => areAdjacent(s, u, h, t)))));
   }
 
   clearHover() {
@@ -207,7 +248,7 @@ export class BattleAim {
     const id = this.v.queuePointed ?? this.v.queueSlots.find((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h)?.unit;
     const u = id === undefined ? undefined : s.units.find((v) => v.id === id && v.count > 0);
     if (!u) return false;
-    this.markHexes(unitHexes(s, u), 0xffe070, 0.6, this.v.queueMark);
+    this.markHexes(unitHexes(s, u), LIT, 0.6, this.v.queueMark);
     for (const h of unitHexes(s, u)) this.v.queueMark.addChild(Object.assign(hexRing(0xffffff), cellOrigin(h)));
     if (!this.v.animating && !u.machine) this.markRange(s, u);
     this.v.setHint(this.v.texts.describe(u));
@@ -215,25 +256,52 @@ export class BattleAim {
   }
 
   /** Where a hovered stack could move: outlined so it reads on top of our own range. */
-  private markRange(s: BattleState, u: Unit) {
-    const color = u.side === 0 ? 0x60c0ff : 0xff5040;
+  markRange(s: BattleState, u: Unit, from = u.pos, outlined = false, layer: Container = this.v.hover) {
     const seen = new Set<number>();
-    for (const h of reachable(s, u).keys()) {
-      for (const x of unitHexes(s, u, h)) {
-        if (seen.has(x)) continue;
-        seen.add(x);
-        // The original shades the pointed-at stack's range like the movement shadow.
-        if (!extra("battleColours")) {
-          this.v.hover.addChild(this.shadowAt(x));
-          continue;
-        }
-        const g = hexRing(color);
-        const o = cellOrigin(x);
-        g.position.set(o.x, o.y);
-        this.v.hover.addChild(g);
-      }
+    // (`from`: where it would stand, a tactics spot being tried; it doesn't block its own way from where it is now.)
+    const at = from === u.pos ? u : { ...u, pos: from };
+    const field = at === u ? s : { ...s, units: s.units.map((x) => (x === u ? at : x)) };
+    for (const h of reachable(field, at).keys()) for (const x of unitHexes(field, at, h)) seen.add(x);
+    // The original shades the pointed-at stack's range like the movement shadow.
+    // (`outlined`: over the tactics zone's own shade a second shade says nothing, so our stack's reach there is the
+    // coloured outline whatever the colours' switch says.)
+    if (!extra("battleColours") && !outlined) {
+      for (const x of seen) this.v.hover.addChild(this.shadowAt(x));
+      return;
     }
+    // (Softer than pure blue and red: a warm red for the enemy, a sky blue for ours.)
+    layer.addChild(rangeRegion(seen, this.v.mine(controlSide(u)) ? 0x7cc4ff : 0xff7a5c, cellOrigin));
   }
+
+  /**
+   * The pointer moved (a mouse, or the controller's cursor every frame the stick leans): the hover is worked out again
+   * only when what it shows can differ, another hex, another side of it (15-degree sectors, three rings: the original's
+   * nearest side), off the field another 8 px cell (the queue, the heroes), or anything else it reads changed. Each
+   * refresh rebuilds the hover's pictures and walks the stacks' reach, which cost 0.3-0.7 s per move on a phone with a
+   * controller (feedback freezes 2026-11-03, "_onPointerMove").
+   */
+  pointerMoved() {
+    const s = this.v.state;
+    const { x, y } = this.v.pointer;
+    const hex = hexAtPoint(x, y);
+    let where: string;
+    if (hex >= 0) {
+      const c = hexCenter(hex);
+      const a = Math.round((Math.atan2(y - c.y, x - c.x) * 12) / Math.PI);
+      const ring = Math.min(2, Math.floor(Math.hypot(x - c.x, y - c.y) / 8));
+      where = `${hex}:${a}:${ring}`;
+    } else where = `-:${Math.round(x / 8)}:${Math.round(y / 8)}`;
+    const g = s?.siege && x >= 0 ? this.v.root.toGlobal(this.v.pointer) : null;
+    const tower = g ? this.v.siege.towerPictureAt(g.x, g.y) : null;
+    const c = this.v.casting;
+    const key = [where, tower, s?.round, s?.active, s?.log.length, this.v.animating, c?.spell.id, c?.unit?.id, c?.creature, this.alt, this.ground, this.shift, this.v.bar.barTip, this.v.queuePointed, this.v.tacticSel?.id, this.v.auto].join("|");
+    if (s === this.movedState && key === this.movedKey) return;
+    this.movedState = s;
+    this.movedKey = key;
+    this.refreshHover();
+  }
+  private movedState: unknown = null;
+  private movedKey = "";
 
   refreshHover() {
     this.hoverUnits = [];
@@ -268,8 +336,21 @@ export class BattleAim {
 
   private hoverUnits: (Unit | undefined)[] = [];
 
+  /** The stack under the pointer that a click can only look at (the question mark's): its window opens and stays. */
+  looked: Unit | null = null;
   private refreshHoverInner() {
+    this.looked = null;
     this.clearHover();
+    this.v.info.overHero(this.heroPointed());
+    this.hoverInner();
+  }
+  /** The commanding hero under the pointer (not while a spell is aimed, nor on a touch screen, which has no hover). */
+  private heroPointed(): 0 | 1 | null {
+    if (!this.v.state || this.v.casting || screenSize.touch || this.v.bar.barTip || this.v.modals.open) return null;
+    const hex = hexAtPoint(this.v.pointer.x, this.v.pointer.y);
+    return hex < 0 || hex % 17 === 0 || hex % 17 === 16 ? this.v.heroes.heroAtPoint(this.v.pointer.x, this.v.pointer.y) : null;
+  }
+  private hoverInner() {
     if (this.v.bar.barTip) return this.v.setHint(said(this.v.bar.barTip));
     const s = this.v.state;
     if (s && this.markQueued(s)) return;
@@ -302,6 +383,9 @@ export class BattleAim {
       const sel = this.v.tacticSel;
       if (at && at.side === s.tactics!.side && !at.machine) {
         const who = stackName(s, at);
+        // Our own stack's reach from where it stands too (2026-11-10: "show range in tactics"): where to put
+        // it depends on what it gets to in the first round.
+        this.markRange(s, at, at.pos, true);
         this.setCursor(CombatCursor.Pointer);
         return this.v.setHint(this.v.texts.line(481, who).trim());
       }
@@ -312,8 +396,11 @@ export class BattleAim {
         this.setCursor(CombatCursor.Blocked);
         return this.v.setHint(this.v.texts.describe(at));
       }
-      if (sel && tacticsSpot(s, sel, hex)) {
-        if (!screenSize.touch) this.markHexes(unitHexes(s, sel, hex), 0xffffff, 0.3);
+      const head = sel ? tacticsHead(s, sel, hex) : -1;
+      if (sel && head >= 0) {
+        // (Its reach from the spot pointed at, before it is placed.)
+        this.markRange(s, sel, head, true);
+        if (!screenSize.touch) this.markHexes(unitHexes(s, sel, head), 0xffffff, 0.3);
         this.setCursor(CombatCursor.Move);
         const who = stackName(s, sel);
         return this.v.setHint(this.v.texts.line(294, who));
@@ -322,7 +409,7 @@ export class BattleAim {
       return this.v.setHint(this.v.texts.idleHint());
     }
     const alt = this.altOn();
-    const p = pointingAt(s, u, { hex, pointer: this.v.pointer, alt, shift: this.shift, animating: this.v.animating, towerPicture });
+    const p = pointingAt(s, u, { hex, pointer: this.v.pointer, alt, shift: this.shift || this.ground, animating: this.v.animating, towerPicture });
     this.intent = intentOf(p);
     // Over a built siege tower the question cursor and GENRLTXT 156 (VCMI's onHexHovered), unless the catapult aims at it.
     if (p.kind !== "wall" && this.towerAtHex(s, hex)) {
@@ -358,23 +445,20 @@ export class BattleAim {
         if (spells[0].key.startsWith("detonates")) return this.v.setHint(tr(`Ignite the %1: they detonate as they fall (no turn spent, can't be undone)`, stats(s, u!).plural));
         // GENRLTXT 301 "Cast a spell on %s" (a Genie's random one), 27 "Cast %s on %s", 26 "Cast %s".
         const on = target && stackName(s, target);
-        return this.v.setHint(
-          spells.length > 1 && on
-            ? this.v.texts.line(301, on)
-            : on
-              ? this.v.texts.line(27, what, on)
-              : this.v.texts.line(26, what),
-        );
+        const line = spells.length > 1 && on ? this.v.texts.line(301, on) : on ? this.v.texts.line(27, what, on) : this.v.texts.line(26, what);
+        // (An Archangel's resurrection, a Pit Lord's Demons: how many rise, as for the hero's own raising spells.)
+        const raising = spells.length === 1 && (spells[0].key === "resurrection" || spells[0].key === "summonDemons");
+        return this.v.setHint(raising ? this.withRaise(line, s, { type: "creatureCast", unit: u!.id, target: hex }) : line);
       }
       case "shoot": {
         const other = p.target;
-        this.markHexes(unitHexes(s, other), 0xff4030, 0.45);
+        this.markHexes(unitHexes(s, other), THREAT, 0.45);
         // GENRLTXT 296 (shoot, shots left, damage, kills), 37 with one shot left.
         const [dmg, kills] = this.preview(u!, other, true, 0);
         const them = stackName(s, other);
         this.v.setHint(u!.shots === 1 ? this.withKills(this.v.texts.line(37, them, dmg, kills), 37, 3, kills) : this.withKills(this.v.texts.line(296, them, u!.shots, dmg, kills), 296, 4, kills));
         // The broken arrow when the shot does half damage (distance; or a wall, at a siege).
-        return this.setCursor(rangePenalty(s, u!, other) || wallPenalty(s, u!, other) ? CombatCursor.ShootPenalty : CombatCursor.Shoot);
+        return this.setCursor(shotPenalty(s, u!, other) ? CombatCursor.ShootPenalty : CombatCursor.Shoot);
       }
       case "outOfReach":
         // A shooter with no arrows left can't reach far targets: say why, not just "out of reach".
@@ -382,8 +466,14 @@ export class BattleAim {
         return this.setCursor(CombatCursor.Blocked);
       case "attack": {
         const { target: other, from } = p;
-        this.markHexes(unitHexes(s, other), 0xff4030, 0.45);
-        this.markHexes(unitHexes(s, u!, from), 0xffe070, 0.4);
+        this.markHexes(unitHexes(s, other), THREAT, 0.45);
+        this.markHexes(unitHexes(s, u!, from), LIT, 0.4);
+        // Everyone else the blow hits from that side (a Hydra's ring, a Cerberus's heads, a breath): outlined as VCMI's
+        // updateHoveredStacks, and on touch screens (no outlines) shaded red too, so the side can be picked for them
+        // (2026-11-03: the Hydra struck from the side that missed the Wolf Raiders).
+        const also = splashTargets(s, u!, other, from).filter((x) => x.pos >= 0);
+        this.hoverUnits.push(...also);
+        if (extra("battleCues")) for (const x of also) this.markHexes(unitHexes(s, x), THREAT, 0.3);
         // (No keys on a touch screen: just what happens.)
         const after = !p.returns ? said("") : fmt` ${p.stay ? tr("and stay") : screenSize.touch ? tr("and return") : tr("and return (Alt: stay)")}`;
         // A shooter that could shoot, hand to hand (its alternate action).
@@ -396,7 +486,7 @@ export class BattleAim {
         return this.setCursor(swordFor(p.blow.from, p.blow.to));
       }
       case "shootHex": {
-        this.markHexes([hex, ...neighbours(hex)], 0xff4030, 0.3);
+        this.markHexes([hex, ...neighbours(hex)], THREAT, 0.3);
         const friends = p.hit.filter((x) => controlSide(x) === controlSide(u!)).length;
         this.v.setHint(tr(`Shoot at the ground here: the blast hits %1 %2%3 (%4 shots left)`, p.hit.length, p.hit.length === 1 ? tr("stack") : tr("stacks"), friends ? tr(` (%1 of ours)`, friends) : "", u!.shots));
         return this.setCursor(CombatCursor.Shoot);
@@ -409,10 +499,12 @@ export class BattleAim {
         return this.setCursor(canFly(s, u!) ? CombatCursor.Fly : CombatCursor.Move);
       }
       case "look":
+        this.looked = p.target ?? null;
         if (p.query) this.setCursor(CombatCursor.Query);
         return this.v.setHint(p.target ? this.v.texts.describe(p.target) : this.v.texts.idleHint());
       case "blocked":
-        this.v.setHint(this.v.texts.idleHint());
+        // (The blast aimed at the ground: say why this hex won't do, never a silent "can't".)
+        this.v.setHint(this.ground && !unitAt(s, hex) ? tr("The blast can't land next to the shooters") : this.v.texts.idleHint());
         return this.setCursor(CombatCursor.Blocked);
     }
   }
@@ -453,7 +545,8 @@ export class BattleAim {
       this.hoverUnits.push(v);
       this.setCursor(ok ? CombatCursor.Sacrifice : CombatCursor.Blocked);
       // GENRLTXT 549 "Sacrifice the %s", else 543 "Choose an army to sacrifice".
-      this.v.setHint(ok ? this.v.texts.line(549, stackName(s, v!)).trim() : tr("%1 (%2 to cancel)", this.v.texts.line(543).trim(), screenSize.touch ? tr("hold") : tr("Esc")));
+      const action: BattleAction = c.creature ? { type: "creatureCast", unit: u.id, target: c.unit.pos, dest: hex } : { type: "cast", unit: u.id, spell: c.spell.id, target: c.unit.pos, dest: hex };
+      this.v.setHint(ok ? this.withRaise(this.v.texts.line(549, stackName(s, v!)).trim(), s, action) : tr("%1 (%2 to cancel)", this.v.texts.line(543).trim(), screenSize.touch ? tr("hold") : tr("Esc")));
       return true;
     }
     if (c.unit) {
@@ -481,6 +574,9 @@ export class BattleAim {
     // Fireball, Inferno, Frost Ring and Meteor Shower land on any hex of the field, touching someone or not.
     const anyHex = landsAnywhere(c.spell.id) && hex >= 0 && isPlayable(hexCol(hex), hexRow(hex));
     this.setCursor(targets.length || anyHex || COMBAT_SPELLS[c.spell.id]?.shape === "all" ? CombatCursor.Spell : CombatCursor.Blocked);
+    // An area spell's whole reach shaded, empty hexes too, under the stacks it hits (VCMI's
+    // getHighlightedHexesForSpellRange; A player, 2026-11-24: Inferno's range didn't show).
+    if (anyHex || targets.length) this.markHexes(spellArea(s, side, c.spell, hex), 0xffffff, 0.22);
     for (const t of targets) this.markHexes(unitHexes(s, t), COMBAT_SPELLS[c.spell.id]?.who === "friend" ? 0x60ff80 : 0xff6040, 0.35);
     this.hoverUnits.push(...targets);
     // GENRLTXT 27 "Cast %s on %s" over the one stack it would touch, 26 "Cast %s" for an area.
@@ -489,8 +585,39 @@ export class BattleAim {
     // Over no target, GENRLTXT 23 "Select Spell Target" (VCMI's blocked text for a creature spell); a touch
     // screen, with no Esc or right button, also says how to drop the spell.
     const select = screenSize.touch ? tr("%1 (%2 to cancel)", this.v.texts.line(23).trim(), tr("hold")) : this.v.texts.line(23).trim();
-    this.v.setHint(targets.length || anyHex ? (who ? this.v.texts.line(27, c.spell.name, who) : this.v.texts.line(26, c.spell.name)).trim() : select);
+    const line = targets.length || anyHex ? (who ? this.v.texts.line(27, c.spell.name, who) : this.v.texts.line(26, c.spell.name)).trim() : select;
+    const raising = !c.creature && (c.spell.id === SPELL.RESURRECTION || c.spell.id === SPELL.ANIMATE_DEAD) && targets.length > 0;
+    this.v.setHint(raising ? this.withRaise(line, s, { type: "cast", unit: u.id, spell: c.spell.id, target: hex }) : targets.length ? this.withSpellDamage(line, s, side, c, targets) : line);
     return true;
+  }
+
+  /**
+   * A raising cast's outcome after its line: how many rise, of how many had fallen, and the health given back
+   * (2026-11-18T12-09-12; core raise.ts plays it on a copy of the battle, so it is what the cast will do).
+   */
+  private withRaise(line: Text, s: BattleState, action: BattleAction): Text {
+    const f = raiseForecast(s, action);
+    if (!f) return line;
+    return fmt`${line} (${tr("raises %1 of %2 fallen, %3 health", f.raised, f.fallen, f.hp)})`;
+  }
+
+  /**
+   * A damage spell's damage and kills after its line, as HotA shows them over the target (a player's note 2026-11-06
+   * 14:40: "as in HotA, damage on the bar and how many die, from a spell as from an attack"): the enemies' only, an
+   * area's added up; Chain Lightning's first target (the rest take less as it jumps).
+   */
+  private withSpellDamage(line: Text, s: BattleState, side: Side, c: NonNullable<typeof this.v.casting>, targets: Unit[]): Text {
+    if (!COMBAT_SPELLS[c.spell.id]?.damage || c.creature) return line;
+    const hit = (c.spell.id === SPELL.CHAIN_LIGHTNING ? targets.slice(0, 1) : targets).filter((t) => t.side !== side);
+    if (!hit.length) return line;
+    let dmg = 0;
+    let kills = 0;
+    for (const t of hit) {
+      const d = spellDamage(s, side, c.spell, t);
+      dmg += Math.min(d, totalHp(s, t));
+      kills += killedBy(s, t, d);
+    }
+    return fmt`${line} (${tr("damage: %1", dmg)}, ${tr("kills: %1", kills)})`;
   }
 
   /** Where the stack being teleported may land: a hero's spell by its mastery, the Jotunns' at expert. */

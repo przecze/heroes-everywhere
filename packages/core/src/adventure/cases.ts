@@ -7,7 +7,7 @@ import { type HasRng } from "../rng.ts";
 import { skillId } from "../skills.ts";
 import { SLOT, SPELLBOOK_ARTIFACT, giveArtifact, initEquipment } from "./artifacts.ts";
 import { SPELL } from "../spells.ts";
-import { makeHero } from "./create.ts";
+import { makeHero } from "./heroFactory.ts";
 import { experienceForLevel } from "./experience.ts";
 import { maxMana } from "./magic.ts";
 import { findPaths, maxMovement } from "./movement.ts";

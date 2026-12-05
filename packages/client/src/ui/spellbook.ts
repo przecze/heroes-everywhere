@@ -1,7 +1,7 @@
 // The original spellbook (SPELBACK), laid out like the game (positions from VCMI's CSpellWindow).
 import { extra, settings } from "../settings.ts";
 import { hotkeyOfSpell, toggleSpellHotkey } from "./spellHotkeys.ts";
-import { tr, said, fmt, type Text, fallback } from "../i18n/index.ts";
+import { tr, said, fmt, fallback } from "../i18n/index.ts";
 import type { School, SpellInfo } from "@heroes/core";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { loadDef, loadImage } from "../assets.ts";
@@ -9,7 +9,8 @@ import { WHITE, YELLOW } from "../text.ts";
 
 /** VCMI's Colors::ORANGE. */
 export const ORANGE: [number, number, number] = [232, 184, 32];
-import { FingerArea, helpRow, label, loadButtonHelp, loadImagePlayer, textButton } from "./kit.ts";
+import { FingerArea, helpRow, label, loadButtonHelp, textButton } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { textPopup } from "./dialogs.ts";
 import { gameTexts } from "./highScores.ts";
@@ -17,86 +18,26 @@ import { textTable } from "./gameText.ts";
 import { consumeLongPress } from "../touch.ts";
 import { phoneSized, screenSize } from "./screen.ts";
 import { mobileSpellbook } from "./mobileSpellbook.ts";
+import { type SpellbookOptions, MASTERY_SHORT, SCHOOL_PICTURE, TAB_AREA, TAB_FRAME, bookSpells, hotkeyPick, lastOpen, readySpells, spellBorder, tapSays, turnTo } from "./spellbookModel.ts";
+import { loadSchoolBorders } from "./blocks/schoolBorders.ts";
 import { playOnce } from "./video.ts";
+import { wheelSteps } from "./blocks/listView.ts";
 
-/** Tab frames in SPELTAB.DEF and the order of the click areas on the right edge. */
-export const TAB_FRAME: (School | "all")[] = ["air", "fire", "water", "earth", "all"];
-export const TAB_AREA: [School | "all", number][] = [["air", 0], ["earth", 57], ["fire", 116], ["water", 176], ["all", 236]];
-export const SCHOOL_PICTURE: Record<School, number> = { air: 0, fire: 1, water: 2, earth: 3 };
-/** The frames round a spell's picture (VCMI's CSpellWindow schoolBorders): the school's colour, and
- * frame 0-3 is the caster's mastery of it (none, basic, advanced, expert), shown by the corners. */
-export const SCHOOL_BORDER: Record<School, string> = { air: "splevA.def", fire: "splevF.def", water: "splevW.def", earth: "splevE.def" };
 
-/** Which school's frame a spell gets and in what mastery: the open school's tab, or (on the
- * "all" tab) the first of its schools in which the caster has the best mastery (VCMI's getSpellSchoolLevel). */
-export function spellBorder(o: Pick<SpellbookOptions, "mastery" | "schoolLevel">, sp: SpellInfo, tab: School | "all"): [School, number] | null {
-  const level = Math.max(0, Math.min(3, o.mastery(sp)));
-  if (tab !== "all") return [tab, level];
-  if (!sp.schools.length) return null;
-  const level1 = o.schoolLevel;
-  const best = level1 ? sp.schools.find((sc) => level1(sp, sc) >= level) : undefined;
-  return [best ?? sp.schools[0], level];
-}
 
-/** Loads the four school frames (missing art leaves the pictures unframed). */
-export async function loadSchoolBorders() {
-  const out = {} as Record<School, Awaited<ReturnType<typeof loadDef>> | null>;
-  await Promise.all((Object.keys(SCHOOL_BORDER) as School[]).map(async (sc) => (out[sc] = await loadDef(SCHOOL_BORDER[sc]).catch(() => null))));
-  return out;
-}
 
-export interface SpellbookOptions {
-  spells: SpellInfo[];
-  mana: number;
-  /** Which spells are combat spells (others are adventure spells). */
-  isCombat: (sp: SpellInfo) => boolean;
-  /** Start on the combat or the adventure spells. */
-  combat: boolean;
-  cost: (sp: SpellInfo) => number;
-  /** Mastery text ("Basic"...) for the level line. */
-  mastery: (sp: SpellInfo) => number;
-  /** The caster's mastery of one school (picks which school's frame a many-school spell gets). */
-  schoolLevel?: (sp: SpellInfo, school: School) => number;
-  /** Why it can't be cast now (shown when clicked), or null. */
-  blocked: (sp: SpellInfo) => Text | null;
-  /** A spell of the other kind (a battle spell on the map, a map spell in a battle): a click shows its description, not a refusal (VCMI's SpellArea::clickPressed). */
-  wrongKind?: (sp: SpellInfo) => boolean;
-  /** Right-click: the spell's description. */
-  describe: (sp: SpellInfo) => Text;
-  onMessage: (text: Text) => void;
-  /** A spell hotkey pressed (spellHotkeys.ts): this spell picked without opening the book, or refused with the book's reason. */
-  pick?: number;
-}
 
-/** SKILLLEV.TXT's short forms (lines 4-6), for the level line "1st lev/Exp". */
-export const MASTERY_SHORT = ["", "Bas", "Adv", "Exp"];
 /** HELP.TXT rows of the book's areas (VCMI's CSpellWindow InteractiveArea ids). */
 const AREA_HELP = { left: 450, right: 451, adventure: 452, combat: 453, air: 454, fire: 455, water: 456, earth: 457, all: 458, mana: 459, exit: 460 } as const;
 
-/** VCMI's SpellSchool order (ANY -1): which way a page turns when the school changes, and the order spells with equal levels sort in. */
-export const SCHOOL_RANK: Record<School | "all", number> = { all: -1, air: 0, fire: 1, water: 2, earth: 3 };
 /** The Up / Down arrows' round (VCMI's CSpellWindow::keyPressed legacyOrder). */
 const TAB_ROUND: (School | "all")[] = ["air", "earth", "fire", "water", "all"];
-/** The tab and page the book was closed on, one each for the map and the battle (VCMI's spellbookLastTab / Page). */
-export const lastOpen: Record<"map" | "battle", { school: School | "all"; page: number }> = { map: { school: "all", page: 0 }, battle: { school: "all", page: 0 } };
 
-/** VCMI's SpellbookSpellSorter: level, then the schools in their order (a spell of an earlier school first), then the name. */
-export function bookOrder(a: SpellInfo, b: SpellInfo): number {
-  if (a.level !== b.level) return a.level - b.level;
-  for (const sc of ["air", "fire", "water", "earth"] as School[]) {
-    const x = a.schools.includes(sc);
-    if (x !== b.schools.includes(sc)) return x ? -1 : 1;
-  }
-  return a.name.localeCompare(b.name);
-}
 
 /** Opens the book; resolves with the chosen spell, or null when closed. */
 export async function spellbookWindow(modals: Modals, player: number, o: SpellbookOptions): Promise<SpellInfo | null> {
   if (o.pick !== undefined) {
-    const sp = o.spells.find((x) => x.id === o.pick);
-    const why = !sp ? tr("The hero doesn't know that spell.") : o.blocked(sp);
-    if (why) return void o.onMessage(why), null;
-    return sp ?? null;
+    return hotkeyPick(o, o.pick);
   }
   // Phones: a page of spell cards in big text (the book's names and texts are unreadable there).
   if (phoneSized()) return mobileSpellbook(modals, player, o);
@@ -139,7 +80,7 @@ export async function spellbookWindow(modals: Modals, player: number, o: Spellbo
   let combat = o.combat;
   let pageNo = 0;
 
-  const list = () => o.spells.filter((sp) => o.isCombat(sp) === combat && (school === "all" || sp.schools.includes(school))).sort(bookOrder);
+  const list = () => bookSpells(o, combat, school);
 
   return new Promise((resolve) => {
     let close = () => {};
@@ -167,7 +108,7 @@ export async function spellbookWindow(modals: Modals, player: number, o: Spellbo
       const w = Math.min(170, Math.floor((room - 20) / k));
       const h = 32;
       const step = h * k + 8;
-      const ready = o.spells.filter((sp) => o.isCombat(sp) === combat && !o.blocked(sp)).sort(bookOrder);
+      const ready = readySpells(o, combat);
       const fit = ready.slice(0, Math.floor((600 - 20) / step));
       const buttons = await Promise.all(fit.map((sp) => textButton(fmt`${said(sp.name)} (${o.cost(sp)})`, w, h, () => finish(sp), "medfont")));
       if (gen !== quickGen || quick.destroyed) return void buttons.forEach((b) => b.destroy({ children: true }));
@@ -229,8 +170,8 @@ export async function spellbookWindow(modals: Modals, player: number, o: Spellbo
         c.on("pointertap", (e) => {
           // (A finger held for the description lifts as a tap: not a cast.)
           if (e.button !== 0 || consumeLongPress()) return;
-          if (o.wrongKind?.(sp)) return o.onMessage(o.describe(sp));
-          if (blocked) return o.onMessage(blocked);
+          const says = tapSays(o, sp, blocked);
+          if (says !== null) return o.onMessage(says);
           finish(sp);
         });
         // The description while the right button (a held finger) stays down, as the original's popup.
@@ -274,7 +215,7 @@ export async function spellbookWindow(modals: Modals, player: number, o: Spellbo
     // A school's tab (VCMI selectSchool: the page turns left for a later school, right for an earlier one).
     const selectSchool = (s: School | "all") => {
       if (s === school) return;
-      const d = SCHOOL_RANK[school] < SCHOOL_RANK[s] ? -1 : 1;
+      const d = turnTo(school, s);
       school = s;
       pageNo = 0;
       draw();
@@ -318,7 +259,12 @@ export async function spellbookWindow(modals: Modals, player: number, o: Spellbo
     let swipeX: number | null = null;
     win.eventMode = "static";
     // The wheel turns them too.
-    win.on("wheel", (e) => e.deltaY && turn(e.deltaY > 0 ? 1 : -1));
+    // (A page a notch; a touchpad's many small events summed to the same: blocks/listView.ts.)
+    const pageSteps = wheelSteps();
+    win.on("wheel", (e) => {
+      const n = pageSteps(e);
+      if (n) turn(n > 0 ? 1 : -1);
+    });
     const bg = win.getChildAt(0);
     // The book, and left of it the touch layout's quick list (a hit area also bounds the children's taps).
     win.hitArea = { contains: (x: number, y: number) => x < bg.width && y >= -win.y && y < bg.height + 600 && (x >= 0 ? y >= 0 && y < bg.height : true) };

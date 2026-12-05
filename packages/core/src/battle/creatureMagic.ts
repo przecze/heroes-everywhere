@@ -5,8 +5,9 @@ import { ability, hasAbility } from "../creatures.ts";
 import { cursedGround } from "./ground.ts";
 import { randInt, random } from "../rng.ts";
 import { COMBAT_SPELLS, SPELL, type SpellInfo, isPositive } from "../spells.ts";
-import { asCreature, castSpell, magicBlocked, spellTargets } from "./magic.ts";
-import { type BattleEvent, alive, canShoot, heal, oblivion, stats, strike } from "./rules.ts";
+import { castSpell, magicBlocked, spellTargets } from "./magic.ts";
+import { type BattleEvent, canShoot, heal, strike } from "./rules.ts";
+import { alive, oblivion, stats } from "./units.ts";
 import { reachable, unitHexes } from "./reach.ts";
 import { hpOf, isLiving } from "./damage.ts";
 import { hexDistance, neighbours } from "./hex.ts";
@@ -82,10 +83,12 @@ export function creatureSpellAt(s: BattleState, u: Unit, hex: number): SpellInfo
     }
     const sp = byKey(s, key);
     // Cursed Ground: creatures cast no spells (their other powers still work); nor under a hero's
-    // Orb of Inhibition, Recanter's Cloak or Cape of Silence (castSpell turns those down).
-    if (!sp || !COMBAT_SPELLS[sp.id] || cursedGround(s) || magicBlocked(s, sp, faerieDragon(s, u))) continue;
+    // Orb of Inhibition, Recanter's Cloak or Cape of Silence (castSpell turns those down). Faerie Dragons
+    // cast on Cursed Ground and under the Orb (heroes.thelazy.net Faerie Dragon), magicBlock says which.
+    const faerie = faerieDragon(s, u);
+    if (!sp || !COMBAT_SPELLS[sp.id] || (cursedGround(s) && !faerie) || magicBlocked(s, sp, faerie)) continue;
     // Elementals' protections and Ogre Magi's Bloodlust work on one stack, like a hero at basic.
-    const hit = asCreature({ name: "", mastery: masteryOf(s, u, key), power: 1, duration: 1, raise: angelRaise(s, u) }, () => spellTargets(s, u.side, sp, hex));
+    const hit = spellTargets(s, u.side, sp, hex, { name: "", mastery: masteryOf(s, u, key), power: 1, duration: 1, raise: angelRaise(s, u) });
     if (hit.length && (!hasAbility(stats(s, u), "RANDOM_SPELLCASTER") || genieWorthIt(s, u, sp, hit[0]))) out.push(sp);
   }
   return out;
@@ -186,7 +189,7 @@ export function creatureCast(s: BattleState, u: Unit, hex: number, events: Battl
   if (sp.key === "teleport") {
     if (dest === undefined) throw new Refusal("where to?");
     u.casts = castsLeft(s, u) - 1;
-    asCreature({ name: c.plural, cr: u.creature, mastery: 3, power: 1, duration: 1 }, () => castSpell(s, u.side, SPELL.TELEPORT, hex, events, dest));
+    castSpell(s, u.side, SPELL.TELEPORT, hex, events, dest, { name: c.plural, cr: u.creature, mastery: 3, power: 1, duration: 1 });
     for (const ev of events) if (ev.e === "spell" && ev.spell === SPELL.TELEPORT) ev.by = u.id;
     return;
   }
@@ -222,7 +225,7 @@ export function creatureCast(s: BattleState, u: Unit, hex: number, events: Battl
   // Archangels: 100 health raised per angel, for good; whom the spell could raise (no undead, Golems, Gargoyles...).
   if (sp.key === "resurrection") {
     const amount = angelRaise(s, u);
-    const target = asCreature({ name: "", mastery: 3, power: 1, duration: 1, raise: amount }, () => spellTargets(s, u.side, sp, hex))[0];
+    const target = spellTargets(s, u.side, sp, hex, { name: "", mastery: 3, power: 1, duration: 1, raise: amount })[0];
     if (!target) throw new Refusal("nothing to raise");
     const revived = heal(s, target, amount);
     const note = LOG.ours("resurrect", [{ cr: u.creature, n: 2 }, revived, { cr: target.creature, n: revived }]);
@@ -242,7 +245,7 @@ export function creatureCast(s: BattleState, u: Unit, hex: number, events: Battl
     faerie: faerieDragon(s, u),
   };
   const before = events.length;
-  asCreature(caster, () => castSpell(s, u.side, sp.id, hex, events));
+  castSpell(s, u.side, sp.id, hex, events, undefined, caster);
   for (const ev of events.slice(before)) if (ev.e === "spell") ev.by = u.id;
 }
 
@@ -334,7 +337,7 @@ export function enchant(s: BattleState, u: Unit, events: BattleEvent[]) {
   if (!target) return;
   const before = events.length;
   try {
-    asCreature({ name: c.plural, cr: u.creature, mastery: 3, power: 1, duration: ability(c, "CREATURE_ENCHANT_POWER")?.val ?? 3 }, () => castSpell(s, u.side, sp.id, target.pos, events));
+    castSpell(s, u.side, sp.id, target.pos, events, undefined, { name: c.plural, cr: u.creature, mastery: 3, power: 1, duration: ability(c, "CREATURE_ENCHANT_POWER")?.val ?? 3 });
   } catch {
     return;
   }

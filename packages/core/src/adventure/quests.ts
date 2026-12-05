@@ -1,6 +1,6 @@
 // Seer's Huts, Quest Guards and Quest Gates: quests and their rewards (H3M quest data).
 import { dateLine } from "../calendar.ts";
-import { SKILL_NAMES, learnSkill } from "../skills.ts";
+import { SKILL_NAMES, learnSkill, skillLevel } from "../skills.ts";
 import { HERO_CLASSES } from "../heroData.ts";
 import { effectivePrimary, giveArtifact, giveScroll, takeArtifact } from "./artifacts.ts";
 import { mapData } from "./objects.ts";
@@ -231,10 +231,13 @@ export function questDone(s: AdventureState, w: World, h: Hero, q: Quest): boole
       return h.level >= (q.level ?? 0);
     case 2:
       return (q.primary ?? []).every((v, i) => effectivePrimary(h)[i] >= v);
+    // "Defeat quests can only be completed by the player who actually defeated the required hero/wandering monster"
+    // (heroes.thelazy.net Quest Guard, Seer's Hut). One gone some other way (its player out of the game; a save from
+    // before this was kept) counts for anyone, as before.
     case 3:
-      return !s.heroes.some((x) => !x.removed && x.ident === q.target);
+      return s.heroes.some((x) => x.ident === q.target && x.beatenBy === h.owner) || !s.heroes.some((x) => x.ident === q.target && (!x.removed || x.beatenBy !== undefined));
     case 4:
-      return !s.objects.some((o) => !o.removed && o.ident === q.target);
+      return s.objects.some((o) => o.ident === q.target && o.beatenBy === h.owner) || !s.objects.some((o) => o.ident === q.target && (!o.removed || o.beatenBy !== undefined));
     case 5:
       return (q.artifacts ?? []).every((a) => hasArtifact(h, a));
     case 6:
@@ -277,7 +280,7 @@ export function questPay(s: AdventureState, h: Hero, q: Quest) {
 }
 
 /** A Seer's reward: experience, mana, morale, luck, resource, skills, artifact, spell or creatures. */
-export function questReward(s: AdventureState, w: World, h: Hero, q: Quest, gainExperience: (xp: number) => string[], addToArmy: (c: number, n: number) => boolean): string {
+export function questReward(s: AdventureState, w: World, h: Hero, q: Quest, gainExperience: (xp: number) => string[], offerCreatures: (c: number, n: number) => boolean, gainSkill: (id: number, level: number) => string[] = (id, level) => (learnSkill(h, id, level), [])): string {
   const n = q.amount ?? 0;
   switch (q.reward) {
     case 1:
@@ -298,7 +301,7 @@ export function questReward(s: AdventureState, w: World, h: Hero, q: Quest, gain
       h.primary[q.skill ?? 0] += n;
       return `+${n} ${PRIMARY[q.skill ?? 0]}.`;
     case 7:
-      learnSkill(h, q.skill ?? 0, n || 1);
+      s.log.push(...gainSkill(q.skill ?? 0, n || 1));
       return `${SKILL_NAMES[q.skill ?? 0]}.`;
     case 8:
       // (HotA: a spell scroll with its spell.)
@@ -308,11 +311,15 @@ export function questReward(s: AdventureState, w: World, h: Hero, q: Quest, gain
       }
       giveArtifact(h, w.data.artifacts, q.artifact ?? 0);
       return `${w.data.artifacts[q.artifact ?? 0]?.name ?? "An artifact"}.`;
-    case 9:
-      if (h.spells && q.spell !== undefined && !h.spells.includes(q.spell)) h.spells.push(q.spell);
+    case 9: {
+      // "One spell (the proper level of Wisdom skill is required)" (heroes.thelazy.net Seer's Hut): level 3 needs
+      // Basic Wisdom, 4 Advanced, 5 Expert, as a shrine's or a scroll's.
+      const level = w.data.spells?.[q.spell ?? 0]?.level ?? 1;
+      if (h.spells && q.spell !== undefined && !h.spells.includes(q.spell) && 2 + skillLevel(h.skills, "wisdom") >= level) h.spells.push(q.spell);
       return `${w.data.spells?.[q.spell ?? 0]?.name ?? "A spell"}.`;
+    }
     case 10:
-      addToArmy(q.creature ?? 0, n);
+      offerCreatures(q.creature ?? 0, n);
       return `${n} ${w.creatures[q.creature ?? 0]?.plural ?? "creatures"}.`;
   }
   return "";

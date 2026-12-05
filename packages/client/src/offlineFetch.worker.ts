@@ -3,7 +3,8 @@
 // 10 files a second, 35 minutes and more for the game's 20,000 files on any connection; here a few hundred a second.
 // The page is told how far it is a few times a second; it pauses, resumes and stops the download.
 
-interface Item {
+/** One file to fetch: where from, its size, the cache it goes into (offlineStore.ts CACHE) and its key there. */
+export interface Item {
   url: string;
   size: number;
   cache: string;

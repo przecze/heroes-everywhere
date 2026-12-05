@@ -30,11 +30,15 @@ export function quickPlan(army: Stack[], slot: number, kind: QuickKind): QuickMo
   if (kind === "half") {
     // One more equal stack each press, as HotA's (2026-11-03): the stacks of this creature and a free slot share
     // all of them evenly (the picked one first to the bigger share): one stack splits in two, two in three, and so on.
+    // Uneven stacks of it are evened out first, and only even ones get one more (2026-11-18 08:47, the owner:
+    // "right, that's how it works").
     const same = [slot, ...[0, 1, 2, 3, 4, 5, 6].filter((i) => i !== slot && army[i]?.creature === st.creature)];
-    const total = same.reduce((n, i) => n + (army[i]?.count ?? 0), 0);
-    const n = same.length + 1;
-    if (!free.length || total < n) return [];
-    const targets = [...same, free[0]];
+    const counts = same.map((i) => army[i]?.count ?? 0);
+    const total = counts.reduce((n, c) => n + c, 0);
+    const uneven = Math.max(...counts) - Math.min(...counts) > 1;
+    const n = same.length + (uneven ? 0 : 1);
+    if ((!uneven && !free.length) || total < n) return [];
+    const targets = uneven ? same : [...same, free[0]];
     const share = (k: number) => Math.floor(total / n) + (k < total % n ? 1 : 0);
     return [...same.slice(1).map((from) => ({ from, to: slot })), ...targets.slice(1).map((to, k) => ({ from: slot, to, count: share(k + 1) }))];
   }
@@ -53,7 +57,5 @@ export function quickPlan(army: Stack[], slot: number, kind: QuickKind): QuickMo
 export interface QuickOps {
   can: (kind: QuickKind) => boolean;
   run: (kind: QuickKind) => void;
-  /** Upgrade every stack the place can upgrade at once (a town): a fifth button, greyed when none can be paid. */
-  upgradeAll?: { can: () => boolean; run: () => void };
 }
 

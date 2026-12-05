@@ -1,9 +1,10 @@
-// The one-handed and upright battle's touchpad, its teaching (battle/touchLayout.ts draws the pad itself): the window
+// The one-handed and upright battle's touchpad (battle/touchLayout.ts says where it goes) and its teaching: the window
 // that explains it the first time on a device, with a small moving demo, and the faint finger that glides over it
 // until it is used, or again when the field is tapped twice in a row instead (EXTRAS padTips).
+import { AIM, GLYPH } from "../ui/blocks/palette.ts";
 import { Container, Graphics, RenderTexture, Sprite, type Texture, Ticker } from "pixi.js";
-import { YELLOW, placeByText } from "../text.ts";
-import { DefButton, blankButtonNow, label } from "../ui/kit.ts";
+import { WHITE, YELLOW, placeByText } from "../text.ts";
+import { DefButton, blankButton, blankButtonNow, label } from "../ui/kit.ts";
 import { type Modals } from "../ui/modals.ts";
 import { messageWindow } from "../ui/dialogs.ts";
 import { fingerPx, screenSize } from "../ui/screen.ts";
@@ -11,6 +12,7 @@ import { SCREEN_H, SCREEN_W } from "./layout.ts";
 import { extra } from "../settings.ts";
 import { GOLD as GOLD_TRIM } from "../ui/blocks/menuBlocks.ts";
 import { tr, fmt, said } from "../i18n/index.ts";
+import { firstTime, tell } from "../once.ts";
 
 /** What the teaching reads from the touch layout, as it is now. */
 export interface PadHost {
@@ -25,20 +27,6 @@ export interface PadHost {
   gridTop: () => number;
 }
 
-export function stored(key: string): boolean {
-  try {
-    return !!localStorage.getItem(key);
-  } catch {
-    return false;
-  }
-}
-export function store(key: string) {
-  try {
-    localStorage.setItem(key, "1");
-  } catch {
-    // (No storage.)
-  }
-}
 
 export class PadTips {
   private readonly h: PadHost;
@@ -59,8 +47,7 @@ export class PadTips {
    * them; the thumb lifts and the ring flashes. (The key's "2": everyone sees this one once, also who saw the plain one.)
    */
   tutorialOnce() {
-    if (stored("heroes.padTutorial2")) return;
-    store("heroes.padTutorial2");
+    if (!firstTime("padTutorial")) return;
     // After the battle's opening (the field, the queue) is up, and not over another window.
     setTimeout(() => {
       const pad = this.h.pad();
@@ -159,7 +146,7 @@ export class PadTips {
     const fh = shot ? shot.height * fk : fieldH;
     field.position.set(Math.round((w - fw) / 2), 0);
     field.addChild(new Graphics().rect(0, 0, fw, fh).stroke({ color: GOLD_TRIM, width: 2 }));
-    const ring = new Graphics().circle(0, 0, 9).stroke({ color: 0x000000, width: 4 }).circle(0, 0, 9).stroke({ color: 0xffd34a, width: 2 });
+    const ring = new Graphics().circle(0, 0, 9).stroke({ color: 0x000000, width: 4 }).circle(0, 0, 9).stroke({ color: AIM, width: 2 });
     field.addChild(ring);
     c.addChild(field);
     // The magnifier: the field around the ring, bigger, in a gold circle.
@@ -170,8 +157,8 @@ export class PadTips {
     const zoomed = shot ? Object.assign(new Sprite(shot), { width: fw * ZOOM, height: fh * ZOOM }) : new Graphics().rect(0, 0, fw * ZOOM, fh * ZOOM).fill(0x5a4a2a);
     zoomed.mask = mask;
     lens.addChild(new Graphics().circle(0, 0, loupeR).fill(0x3a2814), zoomed, mask);
-    lens.addChild(new Graphics().circle(0, 0, loupeR).stroke({ color: 0x000000, width: 5 }).circle(0, 0, loupeR).stroke({ color: 0xffd34a, width: 3 }));
-    lens.addChild(new Graphics().moveTo(-6, 0).lineTo(6, 0).moveTo(0, -6).lineTo(0, 6).stroke({ color: 0xffd34a, width: 2 }));
+    lens.addChild(new Graphics().circle(0, 0, loupeR).stroke({ color: 0x000000, width: 5 }).circle(0, 0, loupeR).stroke({ color: AIM, width: 3 }));
+    lens.addChild(new Graphics().moveTo(-6, 0).lineTo(6, 0).moveTo(0, -6).lineTo(0, 6).stroke({ color: AIM, width: 2 }));
     c.addChild(lens);
     // The pad: the original's brown button face, its two lines, and the thumb.
     const pad = new Container();
@@ -183,7 +170,7 @@ export class PadTips {
     pad.addChild(hint);
     const thumb = new Graphics();
     for (let i = 4; i >= 1; i--) thumb.circle(0, 0, 16 * (0.7 + i * 0.12)).fill({ color: 0x000000, alpha: 0.16 });
-    thumb.circle(0, 0, 11).fill({ color: 0xf2d674, alpha: 0.55 }).stroke({ color: 0xf2d674, width: 2, alpha: 0.9 });
+    thumb.circle(0, 0, 11).fill({ color: GLYPH, alpha: 0.55 }).stroke({ color: GLYPH, width: 2, alpha: 0.9 });
     pad.addChild(thumb);
     c.addChild(pad);
     // A loop of 3.6 s: the thumb comes down, slides (the ring and the magnifier follow), lifts; the ring flashes.
@@ -216,7 +203,7 @@ export class PadTips {
   used() {
     this.fieldTaps = 0;
     this.ghostUntil = 0;
-    store("heroes.padUsed");
+    tell("padUsed");
   }
 
   /** The field was tapped (not the pad): the second time in a row, the finger glides over the pad again for a while. */
@@ -239,7 +226,7 @@ export class PadTips {
     const R = Math.max(14, Math.round(fingerPx() / (this.h.layer().worldTransform.a || 1) / 2.4));
     // A soft round shadow: rings fading outwards.
     for (let i = 4; i >= 1; i--) g.circle(0, 0, R * (0.7 + i * 0.12)).fill({ color: 0x000000, alpha: 0.16 });
-    g.circle(0, 0, R * 0.7).fill({ color: 0xf2d674, alpha: 0.35 }).stroke({ color: 0xf2d674, width: 2, alpha: 0.6 });
+    g.circle(0, 0, R * 0.7).fill({ color: GLYPH, alpha: 0.35 }).stroke({ color: GLYPH, width: 2, alpha: 0.6 });
     this.ghost = g;
     const t0 = performance.now();
     const tick = () => {
@@ -261,4 +248,70 @@ export class PadTips {
     };
     Ticker.shared.add(tick);
   }
+}
+
+/** What dragging and tapping the touchpad do (view.ts). */
+export interface PadHandlers {
+  start: () => void;
+  drag: (dx: number, dy: number, at?: { x: number; y: number }) => void;
+  release: (moved: boolean) => void;
+  tap: () => void;
+}
+
+/**
+ * The touchpad itself, `w` x `h`: the original's brown button face with what it does in two lines, a drag on it told
+ * to the handlers in the field's pixels (`fieldPx`: screen pixels to one of them). `faced`: its face came in.
+ */
+export function padPanel(o: { w: number; h: number; handlers: () => PadHandlers | null; fieldPx: () => number; used: () => void; faced: () => void }): Container {
+  const { w, h } = o;
+  const pad = new Container();
+  pad.label = "panel: battle touchpad";
+  // The original's brown button face, as big as the room (drawn once its art is in).
+  void blankButton(w, h).then((face) => {
+    if (pad.destroyed) return face.destroy({ children: true });
+    pad.addChildAt(face, 0);
+    o.faced();
+  });
+  // What it does in two lines (the owner: clearer words): where to put the thumb, then what letting go does.
+  const hk = screenSize.portrait ? 1.75 : 1.25;
+  const help = new Container();
+  const l1 = label(tr("Slide here to aim"), "medfont", YELLOW, "center", Math.floor(w / hk));
+  const l2 = label(extra("battleLoupe") ? tr("let go to act") : tr("tap to act"), "medfont", WHITE, "center", Math.floor(w / hk));
+  l1.scale.set(hk);
+  l2.scale.set(hk);
+  help.addChild(l1, l2);
+  placeByText(() => {
+    if (help.destroyed) return;
+    l2.y = l1.height + 2;
+    help.position.set(0, Math.round(h / 2 - help.height / 2));
+  });
+  pad.addChild(help);
+  pad.eventMode = "static";
+  let last: { x: number; y: number } | null = null;
+  let travel = 0;
+  pad.on("pointerdown", (e) => {
+    o.used();
+    last = { x: e.global.x, y: e.global.y };
+    travel = 0;
+    o.handlers()?.start();
+  });
+  pad.on("globalpointermove", (e) => {
+    if (!last) return;
+    // Screen pixels to the field's: the layer's own scale.
+    const k = o.fieldPx() || 1;
+    const dx = (e.global.x - last.x) / k;
+    const dy = (e.global.y - last.y) / k;
+    last = { x: e.global.x, y: e.global.y };
+    travel += Math.abs(dx) + Math.abs(dy);
+    o.handlers()?.drag(dx, dy, { x: e.global.x, y: e.global.y });
+  });
+  const up = () => {
+    if (!last) return;
+    last = null;
+    if (travel > 6) o.handlers()?.release(true);
+    else o.handlers()?.tap();
+  };
+  pad.on("pointerup", up);
+  pad.on("pointerupoutside", up);
+  return pad;
 }

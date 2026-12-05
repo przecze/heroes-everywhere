@@ -29,6 +29,9 @@ export function wellFormed(m: unknown): asserts m is HostClientMessage {
     case "mpSeat":
       if (!Number.isInteger(o.seat)) throw bad();
       return;
+    case "mpTeam":
+      if (!Number.isInteger(o.seat) || (o.team !== null && !Number.isInteger(o.team))) throw bad();
+      return;
     case "mpAlly":
       if (!Number.isInteger(o.seat) || typeof o.ally !== "boolean") throw bad();
       return;
@@ -62,6 +65,12 @@ export function wellFormed(m: unknown): asserts m is HostClientMessage {
       return str("lang", 8);
     case "mpHidden":
       if (typeof o.hidden !== "boolean") throw bad();
+      return;
+    case "mpBack":
+      if (o.to !== "battle" && o.to !== "day") throw bad();
+      return;
+    case "mpBackAnswer":
+      if (typeof o.yes !== "boolean") throw bad();
       return;
     case "mpLeave":
     case "mpStart":

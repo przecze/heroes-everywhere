@@ -9,6 +9,7 @@ import { extra } from "../settings.ts";
 import { hotaContentThere } from "../hotaContent.ts";
 import { type Cut, GAMSELBK, cut } from "./blocks/windowParts.ts";
 import { screenSize } from "./screen.ts";
+import { forget, keepText, keptText } from "../kept.ts";
 
 export interface Backdrop {
   /** A PNG of the HotA mod (by its path), or one of the original's PCX pictures. */
@@ -103,11 +104,7 @@ const SPLASH = "heroes.splashArt";
 const SPLASH_EMBLEM = "heroes.splashEmblemAt";
 
 function stored(kind: keyof typeof KEY): number {
-  try {
-    return Number(localStorage.getItem(KEY[kind]) ?? -1);
-  } catch {
-    return -1;
-  }
+  return Number(keptText(KEY[kind]) ?? -1);
 }
 
 /** Which of the loading pictures the page's splash shows (by its address; a JPEG is the PCX chosen last). */
@@ -131,13 +128,8 @@ export async function nextBackdrop(kind: keyof typeof KEY): Promise<[Backdrop, T
     const i = (start + n) % list.length;
     const t = await load(list[i]).catch(() => null);
     if (!t) continue;
-    if (turn) {
-      try {
-        localStorage.setItem(KEY[kind], String(i));
-      } catch {
-        // (No storage: the same picture each time.)
-      }
-    }
+    // (No storage: the same picture each time.)
+    if (turn) keepText(KEY[kind], String(i));
     if (kind === "loading") await forSplash(list[i]);
     return [list[i], t];
   }
@@ -161,20 +153,17 @@ export function takeLoading(): Promise<[Backdrop, Texture] | null> {
 async function forSplash(b: Backdrop) {
   try {
     // Where the "Remade for the web" emblem sits on it, for the splash's copy of the emblem (webEmblem.ts, index.html).
-    localStorage.setItem(SPLASH_EMBLEM, JSON.stringify(b.emblem));
-    if (b === LOADING_BACKDROPS[0]) return localStorage.removeItem(SPLASH);
-    if (b.file.endsWith(".png")) return localStorage.setItem(SPLASH, `/res/${encodeURIComponent(b.file)}`);
+    keepText(SPLASH_EMBLEM, JSON.stringify(b.emblem));
+    if (b === LOADING_BACKDROPS[0]) return forget(SPLASH);
+    if (b.file.endsWith(".png")) return keepText(SPLASH, `/res/${encodeURIComponent(b.file)}`);
     const img = decodePcx(await fetchRes(b.file));
     const c = document.createElement("canvas");
     Object.assign(c, { width: img.width, height: img.height });
     c.getContext("2d")!.putImageData(new ImageData(img.rgba as Uint8ClampedArray<ArrayBuffer>, img.width, img.height), 0, 0);
-    localStorage.setItem(SPLASH, c.toDataURL("image/jpeg", 0.8));
+    keepText(SPLASH, c.toDataURL("image/jpeg", 0.8));
   } catch {
     // (No storage, or full: the splash shows HotA's picture.)
-    try {
-      localStorage.removeItem(SPLASH);
-    } catch {
-      // (None at all.)
-    }
+    // (None at all.)
+    forget(SPLASH);
   }
 }

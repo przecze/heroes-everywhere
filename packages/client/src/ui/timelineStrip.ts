@@ -3,18 +3,21 @@
 // the star for the game won), its day under it, gold lines from each point to the next, and a branch
 // left behind on a lane of its own below where it split off. One finger drags it both ways; a tap
 // picks a point. The point you are at has a white frame, the picked one the original's yellow.
+import { TRIM_FAINT } from "./blocks/palette.ts";
 import { Container, Graphics, Rectangle, Sprite, type Texture } from "pixi.js";
 import { loadDef, townIcon } from "../assets.ts";
 import { WHITE, YELLOW } from "../text.ts";
-import { type Placed, type TimelinePoint, layout, nowPoint } from "../timeline/model.ts";
-import { dateParts } from "@heroes/core";
+import { NOW_ID, type Placed, type TimelinePoint, layout, withNow } from "../timeline/model.ts";
+import { dateParts, happening } from "@heroes/core";
 import { tr, said, fmt, type Text } from "../i18n/index.ts";
 import { PLAYER_RGB, eventLine, loadArt } from "./gameRows.ts";
 import { GOLD } from "./blocks/menuBlocks.ts";
 import { bigText } from "./mobilePage.ts";
 
 /** The moment being played, ahead of the last point taken (it is not a point yet). */
-export const NOW = "now";
+export const NOW = NOW_ID;
+/** The picked point's frame (the original's yellow). */
+export const PICKED_RGB = 0xffe000;
 
 interface Art {
   flags: Texture[];
@@ -31,21 +34,25 @@ async function art(faction: number): Promise<Art> {
 }
 
 const iconOf = (p: TimelinePoint, a: Art, color: number): Texture | undefined =>
-  p.kind === "battle" || p.kind === "lost" ? a.swords : p.kind === "won" ? a.star : p.kind === "town" || p.kind === "start" ? (a.town ?? a.flags[color]) : p.kind === "here" ? a.hourglass : a.flags[color];
+  p.kind === "battle" || p.kind === "before" || p.kind === "lost" ? a.swords : p.kind === "won" ? a.star : p.kind === "town" || p.kind === "start" ? (a.town ?? a.flags[color]) : p.kind === "here" ? a.hourglass : a.flags[color];
 
 export interface StripOptions {
   points: TimelinePoint[];
   /** Where this device is in the game. */
   head?: string;
   selected: string;
-  /** The game goes on past the head (the moment being played): drawn as the hourglass after it. */
+  /** The game goes on past the head (the moment being played): drawn as the hourglass after it, on the top lane. */
   now?: boolean;
+  /** NOW's day (the game's, or another device's running copy's). */
+  nowDay?: number;
   color: number;
   faction: number;
   w: number;
   h: number;
   /** How much bigger than the desktop's (phones: a finger's size). */
   k: number;
+  /** A word on some points' corner (a campaign's: each scenario's first point, its number). */
+  marks?: Map<string, string>;
   onPick: (id: string) => void;
 }
 
@@ -55,21 +62,14 @@ export async function timelineStrip(o: StripOptions): Promise<Container> {
   const colW = Math.round(62 * k);
   const laneH = Math.round(62 * k);
   const box = Math.round(36 * k);
-  const placed: Placed[] = layout(o.points);
-  if (o.now) {
-    const head = placed.find((p) => p.point.id === o.head) ?? placed[placed.length - 1];
-    const taken = head && placed.some((p) => p.parent === head);
-    const lanes = Math.max(0, ...placed.map((p) => p.lane));
-    const here = nowPoint(NOW, head?.point.day ?? 1);
-    placed.push({ point: here, col: head ? head.col + 1 : 0, lane: taken ? lanes + 1 : (head?.lane ?? 0), ...(head ? { parent: head } : {}) });
-  }
+  const placed: Placed[] = layout(o.now ? withNow(o.points, o.head, o.nowDay) : o.points);
   const cols = Math.max(1, ...placed.map((p) => p.col + 1));
   const lanes = Math.max(1, ...placed.map((p) => p.lane + 1));
   const pad = Math.round(12 * k);
   const at = (p: Placed) => ({ x: pad + p.col * colW + colW / 2, y: pad + p.lane * laneH + box / 2 });
 
   const view = new Container();
-  view.addChild(new Graphics().rect(0, 0, w, h).fill({ color: 0x000000, alpha: 0.45 }).stroke({ color: 0x7a5d30, width: 1, alignment: 1 }));
+  view.addChild(new Graphics().rect(0, 0, w, h).fill({ color: 0x000000, alpha: 0.45 }).stroke({ color: TRIM_FAINT, width: 1, alignment: 1 }));
   const content = new Container();
   const mask = new Graphics().rect(0, 0, w, h).fill(0xffffff);
   view.addChild(content, mask);
@@ -93,6 +93,8 @@ export async function timelineStrip(o: StripOptions): Promise<Container> {
   content.addChild(lines);
 
   let dragged = false;
+  // (The scenario plates over their pictures and frames.)
+  const later: Container[] = [];
   for (const p of placed) {
     const { x, y } = at(p);
     const node = new Container();
@@ -103,9 +105,22 @@ export async function timelineStrip(o: StripOptions): Promise<Container> {
       const s = Math.min((box - 6) / tex.width, (box - 6) / tex.height);
       node.addChild(Object.assign(new Sprite(tex), { scale: { x: s, y: s }, x: Math.round((box - tex.width * s) / 2), y: Math.round((box - tex.height * s) / 2) }));
     }
+    // A campaign's next scenario begins here: its number in the corner, on the original's dark plate.
+    const mark = o.marks?.get(p.point.id);
+    if (mark) {
+      const t = bigText(said(mark), "medfont", YELLOW, Math.max(1, k * 0.9), {});
+      const bw = Math.max(Math.round(16 * k), Math.ceil(t.width) + 6);
+      const bh = Math.ceil(t.height) + 2;
+      const plate = new Container();
+      plate.addChild(new Graphics().rect(0, 0, bw, bh).fill({ color: 0x000000, alpha: 0.9 }).stroke({ color: GOLD, width: 1, alignment: 1 }));
+      plate.addChild(Object.assign(t, { x: Math.round((bw - t.width) / 2), y: 1 }));
+      plate.position.set(-Math.round(bw / 2), -Math.round(bh / 2));
+      plate.label = `text: Scenario ${mark} begins`;
+      later.push(plate);
+    }
     const sel = p.point.id === o.selected;
     const head = p.point.id === o.head;
-    const ring = sel ? 0xffe000 : head ? 0xffffff : p.point.kind === "lost" ? 0xe03030 : PLAYER_RGB[o.color];
+    const ring = sel ? PICKED_RGB : head ? 0xffffff : p.point.kind === "lost" ? 0xe03030 : PLAYER_RGB[o.color];
     node.addChild(new Graphics().rect(0, 0, box, box).stroke({ color: ring, width: sel || head ? Math.max(2, Math.round(3 * k)) : 2, alignment: 1 }));
     const day = bigText(said(String(p.point.day)), "medfont", sel ? YELLOW : WHITE, 1.25 * Math.max(1, k * 0.8), { w: colW - 4, center: true });
     day.position.set(Math.round(box / 2 - (colW - 4) / 2), box + 2);
@@ -118,6 +133,7 @@ export async function timelineStrip(o: StripOptions): Promise<Container> {
     node.label = `point: day ${p.point.day} ${p.point.kind}`;
     node.on("pointertap", () => !dragged && o.onPick(p.point.id));
     content.addChild(node);
+    for (const pl of later.splice(0)) node.addChild(pl);
   }
 
   // Dragged with one finger (or the mouse) both ways, the wheel scrolls along; first, the picked point in view.
@@ -167,6 +183,7 @@ export function kindText(kind: TimelinePoint["kind"]): Text {
   return {
     start: tr("The game begins"),
     day: tr("A new day"),
+    before: tr("Before a battle"),
     battle: tr("A battle"),
     town: tr("A town taken"),
     won: tr("The game won"),
@@ -185,25 +202,34 @@ export const ago = (at: number) => {
  * The picked point told: its date, what it is and when it was taken (and on which device), the
  * happenings since the point before with their little icons, and what playing on from it does.
  */
-export async function pointCard(p: TimelinePoint | null, o: { color: number; w: number; branches: boolean; now?: boolean }): Promise<Container> {
+export async function pointCard(p: TimelinePoint | null, o: { color: number; w: number; branches: boolean; now?: boolean; live?: { device: string; at: number }; scenario?: Text; later?: boolean }): Promise<Container> {
   const a = await loadArt();
   const c = new Container();
   const { w } = o;
   if (!p) return c;
+  let y = 0;
+  // (A campaign's point: the scenario it is in first.)
+  if (o.scenario) {
+    const sc = bigText(o.scenario, "medfont", YELLOW, 1.25, { wrap: w });
+    c.addChild(sc);
+    y += sc.height + 4;
+  }
   const date = bigText(tr("Month %1, Week %2, Day %3", ...dateParts(p.day)), "medfont", YELLOW, 1.25, { w });
+  date.y = y;
   c.addChild(date);
-  let y = 26;
-  const what = p.id === NOW ? tr("Where you left off") : fmt`${kindText(p.kind)} · ${ago(p.at)}${p.device ? fmt`, ${said(p.device)}` : said("")}`;
+  y += 26;
+  const what = p.id === NOW ? (o.live ? fmt`${tr("Where you left off")} · ${ago(o.live.at)}, ${said(o.live.device)}` : tr("Where you left off")) : fmt`${kindText(p.kind)} · ${ago(p.at)}${p.device ? fmt`, ${said(p.device)}` : said("")}`;
   c.addChild(Object.assign(bigText(what, "medfont", WHITE, 1.25, { w }), { y }));
   y += 30;
   const sum = { color: o.color, faction: -1, heroes: 0, towns: 0, events: [] };
-  for (const line of p.events ?? []) {
-    const l = eventLine({ kind: /claims|Grail/.test(line) ? "town" : "battle", text: line }, sum, a, w, 1.25);
+  // (Points taken before mines were left out may still tell of one: not shown.)
+  for (const line of (p.events ?? []).filter((l) => happening(l))) {
+    const l = eventLine({ kind: happening(line) === "town" ? "town" : "battle", text: line }, sum, a, w, 1.25);
     l.y = y;
     c.addChild(l);
     y += l.height + 4;
   }
-  const hint = p.id === NOW ? tr("Load carries on where you left off.") : o.branches ? tr("Playing on from here starts a new branch; the later points stay.") : tr("Load goes back to this point.");
+  const hint = p.id === NOW ? tr("Load carries on where you left off.") : o.later ? tr("Load goes back to this scenario: the campaign is as it was then, the later scenarios to be won again (their points stay).") : o.branches ? tr("Playing on from here starts a new branch; the later points stay.") : tr("Load goes back to this point.");
   const t = bigText(hint, "medfont", WHITE, 1.25, { wrap: w });
   t.alpha = 0.75;
   t.y = y + 6;

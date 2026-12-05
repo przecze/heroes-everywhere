@@ -1,21 +1,23 @@
 import { skillLevel } from "../skills.ts";
-import { skillFactor, speedBonus, spellSpecialtyPercent } from "../specialty.ts";
+import { skillFactor, spellSpecialtyPercent } from "../specialty.ts";
 import { COMBAT_SPELLS, type SpellInfo, isPositive } from "../spells.ts";
 import { castKeepsTurn, creatureCast, devour, devours, enchant } from "./creatureMagic.ts";
 import { CYCLOPS_SHOT, TOWER_POS, WALL_SEGMENTS, type WallPart, autoCatapultTarget, catapultTable, catapultTargets, chanceToHit, damageWall, inMoat, moatHolds, missedShotLands, nextStoneTarget, wallPenalty } from "./siege.ts";
 import { updateGate } from "./gate.ts";
 import { SPELL } from "../spells.ts";
-import { affects, asCreature, castSpell, freeHexNear, lightningRod, orbOfVulnerability, schoolBoost, sorcery, spellDamageTaken } from "./magic.ts";
-import { type CreatureStats, ability, hasAbility } from "../creatures.ts";
+import { affects, castSpell, freeHexNear, lightningRod, magicBlock, magicBlocked, orbOfVulnerability, schoolBoost, sorcery, spellDamageTaken } from "./magic.ts";
+import { ability, hasAbility } from "../creatures.ts";
 import { randInt, random } from "../rng.ts";
 import { HEX_COUNT, hexCol, hexDistance, hexRow, hexToward, isPlayable, neighbours, sideOf } from "./hex.ts";
 import { type BattleState, type Side, type Unit, FANGARM } from "./state.ts";
+import { arrangeByComputer } from "./aiTactics.ts";
 import { LOG, type LogEntry, type LogLine, type OurLine } from "./texts.ts";
-import { cursedGround } from "./ground.ts";
+import { groundSpellCap } from "./ground.ts";
 import { Refusal } from "../refusal.ts";
-import { binomial, defenseOf, disabled, fearless, hpOf, isLiving, meditating, rangePenalty, releaseBound, rollDamage, suppliedByCart, takeDamage, totalHp } from "./damage.ts";
-import { activeUnit, areAdjacent, canFly, canStand, enemyAdjacent, fliesBack, hazardsAt, isWide, pathTo, reachable, unitAt, unitHexes } from "./reach.ts";
+import { binomial, defenseOf, fearless, hpOf, isLiving, meditating, rangePenalty, releaseBound, rollDamage, suppliedByCart, takeDamage, totalHp } from "./damage.ts";
+import { activeUnit, areAdjacent, bound, canFly, canStand, enemyAdjacent, fliesBack, hazardsAt, isWide, pathTo, reachable, strikesFrom, unitAt, unitHexes } from "./reach.ts";
 import { cheers, panics, rollLuck } from "./morale.ts";
+import { actsByItself, alive, controlSide, disabled, effectOf, heldNextRound, gainRunes, hasHeroBonus, heroBonus, keepCounterstrike, oblivion, onNativeTerrain, speedOf, stats } from "./units.ts";
 
 export type BattleAction =
   | { type: "move"; unit: number; to: number }
@@ -95,6 +97,8 @@ export type BattleEvent =
       note?: LogEntry;
       /** HotA's own pictures for its creatures' casts (the mod's spell configs), in place of the stand-in spell's. */
       look?: "ignite" | "meditate" | "repair" | "devour" | "detonate";
+      /** Earthquake: each point that shook a wall part (as the catapult's stones; VCMI's CatapultAttack with no attacker). */
+      walls?: { part: WallPart; damage: number; destroyed: boolean }[];
     }
   /** A catapult stone: hit (damage 0..2) or missed; destroyed parts fall. */
   | { e: "catapult"; unit: number; part: WallPart; damage: number; destroyed: boolean }
@@ -103,109 +107,13 @@ export type BattleEvent =
   | { e: "end"; winner: Side | "draw" };
 
 // ---- queries -------------------------------------------------------------
-
-export const stats = (s: BattleState, u: Unit): CreatureStats => s.creatures[u.creature];
-/** A stack's name as the original writes it (VCMI's CStack::getName): singular for one creature, else plural. */
-export const stackName = (s: BattleState, u: Unit): string => (u.count === 1 ? stats(s, u).name : stats(s, u).plural);
-
-/** A spell currently on the unit. */
-export const effectOf = (u: Unit, spell: number) => u.effects?.find((e) => e.spell === spell);
-
-/** Speed with Haste, Slow and Prayer. */
-// ---- Runes (HotA) ---------------------------------------------------------
-// heroes.thelazy.net/index.php/Runes: each Rune Level gives, in turn, +2 Attack, +2 Defense,
-// +1 Speed; Basic/Advanced/Expert allow 3/6/9 levels. Yeti Runemasters have Expert Runes of
-// their own, added to the hero's.
-
-const heroRuneCap = (s: BattleState, u: Unit) => 3 * skillLevel(s.sides[u.side].hero?.skills, "runes");
-const ownRunes = (s: BattleState, u: Unit) => stats(s, u).abilities.some((a) => a.type === "YETI_RUNE_LEVEL_COUNTER");
-
-/** How many Rune Levels the unit can hold. */
-function runeCap(s: BattleState, u: Unit): number {
-  return u.machine ? 0 : Math.max(heroRuneCap(s, u), ownRunes(s, u) ? 9 : 0);
-}
-
-/** The unit gains Rune Levels (up to what it can hold). */
-/** Rune Levels (HotA, Yeti Runemasters' "ON_COMBAT_EVENT"): after attacking, being hit and defending. */
-export function gainRunes(s: BattleState, u: Unit, n: number) {
-  const cap = runeCap(s, u);
-  if (cap && alive(u)) u.runes = Math.min(cap, (u.runes ?? 0) + n);
-}
-
-/** Attack, Defense and Speed from Rune Levels. */
-export function runeBonus(s: BattleState, u: Unit): { attack: number; defense: number; speed: number } {
-  const n = u.runes ?? 0;
-  const of = (levels: number) => ({ attack: 2 * Math.ceil(levels / 3), defense: 2 * Math.ceil((levels - 1) / 3), speed: Math.floor(levels / 3) });
-  const a = of(Math.min(n, heroRuneCap(s, u)));
-  const b = ownRunes(s, u) ? of(Math.min(n, 9)) : { attack: 0, defense: 0, speed: 0 };
-  return { attack: a.attack + b.attack, defense: Math.max(0, a.defense) + Math.max(0, b.defense), speed: a.speed + b.speed };
-}
-
-/** The terrain each town's creatures call home (HotA: Conflux on highlands); neutrals have none. */
-export const NATIVE_TERRAIN: Record<string, string> = {
-  castle: "grass", rampart: "grass", tower: "snow", inferno: "lava", necropolis: "dirt", dungeon: "subterra",
-  stronghold: "rough", fortress: "swamp", conflux: "highlands", cove: "swamp", factory: "wasteland", bulwark: "snow",
-};
-
-/** On its native terrain a creature fights with +1 Attack, Defense and Speed. */
-export const onNativeTerrain = (s: BattleState, u: Unit): boolean =>
-  !u.machine && !cursedGround(s) && ((!!s.terrain && NATIVE_TERRAIN[stats(s, u).faction] === s.terrain) || (!!s.lodestar && stats(s, u).faction === "cove"));
-
-export function speedOf(s: BattleState, u: Unit): number {
-  let v = stats(s, u).speed + runeBonus(s, u).speed + (u.machine ? 0 : speedBonus(s.sides[u.side]?.hero, u.creature)) + (onNativeTerrain(s, u) ? 1 : 0);
-  // Ring of the Wayfarer, Necklace of Swiftness, Cape of Velocity.
-  if (!u.machine) v += heroBonus(s, u.side, "STACKS_SPEED");
-  v += effectOf(u, SPELL.HASTE)?.value ?? 0;
-  v += effectOf(u, SPELL.PRAYER)?.value ?? 0;
-  const slow = effectOf(u, SPELL.SLOW);
-  // HotA's SPTRAITS: speed x 0.75 (basic), speed x 0.5 + 1 (advanced, expert).
-  if (slow) v = Math.floor((v * slow.value) / 100) + (slow.value <= 50 ? 1 : 0);
-  v -= flierSlowdown(s, u);
-  return Math.max(disabled(u) ? 0 : 1, v);
-}
-
-/**
- * HotA Jotunns slow the enemy's fliers (-1, Warlords -2) for the whole battle, even once they've fallen;
- * the strongest one counts, they don't add up.
- */
-export function flierSlowdown(s: BattleState, u: Unit): number {
-  // (Fliers only: not the Olgoi-Khorkhoi's burrowing, which the data files as teleporting.)
-  if (u.machine || !stats(s, u).abilities.some((a) => a.type === "FLYING" && (!a.subtype || a.subtype === "movementFlying"))) return 0;
-  let most = 0;
-  for (const x of s.units) {
-    if (x.side === u.side || x.summoned || x.clone) continue;
-    const v = -(ability(stats(s, x), "STACKS_SPEED")?.val ?? 0);
-    if (v > most) most = v;
-  }
-  return most;
-}
-export const alive = (u: Unit) => u.count > 0;
+// (What a unit is right now, apart from where it can go: units.ts.)
+// (The computer's files still take these from here; theirs to repoint, their checks are stamped on their code.)
+export { stats, stackName, effectOf, gainRunes, runeBonus, NATIVE_TERRAIN, onNativeTerrain, speedOf, flierSlowdown, alive, heroBonus, creaturesBonus, hasHeroBonus, oblivion, controlSide } from "./units.ts";
 
 /** HotA: an attacking hero who cast a spell in the first round can't retreat or surrender in it (the mod's noSpellHitAndRunRounds). */
 export const hitAndRun = (s: BattleState, side: number): boolean => side === 0 && s.round <= 1 && !!s.sides[1]?.hero && !!s.cast?.[0];
 export const HIT_AND_RUN = "Having cast a spell this first round, the attacking hero can't leave the battle until the next.";
-
-/** Total of an artifact bonus on a side's hero (subtype optional). */
-export function heroBonus(s: BattleState, side: number, type: string, subtype?: string): number {
-  return (s.sides[side]?.hero?.bonuses ?? []).filter((b) => b.type === type && (subtype === undefined || b.subtype === subtype)).reduce((a, b) => a + (b.val ?? 0), 0);
-}
-
-/** Artifact skill bonuses for some creatures only (the Vial of Dragon Blood: +5 / +5 to dragons). */
-export function creaturesBonus(s: BattleState, u: Unit, skill: "attack" | "defence"): number {
-  return (s.sides[u.side]?.hero?.bonuses ?? [])
-    .filter((b) => b.creatures && b.type === "PRIMARY_SKILL" && b.subtype === skill && hasAbility(stats(s, u), b.creatures))
-    .reduce((a, b) => a + (b.val ?? 0), 0);
-}
-
-/** Does the side's hero have this artifact bonus at all? */
-export const hasHeroBonus = (s: BattleState, side: number, type: string, subtype?: string) =>
-  (s.sides[side]?.hero?.bonuses ?? []).some((b) => b.type === type && (subtype === undefined || b.subtype === subtype));
-
-/** Ring of Oblivion (HotA), on either hero: the dead are gone for good, on both sides. */
-export const oblivion = (s: BattleState) => hasHeroBonus(s, 0, "DISINTEGRATE") || hasHeroBonus(s, 1, "DISINTEGRATE");
-
-/** The side a stack fights for right now: Hypnotize turns it against its own. */
-export const controlSide = (u: Unit): Side => (effectOf(u, SPELL.HYPNOTIZE) ? ((1 - u.side) as Side) : u.side);
 
 export function canShoot(s: BattleState, u: Unit): boolean {
   const c = stats(s, u);
@@ -314,7 +222,7 @@ export function canShootWalls(s: BattleState, u: Unit): boolean {
 /** Head positions from which `u` can melee `target` this turn. */
 export function attackPositions(s: BattleState, u: Unit, target: Unit): number[] {
   const reach = reachable(s, u);
-  return [...reach.keys()].filter((h) => areAdjacent(s, u, h, target));
+  return [...reach.keys()].filter((h) => areAdjacent(s, u, h, target) && strikesFrom(s, u, h));
 }
 
 // ---- turn flow -----------------------------------------------------------
@@ -334,14 +242,27 @@ function turnOrder(s: BattleState): Unit[] {
   return [...fresh, ...waiting];
 }
 
-/** Upcoming units for the queue display: rest of this round, then next round. */
+/**
+ * Does this stack take a turn, in what is left of this round or (`nextRound`) in the next one? The one answer for the
+ * rules' flow, the queue on screen and the computer's reading of who comes next (2026-11-20 "blinded unit still in
+ * queue", 11-21 "only units that will actually take their turns"). Not the Ammo Cart, not the catapult once the walls
+ * are down, not a stack that is blinded, turned to stone, paralysed or frozen (next round: only while the spell lasts
+ * that long; a hit may wake it sooner, which nobody can tell beforehand).
+ */
+export function takesTurn(s: BattleState, u: Unit, nextRound = false): boolean {
+  if (!alive(u) || u.machine === "cart") return false;
+  if (u.machine === "catapult" && !catapultTargets(s).length) return false;
+  return nextRound ? !heldNextRound(s, u) : !disabled(u);
+}
+
+/** Upcoming units for the queue display: rest of this round, then next round; only those that will take the turn. */
 export function upcoming(s: BattleState, n = 12): { unit: number; nextRound: boolean }[] {
   // The stack whose turn it is leads, whatever a spell cast on its turn did to the speeds (Haste on another: the owner 2026-11-02T23-35).
   const order = turnOrder(s);
   const active = order.find((u) => u.id === s.active);
-  const now = (active ? [active, ...order.filter((u) => u !== active)] : order).map((u) => ({ unit: u.id, nextRound: false }));
+  const now = (active ? [active, ...order.filter((u) => u !== active && takesTurn(s, u))] : order.filter((u) => takesTurn(s, u))).map((u) => ({ unit: u.id, nextRound: false }));
   const next = s.units
-    .filter(alive)
+    .filter((u) => takesTurn(s, u, true))
     .sort(bySpeed(s))
     .map((u) => ({ unit: u.id, nextRound: true }));
   return [...now, ...next].slice(0, n);
@@ -390,7 +311,28 @@ function raiseFangarms(s: BattleState, events: BattleEvent[]) {
   }
 }
 
-function advance(s: BattleState, events: BattleEvent[]) {
+/**
+ * Regeneration: the top creature regains health as its turn first comes up in a round (Wights, Wraiths, Trolls: their
+ * ability's value; the Elixir of Life: 50 for the living). Once a round, not again after waiting or on a morale turn,
+ * and while blinded or stoned too (VCMI's BattleFlowProcessor::getNextStack: "regeneration takes place before everything
+ * else but only during first turn attempt in each round, also works under blind"; A player's note 2026-11-16: Wraiths
+ * healed as the round began, before an enemy's turn could hurt them again).
+ */
+function regenerate(s: BattleState, u: Unit, events: BattleEvent[]) {
+  if (u.regenerated === s.round || u.waited || !alive(u) || u.machine) return;
+  u.regenerated = s.round;
+  const hpBefore = u.firstHp;
+  const elixir = (s.sides[u.side]?.hero?.bonuses ?? []).find((b) => b.type === "HP_REGENERATION");
+  if (elixir && isLiving(stats(s, u))) u.firstHp = Math.min(hpOf(s, u), u.firstHp + (elixir.val ?? 50));
+  const regen = ability(stats(s, u), "HP_REGENERATION");
+  if (regen) u.firstHp = Math.min(hpOf(s, u), u.firstHp + (regen.val ?? 50));
+  if (u.firstHp > hpBefore) {
+    events.push({ e: "trigger", unit: u.id, what: "regen", amount: u.firstHp - hpBefore });
+    s.log.push(LOG.ours("regen", [{ cr: u.creature, n: 2 }, u.firstHp - hpBefore]));
+  }
+}
+
+export function advance(s: BattleState, events: BattleEvent[]) {
   if (checkEnd(s, events)) return;
   let order = turnOrder(s);
   if (!order.length) {
@@ -407,17 +349,6 @@ function advance(s: BattleState, events: BattleEvent[]) {
         for (const e of u.effects) if (e.rounds < 999) e.rounds = yeti && !isPositive(e.spell) ? 0 : e.rounds - 1;
         if (alive(u)) for (const e of u.effects) if (e.rounds <= 0) s.log.push(LOG.wearsOff(e.spell, u.creature));
         u.effects = u.effects.filter((e) => e.rounds > 0);
-      }
-      // Regeneration: the top creature regains health each round (the Elixir of Life 50 points, the
-      // HotA mod's text and its bonus's value).
-      const hpBefore = u.firstHp;
-      const elixir = (s.sides[u.side]?.hero?.bonuses ?? []).find((b) => b.type === "HP_REGENERATION");
-      if (alive(u) && !u.machine && elixir && isLiving(stats(s, u))) u.firstHp = Math.min(hpOf(s, u), u.firstHp + (elixir.val ?? 50));
-      const regen = ability(stats(s, u), "HP_REGENERATION");
-      if (regen && alive(u)) u.firstHp = Math.min(hpOf(s, u), u.firstHp + (regen.val ?? 50));
-      if (alive(u) && u.firstHp > hpBefore) {
-        events.push({ e: "trigger", unit: u.id, what: "regen", amount: u.firstHp - hpBefore });
-        s.log.push(LOG.ours("regen", [{ cr: u.creature, n: 2 }, u.firstHp - hpBefore]));
       }
       // Poison eats a further tenth of their health each round, up to half.
       const poison = effectOf(u, SPELL.POISON);
@@ -442,6 +373,7 @@ function advance(s: BattleState, events: BattleEvent[]) {
     order = turnOrder(s);
   }
   const u = order[0];
+  regenerate(s, u, events);
   // Meditation lasts until the stack's first turn in a later round.
   if (u.meditating !== undefined && u.meditating < s.round) delete u.meditating;
   // Frenzy lasts through the stack's closest turn and until the next one begins (SPTRAITS; heroes.thelazy.net
@@ -461,7 +393,7 @@ function advance(s: BattleState, events: BattleEvent[]) {
   // War machines: the cart stands by, the tent heals by itself (a player with First Aid aims it),
   // the catapult rests once the walls are down.
   const aimedTent = u.machine === "tent" && s.sides[u.side].controller === "human" && skillLevel(s.sides[u.side].hero?.skills, "firstAid") > 0 && healTargets(s, u).length > 0;
-  if (u.machine === "cart" || (u.machine === "tent" && !aimedTent) || (u.machine === "catapult" && !catapultTargets(s).length)) {
+  if ((!takesTurn(s, u) && !disabled(u)) || (u.machine === "tent" && !aimedTent)) {
     u.acted = true;
     if (u.machine === "tent") firstAid(s, u, events);
     advance(s, events);
@@ -525,7 +457,8 @@ export function seesHazard(s: BattleState, side: number | undefined, z: NonNulla
   if (!z.neutral && z.side === side) return true;
   // A stack of the side fighting on its native terrain sees them too (SPTRAITS: "visible to the caster
   // and creatures native to the terrain"; VCMI's battleIsObstacleVisibleForSide). (Not the Dunes' own.)
-  if (!z.neutral && nativeSees(s, side)) return true;
+  // (Not a Tower town's moat: "even Tower troops native to snow" are hurt by it, heroes.thelazy.net Land Mine.)
+  if (!z.neutral && !z.moat && nativeSees(s, side)) return true;
   return !!s.lodestar && s.units.some((u) => u.side === side && alive(u) && stats(s, u).faction === "cove");
 }
 
@@ -533,21 +466,51 @@ export function seesHazard(s: BattleState, side: number | undefined, z: NonNulla
  *  battleHasNativeStack; heroes.thelazy.net Land Mine: "can see the mines and can cross them safely"). */
 const nativeSees = (s: BattleState, side: number) => s.units.some((x) => x.side === side && alive(x) && onNativeTerrain(s, x));
 
-/** Mines blow up under the enemy and fire burns whoever walks through; quicksand shows itself. */
-function tread(s: BattleState, u: Unit, hexes: number[], events: BattleEvent[]) {
-  for (const h of hexes) {
-    for (const z of hazardsAt(s, h)) {
-      if (!alive(u)) return;
-      if (z.kind === "quicksand" && (z.neutral || z.side !== u.side)) z.revealed = true;
-      // Under the Lodestar, Cove creatures see the enemy's mines and walk over them.
-      const spared = z.kind === "mine" && ((!!s.lodestar && stats(s, u).faction === "cove") || nativeSees(s, u.side));
-      if ((z.kind === "mine" && z.side !== u.side && !spared) || z.kind === "fireWall") burn(s, u, z, events);
-    }
-  }
+type Hazard = NonNullable<BattleState["hazards"]>[number];
+
+/** What stepping on `z` does to the stack: quicksand shows itself, a mine blows up under the enemy, fire burns
+ *  whoever walks through. True when a mine went off and hurt it: the stack stops there. */
+function stepOn(s: BattleState, u: Unit, z: Hazard, events: BattleEvent[]): boolean {
+  if (z.kind === "quicksand" && (z.neutral || z.side !== u.side)) z.revealed = true;
+  // Under the Lodestar, Cove creatures see the enemy's mines and walk over them.
+  // A side at home on the ground crosses the enemy's Land Mines, but not a Tower town's moat (heroes.thelazy.net Land Mine).
+  const spared = z.kind === "mine" && ((!!s.lodestar && stats(s, u).faction === "cove") || (!z.moat && nativeSees(s, u.side)));
+  if ((z.kind === "mine" && z.side !== u.side && !spared) || z.kind === "fireWall") return burn(s, u, z, events) && z.kind === "mine";
+  return false;
 }
 
-/** A mine or fire wall hurts the stack (mines are gone afterwards). */
-function burn(s: BattleState, u: Unit, z: NonNullable<BattleState["hazards"]>[number], events: BattleEvent[]) {
+/**
+ * The stack goes along `path` (its reach's, from where it stands), hex by hex, and meets what lies on the way where
+ * it lies: each stretch up to a mine or a fire is its own "move", the blast or the burn told right after it, so the
+ * screen shows it there and not at the walk's end. A mine that goes off under the stack stops it on that hex (the owner,
+ * 2026-11-13, as the original plays; heroes.thelazy.net Land Mine doesn't say, VCMI's "trap: false" walks on), and
+ * is gone ("Until touched"). A two-hex stack meets what its second hex crosses too (VCMI's occupied hexes), each
+ * thing once a walk. Fliers meet only where they land. Then the moat, where it ends up.
+ */
+function walk(s: BattleState, u: Unit, path: number[], events: BattleEvent[]) {
+  const fly = canFly(s, u);
+  const met = new Set<Hazard>();
+  let from = 0;
+  for (let i = fly ? path.length - 1 : 1; i < path.length; i++) {
+    const hits = [...new Set(unitHexes(s, u, path[i]).flatMap((h) => hazardsAt(s, h)))].filter((z) => !met.has(z));
+    if (!hits.length && i < path.length - 1) continue;
+    events.push({ e: "move", unit: u.id, path: path.slice(from, i + 1), fly });
+    u.pos = path[i];
+    from = i;
+    let stopped = false;
+    for (const z of hits) {
+      if (!alive(u)) break;
+      met.add(z);
+      if (stepOn(s, u, z, events)) stopped = true;
+    }
+    if (stopped || !alive(u)) break;
+  }
+  letGo(s, u);
+  moat(s, u, events);
+}
+
+/** A mine or fire wall hurts the stack (mines are gone afterwards). False when it couldn't touch it. */
+function burn(s: BattleState, u: Unit, z: Hazard, events: BattleEvent[]): boolean {
   const spell = z.kind === "mine" ? SPELL.LAND_MINE : SPELL.FIRE_WALL;
   const c = stats(s, u);
   // What the victim makes of it: Water and Ice Elementals burn twice as hard in a fire wall; a Land Mine specialist's mines hurt more.
@@ -555,19 +518,23 @@ function burn(s: BattleState, u: Unit, z: NonNullable<BattleState["hazards"]>[nu
   // As the spell itself: a stack it can't affect (fire immunity, Efreet, Anti-Magic...) walks through unhurt, mines
   // go off all the same; Golems' reduction and Protection from Fire cut the damage.
   const info = s.spells?.[spell];
-  if (info && !affects(s, info, u)) {
+  // Where the spell is blocked (Recanter's Cloak on either hero: nothing above level 2), its mines are dead too:
+  // "all creatures will be immune to the mines" of a Tower town (heroes.thelazy.net Moat).
+  if (info && (!affects(s, info, u) || magicBlock(s, info))) {
     s.log.push(LOG.ours(z.kind === "mine" ? "mineNone" : "fireWallNone"));
     if (z.kind === "mine") s.hazards = (s.hazards ?? []).filter((x) => x !== z);
-    return;
+    return false;
   }
   let raw = (z.damage ?? 0) * (1 + more / 100) * (1 + spellSpecialtyPercent(s.sides[z.side].hero, spell, c.level) / 100);
   if (info) raw = spellDamageTaken(s, info, u, raw);
   const dmg = Math.floor(raw);
   const killed = takeDamage(s, u, dmg);
   s.log.push(LOG.spellDamage(spell, dmg, killed, u.creature));
-  events.push({ e: "spell", side: z.side, spell, hex: u.pos, units: [u.id], damage: [{ unit: u.id, damage: dmg, killed }], resisted: [], ability: true });
+  // (A mine's blast is told on the mine's own hex: under a two-hex stack's second hex it isn't where the stack's head is.)
+  events.push({ e: "spell", side: z.side, spell, hex: z.kind === "mine" ? z.hexes[0] : u.pos, units: [u.id], damage: [{ unit: u.id, damage: dmg, killed }], resisted: [], ability: true });
   if (z.kind === "mine") s.hazards = (s.hazards ?? []).filter((x) => x !== z);
   if (!alive(u)) onDeath(s, u, events);
+  return true;
 }
 
 /**
@@ -630,9 +597,9 @@ export function healTargets(s: BattleState, tent: Unit): Unit[] {
 /** First Aid Tent: heals the top creature of `target` (or the most hurt stack); more with First Aid. */
 function firstAid(s: BattleState, tent: Unit, events: BattleEvent[], target?: Unit) {
   const level = skillLevel(s.sides[tent.side].hero?.skills, "firstAid");
-  const k = skillFactor(s.sides[tent.side].hero, "firstAid");
   // HotA: 20-25 without the skill (heroes.thelazy.net War Machine), 40-50 / 60-75 / 80-100 with it (First Aid).
-  const [lo, hi] = [[20, 25], [40, 50], [60, 75], [80, 100]][level].map((v) => Math.floor(v * k));
+  // (The specialists' 5% a level goes to the health bonus in HotA, not the healing: heroes.thelazy.net First Aid.)
+  const [lo, hi] = [[20, 25], [40, 50], [60, 75], [80, 100]][level];
   // A computer hero with First Aid aims it as a player would: where the most is mended, by the creatures' worth.
   const mended = (x: Unit) => (Math.min(hpOf(s, x) - x.firstHp, (lo + hi) / 2) / hpOf(s, x)) * stats(s, x).aiValue;
   const aimed = !target && level > 0 && s.sides[tent.side].controller === "ai" ? healTargets(s, tent).sort((a, b) => mended(a) - mended(b)).pop() : undefined;
@@ -661,7 +628,6 @@ export function startBattle(s: BattleState): BattleEvent[] {
   const events: BattleEvent[] = [];
   // Every stack starts at full health, health bonuses (rings, First Aid) included.
   for (const u of s.units) if (alive(u)) u.firstHp = hpOf(s, u);
-  openingSpells(s);
   // Tactics: the hero with the better skill may rearrange first (3 / 5 / 7 columns; equal skill cancels out). In a siege
   // too (VCMI: no tactics only in creature banks; The owner 2026-11-01: "I got no tactics in siege").
   const t = [0, 1].map((side) => skillLevel(s.sides[side].hero?.skills, "tactics"));
@@ -673,55 +639,52 @@ export function startBattle(s: BattleState): BattleEvent[] {
     s.log.push(LOG.ours("tactics", [s.sides[side].hero?.name ?? LOG.ours("theHero")]));
     return events;
   }
-  // The computer's hero arranges its troops too, at once: before the battle is seen, so no moves to watch (the owner's note
-  // 2026-11-02 11:26: "you see him moving troops quickly at the battle start"; in the original they stand there already).
+  // The computer's hero arranges its troops too, at once (2026-11-02 11:26: "you see him moving troops quickly
+  // at the battle start"); the screen then shows each moved stack stepping over at its own pace once the battle appears
+  // (2026-11-03: "when enemy does tactics you should see them moving troops"), from `tacticsFrom`.
   if (side !== null && s.sides[side].controller === "ai") arrangeByComputer(s, side, 1 + 2 * (t[side] - t[1 - side]));
-  s.log.push(LOG.ours("begins"));
-  advance(s, events);
+  begin(s, events);
+  // (A screen opening on the battle draws its first state whole and plays nothing: the casts wait to be shown after it.)
+  const cast = events.filter((e) => e.e === "spell");
+  if (cast.length) s.opening = cast;
   return events;
 }
 
+/** The first round starts, once the troops stand where they will (after any tactics phase): the artifacts cast, then the
+ *  first stack acts. (VCMI's BattleFlowProcessor::onTacticsEnded casts the opening spells there, each as a real cast the
+ *  screen shows; The owner's note 2026-11-23T20-36-27: Armor of the Damned "should cast the spell with the player's first move".) */
+function begin(s: BattleState, events: BattleEvent[]) {
+  s.log.push(LOG.ours("begins"));
+  openingSpells(s, events);
+  advance(s, events);
+}
+
 /** Artifacts that cast as the battle opens: expert spells for the whole battle on friends or foes. */
-function openingSpells(s: BattleState) {
+function openingSpells(s: BattleState, events: BattleEvent[]) {
   for (const side of [0, 1] as Side[]) {
     for (const b of s.sides[side].hero?.bonuses ?? []) {
       if (b.type !== "OPENING_BATTLE_SPELL") continue;
       const sp = Object.values(s.spells ?? {}).find((x) => x.key === b.subtype);
       const def = sp && COMBAT_SPELLS[sp.id];
-      if (!sp || !def) continue;
+      // (Cursed Ground and the anti-magic artifacts stop it as any spell; each stack's immunities as for the hero's own
+      // cast: Black Dragons take neither Armor of the Damned's Slow nor the Angelic Alliance's Prayer, the undead no Curse.
+      // heroes.thelazy.net Armor of the Damned / Angelic Alliance: "mitigated by enemy creatures' immunity, Cursed Ground,
+      // or anti-magic artifacts". A player, 2026-11-19T09-34-25: spell-immune stacks still had them.)
+      if (!sp || !def || magicBlocked(s, sp)) continue;
       const targetSide = def.who === "enemy" ? 1 - side : side;
+      const hit: number[] = [];
       for (const u of s.units) {
-        if (!alive(u) || u.side !== targetSide || u.machine) continue;
+        if (!alive(u) || u.side !== targetSide || u.machine || !affects(s, sp, u)) continue;
         u.effects = (u.effects ?? []).filter((e) => e.spell !== sp.id);
         u.effects.push({ spell: sp.id, rounds: 50, mastery: 3, value: sp.effect[3] });
+        hit.push(u.id);
       }
-      s.log.push(LOG.ours("artifactsCast", [s.sides[side].hero!.name, { sp: sp.id }]));
+      const note = LOG.ours("artifactsCast", [s.sides[side].hero!.name, { sp: sp.id }]);
+      s.log.push(note);
+      // (Shown as the spell landing on each stack, with no hero's casting gesture: the artifact casts, not the hero.)
+      events.push({ e: "spell", side, spell: sp.id, hex: -1, units: hit, damage: [], resisted: [], ability: true, note });
     }
   }
-}
-
-/**
- * The computer's Tactics: its foot soldiers stepped as far forward as the columns allow, so they
- * reach the enemy a turn sooner (the shooters stay back, the fliers need no help); each in its own
- * row or the nearest free one, the front-most first.
- */
-function arrangeByComputer(s: BattleState, side: Side, cols: number) {
-  s.tactics = { side, cols };
-  const front = (h: number) => (side === 0 ? hexCol(h) : 16 - hexCol(h));
-  const walkers = s.units.filter((u) => u.side === side && alive(u) && !u.machine && !canShoot(s, u) && !hasAbility(stats(s, u), "FLYING"));
-  for (const u of walkers.sort((a, b) => front(b.pos) - front(a.pos))) {
-    let best = u.pos;
-    // (Not into the reach of their foot soldiers' first move: whoever steps in first is struck first.)
-    const struck = (h: number) => s.units.some((e) => e.side !== side && alive(e) && !e.machine && !canShoot(s, e) && unitHexes(s, e).some((x) => unitHexes(s, u, h).some((m) => hexDistance(x, m) <= speedOf(s, e) + 1)));
-    for (let h = 0; h < HEX_COUNT; h++) {
-      if (!tacticsSpot(s, u, h) || struck(h)) continue;
-      const better = front(h) > front(best) || (front(h) === front(best) && Math.abs(hexRow(h) - hexRow(u.pos)) < Math.abs(hexRow(best) - hexRow(u.pos)));
-      if (better && Math.abs(hexRow(h) - hexRow(u.pos)) <= 2) best = h;
-    }
-    u.pos = best;
-  }
-  s.tactics = undefined;
-  s.log.push(LOG.ours("tactics", [s.sides[side].hero?.name ?? LOG.ours("theHero")]));
 }
 
 /** May this unit be put on this hex during the tactics phase? */
@@ -809,6 +772,10 @@ export function strike(
   events: BattleEvent[],
   splash = false,
 ) {
+  // Nothing touches a meditating Couatl until its first turn in the next round: no blow, no retaliation on a Crimson Couatl
+  // that attacks after meditating, no splash or breath (heroes.thelazy.net Couatl: "they cannot be affected by anything
+  // while they are invulnerable"; The owner's note 2026-11-22T17-48-35: "Medytacja koatla nie zablokowała kontrataku").
+  if (meditating(s, d)) return;
   const ac = stats(s, a);
   const dc = stats(s, d);
   const blow = ability(ac, "DOUBLE_DAMAGE_CHANCE");
@@ -849,7 +816,7 @@ export function strike(
   // Life Drain: heal by the damage actually dealt, only from living targets.
   // (The Ring of Oblivion: nothing drained either; war machines have no life to drain, heroes.thelazy.net War Machine.)
   const drain = ability(ac, "LIFE_DRAIN");
-  // (HotA: nor from clones.)
+  // (HotA: nor from clones; nor from its Mechanicals, isLiving.)
   if (drain && isLiving(dc) && !d.clone && !d.machine && !oblivion(s)) {
     const amount = Math.floor((Math.min(dmg, hpBefore) * (drain.val ?? 100)) / 100);
     const had = totalHp(s, a);
@@ -906,7 +873,7 @@ export function strike(
   // (Sorcery, the Orb and Adrienne strengthen every friendly Fire Shield, heroes.thelazy.net Fire Shield.)
   const shieldPct = Math.max(natural, effectOf(d, SPELL.FIRE_SHIELD)?.value ?? 0) * sorcery(s, d.side) * schoolBoost(s, d.side, ["fire"]);
   const fireproof = ac.abilities.some((x) => (x.type === "SPELL_SCHOOL_IMMUNITY" && x.subtype === "fire") || (x.type === "SPELL_IMMUNITY" && x.subtype === "fireShield"));
-  if (shieldPct && !ranged && alive(a) && !fireproof && !d.clone && (!splash || areAdjacent(s, a, a.pos, d))) {
+  if (shieldPct && !ranged && alive(a) && !meditating(s, a) && !fireproof && !d.clone && (!splash || areAdjacent(s, a, a.pos, d))) {
     // (Water and Ice Elementals burn twice as hard on it.)
     const more = ac.abilities.find((x) => x.type === "MORE_DAMAGE_FROM_SPELL" && x.subtype === "fireShield")?.val ?? 0;
     // Its base is the blow without the shielded stack's defenses (Defense, Armorer, Shield), at most the health it had:
@@ -933,8 +900,7 @@ function applyTactics(s: BattleState, action: BattleAction): BattleEvent[] {
   }
   if (action.type === "tacticsDone") {
     s.tactics = undefined;
-    s.log.push(LOG.ours("begins"));
-    advance(s, events);
+    begin(s, events);
     return events;
   }
   if (action.type !== "tacticMove") throw new Refusal("arrange your troops first");
@@ -952,19 +918,13 @@ function applyTactics(s: BattleState, action: BattleAction): BattleEvent[] {
 /** Dendroids that move let go of whoever they bound (heroes.thelazy.net Dendroid Guard: "until the dendroids move"). */
 const letGo = releaseBound;
 
-/** Held by Dendroids: can't move while the one that bound it lives and stays next to it. */
-export function bound(s: BattleState, u: Unit): boolean {
-  const e = effectOf(u, SPELL.BIND);
-  const by = e && s.units[e.value];
-  return !!by && alive(by) && areAdjacent(s, u, u.pos, by);
-}
-
 /** Spells some creatures cast with their blows (chance in %; most last three rounds). */
 /** (Most work only in melee; a Great Shaman's freezing shot only at range.) */
 function afterAttack(s: BattleState, a: Unit, d: Unit, events: BattleEvent[], ranged = false) {
   const ac = stats(s, a);
   const dc = stats(s, d);
   if (d.machine) return;
+  // (Not HotA's Mechanicals either: isLiving.)
   const living = isLiving(dc);
   const mindless = hasAbility(dc, "MIND_IMMUNITY") || !living;
   const put = (spell: number, value: number, rounds = 3, mastery = 1) => {
@@ -1008,8 +968,9 @@ function afterAttack(s: BattleState, a: Unit, d: Unit, events: BattleEvent[], ra
         break;
       case "blind":
         if (mindless) continue;
-        // Basic Blind for three rounds (heroes.thelazy.net Unicorn; VCMI's enchant power 3 for creatures).
-        put(SPELL.BLIND, 0, 3);
+        // Basic Blind for three rounds (heroes.thelazy.net Unicorn; VCMI's enchant power 3 for creatures). Expert on
+        // Magic Plains, not on Fiery Fields (the Unicorn page: "unaffected by Fiery Fields, but affected by Magic Plains").
+        put(SPELL.BLIND, 0, 3, s.field === "magic_plains" ? 3 : 1);
         line = LOG.blinded(dn, d.count);
         break;
       case "paralyze":
@@ -1066,6 +1027,7 @@ function afterAttack(s: BattleState, a: Unit, d: Unit, events: BattleEvent[], ra
       case "dispelHelpful":
         // Nothing helpful on the stack: no dispel to show (2026-11-01: the Serpent Flies' effect played on every bite).
         if (!(d.effects ?? []).some((e) => isPositive(e.spell))) continue;
+        keepCounterstrike(s, d);
         d.effects = (d.effects ?? []).filter((e) => !isPositive(e.spell));
         line = LOG.dispelled(dn, d.count);
         break;
@@ -1085,7 +1047,7 @@ function afterAttack(s: BattleState, a: Unit, d: Unit, events: BattleEvent[], ra
         const hyp = s.spells?.[SPELL.HYPNOTIZE];
         if (mindless || effectOf(d, SPELL.HYPNOTIZE)) continue;
         if (totalHp(s, d) > (hyp?.power ?? 25) * a.count + (hyp?.effect[2] ?? 20)) continue;
-        if (hyp && !asCreature({ name: ac.plural, mastery: 2, power: a.count, duration: 3 }, () => affects(s, hyp, d))) continue;
+        if (hyp && !affects(s, hyp, d, { name: ac.plural, mastery: 2, power: a.count, duration: 3 })) continue;
         put(SPELL.HYPNOTIZE, 0, 3, 2);
         note = "hypnotized";
         break;
@@ -1128,7 +1090,7 @@ function abilityLevelBlocked(s: BattleState, d: Unit, level: number): boolean {
   if (level <= 0) return false;
   const own = orbOfVulnerability(s) ? 0 : (ability(stats(s, d), "LEVEL_SPELL_IMMUNITY")?.val ?? 0);
   if (level <= own || level <= heroBonus(s, d.side, "LEVEL_SPELL_IMMUNITY")) return true;
-  if (cursedGround(s) && level > 1) return true;
+  if (level > groundSpellCap(s.field)) return true;
   // (Not the Orb of Inhibition: the creatures' powers aren't cast spells.)
   return s.sides.some((x) => (x.hero?.bonuses ?? []).some((b) => (b.type === "BLOCK_MAGIC_ABOVE" && level > (b.val ?? 0)) || (b.type === "BLOCK_MAGIC_BELOW" && level < (b.val ?? 0))));
 }
@@ -1166,10 +1128,22 @@ export const areaShooter = (s: BattleState, u: Unit): boolean => ["fireballAbili
  * non-living. Not at the shooter's own or neighbouring hexes, unless the Bow of the Sharpshooter is there.
  */
 export function areaShotTargets(s: BattleState, a: Unit, hex: number): Unit[] {
-  const free = hasAbility(stats(s, a), "FREE_SHOOTING") || hasHeroBonus(s, a.side, "FREE_SHOOTING");
-  if (!free && unitHexes(s, a).some((h) => h === hex || neighbours(h).includes(hex))) return [];
+  if (blastRefusal(s, a, hex)) return [];
   const cloud = ability(stats(s, a), "SPELL_LIKE_ATTACK")?.subtype === "deathCloud";
   return caughtInBurst(s, cloud, new Set([hex, ...neighbours(hex)]), a);
+}
+
+/**
+ * Why a Magog's fireball or a Lich's death cloud can't be aimed at this hex, or null: HotA lets it land on any empty
+ * hex of the field but the shooter's own and those next to it (unless the Bow of the Sharpshooter), whoever it catches,
+ * friends only or nobody (h3hota.com documentation, Magog and Lich; heroes.thelazy.net Magog: "this Fireball does
+ * friendly fire"). An occupied hex is an ordinary shot at the stack there.
+ */
+export function blastRefusal(s: BattleState, a: Unit, hex: number): string | null {
+  if (!isPlayable(hexCol(hex), hexRow(hex)) || unitAt(s, hex)) return "aim at an empty hex";
+  const free = hasAbility(stats(s, a), "FREE_SHOOTING") || hasHeroBonus(s, a.side, "FREE_SHOOTING");
+  if (!free && unitHexes(s, a).some((h) => h === hex || neighbours(h).includes(hex))) return "too close to the shooters";
+  return null;
 }
 
 /**
@@ -1226,8 +1200,10 @@ export function splashTargets(s: BattleState, a: Unit, d: Unit, at = a.pos): Uni
   const out = new Set<Unit>();
   if (hasAbility(ac, "TWO_HEX_ATTACK_BREATH") && dir >= 0) {
     // Breath hits whoever stands behind the struck hex, friend or foe; behind a wide target's own other hex
-    // nobody (heroes.thelazy.net: "two hexes wide do not suffer double damage"; VCMI's path {11}).
-    const behind = unitAt(s, hexToward(struck, dir));
+    // nobody (heroes.thelazy.net: "two hexes wide do not suffer double damage"; VCMI's path {11}). The hex may
+    // lie beside the field, where a war machine's second hex is: a stack in the last column, struck from above
+    // or below, has the tent or the cart behind it (VCMI's cloneInDirection(dir, false); The owner, 2026-11-12).
+    const behind = unitAt(s, hexToward(struck, dir, true));
     if (behind && behind !== d && behind !== a) out.add(behind);
   }
   if (hasAbility(ac, "ATTACKS_ALL_ADJACENT") || hasAbility(ac, "MULTIHEX_UNIT_ATTACK")) {
@@ -1254,7 +1230,8 @@ export function canRetaliate(s: BattleState, d: Unit): boolean {
   // Woken from an expert Blind: no strike back at all.
   if ((woken.get(d) ?? 0) >= 3) return false;
   if (hasAbility(c, "UNLIMITED_RETALIATIONS")) return true;
-  return d.retaliations < 1 + (ability(c, "ADDITIONAL_RETALIATION")?.val ?? 0) + (effectOf(d, SPELL.COUNTERSTRIKE)?.value ?? 0);
+  const kept = d.counterKept?.round === s.round ? d.counterKept.extra : 0;
+  return d.retaliations < 1 + (ability(c, "ADDITIONAL_RETALIATION")?.val ?? 0) + Math.max(kept, effectOf(d, SPELL.COUNTERSTRIKE)?.value ?? 0);
 }
 
 /** One of the two is now hypnotized to the other's side (HotA Fangarms): the exchange of blows ends. */
@@ -1262,16 +1239,18 @@ const turned = (a: Unit, d: Unit) => (!!effectOf(d, SPELL.HYPNOTIZE) || !!effect
 
 function melee(s: BattleState, a: Unit, d: Unit, moved: number, events: BattleEvent[]) {
   const ac = stats(s, a);
-  // (Devoured corpses, HotA Olgoi-Khorkhoi: one more strike each, all spent on this attack.)
+  // (Devoured corpses, HotA Olgoi-Khorkhoi: one more strike each, spent one by one after the stack's own; those
+  // left when the target falls stay for the next attack: heroes.thelazy.net Olgoi-Khorkhoi.)
   const owed = a.bonusStrikes ?? 0;
-  if (owed) a.bonusStrikes = 0;
   // (Marksmen and Grand Elves shoot twice but strike once: VCMI's ONLY_DISTANCE_FIGHT.)
   const twice = ability(ac, "ADDITIONAL_ATTACK");
-  const hits = 1 + (twice?.subtype === "onlyDistanceFight" ? 0 : (twice?.val ?? 0)) + owed;
+  const own = 1 + (twice?.subtype === "onlyDistanceFight" ? 0 : (twice?.val ?? 0));
+  const hits = own + owed;
+  let struck = 0;
   let bonus = ability(ac, "FEROCITY")?.val ?? 0;
   // FIRST_STRIKE (melee or all attacks): the defender's retaliation comes before the first blow.
   const fs = ability(stats(s, d), "FIRST_STRIKE");
-  let early = !!fs && (!fs.subtype || fs.subtype === "damageTypeMelee" || fs.subtype === "damageTypeAll") && !hasAbility(ac, "BLOCKS_RETALIATION") && canRetaliate(s, d);
+  let early = !!fs && (!fs.subtype || fs.subtype === "damageTypeMelee" || fs.subtype === "damageTypeAll") && !hasAbility(ac, "BLOCKS_RETALIATION") && !meditating(s, a) && canRetaliate(s, d);
   if (early) {
     d.retaliations++;
     strike(s, d, a, false, true, 0, events);
@@ -1280,6 +1259,7 @@ function melee(s: BattleState, a: Unit, d: Unit, moved: number, events: BattleEv
     const extra = splashTargets(s, a, d);
     const before = d.count;
     strike(s, a, d, false, false, moved, events);
+    if (++struck > own && a.bonusStrikes) a.bonusStrikes--;
     // Ferocity (Ayssids): a blow that kills earns another one.
     if (bonus > 0 && d.count < before && alive(d)) {
       bonus--;
@@ -1290,7 +1270,7 @@ function melee(s: BattleState, a: Unit, d: Unit, moved: number, events: BattleEv
     // A stack a Fangarm's blow has just hypnotized doesn't strike back; Fangarms hypnotizing in return stop a second blow.
     if (turned(a, d)) break;
     if (early) early = false;
-    else if (!hasAbility(ac, "BLOCKS_RETALIATION") && canRetaliate(s, d)) {
+    else if (!hasAbility(ac, "BLOCKS_RETALIATION") && !meditating(s, a) && canRetaliate(s, d)) {
       d.retaliations++;
       strike(s, d, a, false, true, 0, events);
     }
@@ -1304,6 +1284,12 @@ export function applyAction(s: BattleState, action: BattleAction): BattleEvent[]
   updateGate(s);
   const events = act(s, action);
   updateGate(s);
+  // (What each side has been seen to do: the round its stacks last walked or struck, for the battle AI's read of the
+  // enemy, aiSearch.ts. A shot, a defence or a wait is holding.)
+  if ((action.type === "move" || action.type === "attack") && !s.units[action.unit]?.machine) {
+    const by = s.units[action.unit] ? controlSide(s.units[action.unit]) : -1;
+    if (by === 0 || by === 1) (s.came ??= [-1, -1])[by] = s.round;
+  }
   return events;
 }
 
@@ -1316,6 +1302,12 @@ function act(s: BattleState, action: BattleAction): BattleEvent[] {
 
   switch (action.type) {
     case "cast":
+      // The hero casts only on the turn of a stack it commands: not while an arrow tower, a ballista or a cannon shoots
+      // by itself (without Artillery), nor the catapult without Ballistics, nor a berserk stack (heroes.thelazy.net
+      // Combat: "a hero may cast a spell only right after activation of one of their creatures"; Artillery: control of
+      // the towers is worth "the chance of defending hero to cast the first spell in each round"). A player
+      // 2026-11-17T13-29-12 and the owner 2026-11-10T22-28-23: the computer cast during its towers' turn.
+      if (actsByItself(s, u)) throw new Refusal("the hero casts only on the turn of a stack it commands");
       castSpell(s, controlSide(u), action.spell, action.target, events, action.dest);
       checkEnd(s, events);
       // The stack whose turn it was fell to the spell (Armageddon, Sacrifice): the turn moves on.
@@ -1347,12 +1339,7 @@ function act(s: BattleState, action: BattleAction): BattleEvent[] {
     case "move": {
       const reach = reachable(s, u);
       if (!reach.has(action.to) || action.to === u.pos) throw new Refusal("unreachable");
-      const path = pathTo(reach, action.to);
-      events.push({ e: "move", unit: u.id, path, fly: canFly(s, u) });
-      u.pos = action.to;
-      letGo(s, u);
-      moat(s, u, events);
-      tread(s, u, canFly(s, u) ? [action.to] : path.slice(1), events);
+      walk(s, u, pathTo(reach, action.to), events);
       break;
     }
     case "creatureCast": {
@@ -1384,27 +1371,27 @@ function act(s: BattleState, action: BattleAction): BattleEvent[] {
       const reach = reachable(s, u);
       const from = reach.get(action.from);
       if (!from || !areAdjacent(s, u, action.from, target)) throw new Refusal("can't attack from there");
+      if (!strikesFrom(s, u, action.from)) throw new Refusal("a stack that wades into the moat stops there for the round");
       // (HotA's alternate action: only those that fly back can be told to stay.)
       if (action.stay && !hasAbility(stats(s, u), "RETURN_AFTER_STRIKE")) throw new Refusal("only Harpies can strike and stay");
       const start = u.pos;
       if (action.from !== u.pos) {
-        const path = pathTo(reach, action.from);
-        events.push({ e: "move", unit: u.id, path, fly: canFly(s, u) });
-        u.pos = action.from;
-        letGo(s, u);
-        moat(s, u, events);
-        tread(s, u, canFly(s, u) ? [action.from] : path.slice(1), events);
+        walk(s, u, pathTo(reach, action.from), events);
       }
+      // (Stopped short by a mine on the way, or walked into the enemy's quicksand, which stops a walker for the round
+      // as the moat does (VCMI's stoppers): no blow this turn.)
+      const sunk = action.from !== start && !canFly(s, u) && unitHexes(s, u).some((x) => !unitHexes(s, u, start).includes(x) && hazardsAt(s, x).some((z) => z.kind === "quicksand" && (z.neutral || z.side !== u.side)));
+      const there = u.pos === action.from && !sunk;
       // Olgoi-Khorkhoi eat the corpses where they stand to strike, and the strikes count at once.
-      if (alive(u) && devours(s, u)) devour(s, u, unitHexes(s, u), events);
-      if (alive(u)) {
+      if (there && alive(u) && devours(s, u)) devour(s, u, unitHexes(s, u), events);
+      if (there && alive(u)) {
         gainRunes(s, u, 1);
         melee(s, u, target, from.dist, events);
       }
       // Harpies fly back to where they started.
       // (HotA: unless told to stay, the alternate action; nor when the Dendroids they struck bound them
       // back: the original flew them home bound for good, HotA 1.3.3 "Fixed a SoD bug with Harpy return".)
-      if (alive(u) && !action.stay && !bound(s, u) && fliesBack(s, u, u.pos, start)) {
+      if (there && alive(u) && !action.stay && !bound(s, u) && fliesBack(s, u, u.pos, start)) {
         events.push({ e: "move", unit: u.id, path: [u.pos, start], fly: true });
         u.pos = start;
       }
@@ -1412,15 +1399,16 @@ function act(s: BattleState, action: BattleAction): BattleEvent[] {
     }
     case "shootHex": {
       if (!areaShooter(s, u) || !canShoot(s, u)) throw new Refusal("can't shoot there");
-      if (!isPlayable(hexCol(action.hex), hexRow(action.hex)) || unitAt(s, action.hex)) throw new Refusal("aim at an empty hex");
-      const hit = areaShotTargets(s, u, action.hex);
-      if (!hit.some((x) => !meditating(s, x))) throw new Refusal("nobody stands there");
+      const why = blastRefusal(s, u, action.hex);
+      if (why) throw new Refusal(why);
+      const hit = areaShotTargets(s, u, action.hex).filter((x) => !meditating(s, x));
       gainRunes(s, u, 1);
       if (!suppliedByCart(s, u.side)) u.shots--;
-      // The shot flies at the first enemy in the blast (as an ordinary shot); the rest are caught in it.
-      const main = hit.find((x) => controlSide(x) !== controlSide(u) && !meditating(s, x)) ?? hit.find((x) => !meditating(s, x))!;
-      strike(s, u, main, true, false, 0, events);
-      for (const x of hit) if (x !== main && alive(x) && !meditating(s, x)) strike(s, u, x, true, false, 0, events, true);
+      // The shot flies at the first enemy in the blast (as an ordinary shot), else at a friend; the rest are caught in
+      // it. (A blast that catches nobody spends the shot: the player aimed it there.)
+      const main = hit.find((x) => controlSide(x) !== controlSide(u)) ?? hit[0];
+      if (main) strike(s, u, main, true, false, 0, events);
+      for (const x of hit) if (x !== main && alive(x)) strike(s, u, x, true, false, 0, events, true);
       break;
     }
     case "shoot": {
@@ -1437,7 +1425,7 @@ function act(s: BattleState, action: BattleAction): BattleEvent[] {
       // only when they could shoot themselves, and never at the Ballista, the Cannon or an area shot
       // (heroes.thelazy.net Gunslinger, Preemptive Shot).
       const shootBack = () => {
-        if (!hasAbility(tc, "RANGED_RETALIATION") || !alive(target) || !alive(u) || !canShoot(s, target) || !canRetaliate(s, target)) return;
+        if (!hasAbility(tc, "RANGED_RETALIATION") || !alive(target) || !alive(u) || !canShoot(s, target) || meditating(s, u) || !canRetaliate(s, target)) return;
         if (u.machine || areaShooter(s, u)) return;
         target.retaliations++;
         if (!suppliedByCart(s, target.side)) target.shots--;

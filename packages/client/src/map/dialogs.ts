@@ -1,6 +1,7 @@
 // The adventure map's questions and announcements: offers a visited object makes (join, pursue,
 // pay, pick a skill or the chest's gold), a dwelling's recruiting, the astrologers' week, and the
 // values the end-of-game line names.
+import { extra } from "../settings.ts";
 import { spellText } from "../ui/spellText.ts";
 import { type AdventureEvent, type AdventureState, type Component, MONTH_NAMES, MONTH_NAME_LINE, PLAYER_NAMES, type TextRef, WEEK_NAMES, WEEK_NAME_LINE, type World, dwellingCreatures, dwellingPrice, startsMonth, startsWeek } from "@heroes/core";
 import { loadDef } from "../assets.ts";
@@ -132,8 +133,26 @@ export async function dwellingDialog(ctx: AdvContext, s: AdventureState, heroId:
     const text = (await resolveText({ file: "advevent", id: 44, args: [place] })) ?? englishLine("advevent", 44, [place]);
     return void (await dialog(ctx.modals, text, colorOf(ctx)));
   }
-  const ask = (await resolveText({ file: "advevent", id: 35, args: [place, plurals] })) ?? fallback(`${place}\n\nWould you like to recruit ${plurals}?`);
-  if ((await dialog(ctx.modals, ask, colorOf(ctx), { buttons: YES_NO })) !== "yes") return;
+  // Beyond HotA (EXTRAS dwellingNoAsk): straight to the recruit window when they cost something, the window's own
+  // Cancel being the "no" (2026-11-07 21:52); free creatures (a map dwelling's first level) are asked, and a
+  // "yes" takes them all at once, no window (2026-11-08: "that's the whole point"; no room: the rules' make-room
+  // window, as for joiners).
+  const free = choices.every((c) => c.cost.every((n) => !n));
+  const quick = extra("dwellingNoAsk");
+  if (free || !quick) {
+    // (Free and taken at once: the question says how many come, as the joiners' does, the owner 2026-11-09: "unit (number)
+    // would like to join, do you accept?"; the original's "would you like to recruit" promised a window that never came.)
+    const joining = choices.filter((c) => c.available > 0).map((c) => tr(`%1 %2 would like to join your army. Do you accept?`, c.available, said(c.creature.plural)));
+    const ask =
+      free && quick
+        ? said([place, ...joining].join("\n\n"))
+        : ((await resolveText({ file: "advevent", id: 35, args: [place, plurals] })) ?? fallback(`${place}\n\nWould you like to recruit ${plurals}?`));
+    if ((await dialog(ctx.modals, ask, colorOf(ctx), { buttons: YES_NO })) !== "yes") return;
+    if (free && quick) {
+      choices.forEach((c, slot) => c.available > 0 && ctx.send({ type: "recruitDwelling", hero: heroId, object: objectId, slot, count: c.available }));
+      return;
+    }
+  }
   const r = await recruitWindow(ctx.modals, colorOf(ctx), (c) => tr(`Recruit %1`, c.plural), choices, s.players[ctx.me()].resources);
   if (r) ctx.send({ type: "recruitDwelling", hero: heroId, object: objectId, slot: r.index, count: r.count });
 }

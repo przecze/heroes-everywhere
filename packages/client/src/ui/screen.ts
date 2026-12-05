@@ -89,10 +89,16 @@ export function onLayout(fn: () => void): () => void {
 }
 
 /**
- * A console's TV (2026-10-27, EXTRAS padHud): the map's resource bar half as tall again; the canvas grows by what
+ * Played with a controller, on a TV (2026-10-27, EXTRAS padHud): the map's resource bar half as tall again; the canvas grows by what
  * it takes (game pixels), so the map and the panel keep their room.
  */
 export const hudLift = () => (padWanted() && !screenSize.touch && extraOn("padHud") ? 11 : 0);
+/**
+ * Played with a controller (EXTRAS padHud): a band of this many game pixels more for the controller's glyphs, set into
+ * the screens' own layout (2026-11-17: "make space for bigger glyphs in hud and battle"): on the map the room
+ * between the lists and the info box, in a battle a strip under its bar (the battle drawn from the canvas's top).
+ */
+export const padBand = () => (padWanted() && !screenSize.touch && extraOn("padHud") ? 26 : 0);
 
 /**
  * The band along the page's top a camera takes (a punch hole, a notch: the safe area's top, style.css --safe-top, turned
@@ -128,6 +134,30 @@ export const uprightTop = () => {
   const buttons = p && p.bottom > 0 ? p.bottom : Math.ceil(46 / screenSize.css);
   return Math.max(buttons, cutoutTop()) + Math.ceil(8 / screenSize.css);
 };
+/**
+ * Upright with a camera in the top band: the band's free spans beside it, clear of the page's own buttons (canvas
+ * pixels), for a screen's name to sit next to the camera rather than a line under it (2026-11-04 19:11). The
+ * camera is taken as centred: a punch hole about 48 CSS pixels across, an iPhone's notch or island up to 180 (the page
+ * can't read its width). `h`: the band's height (the camera's or the buttons', whichever is lower). Null without one.
+ */
+export function besideCutout(): { h: number; spans: { x: number; w: number }[] } | null {
+  const cut = cutoutTop();
+  if (!cut) return null;
+  const p = pageButtons();
+  const half = Math.ceil((apple ? 90 : 24) / screenSize.css);
+  const gap = Math.ceil(8 / screenSize.css);
+  const mid = screenSize.w / 2;
+  const l0 = (p?.left ?? Math.ceil(56 / screenSize.css)) + gap;
+  const r1 = (p?.right ?? screenSize.w - Math.ceil(56 / screenSize.css)) - gap;
+  return { h: Math.max(cut, p?.bottom ?? 0), spans: [{ x: l0, w: mid - half - gap - l0 }, { x: mid + half + gap, w: r1 - mid - half - gap }] };
+}
+/** The wider of besideCutout's spans when it holds `w` canvas pixels, else null (the name then goes under the band). */
+export function cutoutSpan(w: number): { x: number; w: number; h: number } | null {
+  const b = besideCutout();
+  if (!b) return null;
+  const best = b.spans.reduce((a, c) => (c.w > a.w ? c : a));
+  return best.w >= w ? { ...best, h: b.h } : null;
+}
 /**
  * An element's box in canvas pixels, turned with the page (☰ → Rotate): its client rectangle is the screen's, so a
  * turned page's top is the screen's side; every layout that keeps clear of a page element reads it through this (never
@@ -242,7 +272,7 @@ export function touchLayoutWanted(): boolean {
   const s = settings().touchLayout;
   if (s === "on") return true;
   if (s === "off") return false;
-  // (A console's browser is played with its controller: the desktop layout, whatever its pointer says.)
+  // (Played with a controller: the desktop layout, whatever the pointer says.)
   if (padWanted()) return false;
   return matchMedia("(pointer: coarse)").matches;
 }
@@ -375,8 +405,8 @@ export function setupScreen(app: Application, stage: HTMLElement) {
     // A fixed interface size (desktops, wide windows): game pixels of that many screen pixels, so a
     // bigger window shows more of the map, as HD mod's resolutions do; never smaller than 800x600.
     const px = { fit: 0, large: 2, medium: 1.5, small: 1 }[settings().uiSize] ?? 0;
-    // (A console's bigger resource bar: a few rows more, as wide as the window's shape then allows.)
-    const lift = !touch && padWanted() && extraOn("padHud") ? 11 : 0;
+    // (A controller's bigger resource bar: a few rows more, as wide as the window's shape then allows.)
+    const lift = !touch && padWanted() && extraOn("padHud") ? 11 + 26 : 0;
     let w = wide ? Math.max(CLASSIC_W, Math.min(MAX_W, Math.round(((CLASSIC_H + lift) * sw) / sh))) : CLASSIC_W;
     let h = CLASSIC_H + lift;
     if (portrait) {

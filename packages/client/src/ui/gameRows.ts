@@ -1,14 +1,17 @@
 // "Your games": one game as a row and as a card, so it is known at a glance (the map's name, your
 // colour as the frame and flag, your town's picture, your strongest hero, and the last happenings
 // as little icons with a line each). Pictures, not words: the hourglass says it is your move.
+import { TRIM_FAINT } from "./blocks/palette.ts";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { heroPortrait, loadDef, townIcon } from "../assets.ts";
+import { happening } from "@heroes/core";
 import type { GameSummary } from "../gameSummary.ts";
 import { eventText } from "../gameSummary.ts";
 import { WHITE, YELLOW, loadFonts } from "../text.ts";
 import { bigText } from "./mobilePage.ts";
 import { type MapInfo } from "./newGameModel.ts";
-import { said } from "../i18n/index.ts";
+import { said, trn } from "../i18n/index.ts";
+import { GOLD } from "./blocks/menuBlocks.ts";
 
 /** The middles of the players' colour ramps (players.pal): the frame around your town. */
 export const PLAYER_RGB = [0x9d0000, 0x243b7d, 0x9b7454, 0x0f7005, 0xc45a00, 0x6b1d81, 0x2d6f75, 0x9b5564];
@@ -37,12 +40,33 @@ function boxed(tex: Texture | null, w: number, h: number, color: number | null) 
     const k = Math.min(w / tex.width, h / tex.height);
     c.addChild(Object.assign(new Sprite(tex), { scale: { x: k, y: k }, x: Math.round((w - tex.width * k) / 2), y: Math.round((h - tex.height * k) / 2) }));
   }
-  c.addChild(new Graphics().rect(0, 0, w, h).stroke({ color: color === null ? 0x7a5d30 : PLAYER_BRIGHT[color], width: color === null ? 1 : 3, alignment: 1 }));
+  c.addChild(new Graphics().rect(0, 0, w, h).stroke({ color: color === null ? TRIM_FAINT : PLAYER_BRIGHT[color], width: color === null ? 1 : 3, alignment: 1 }));
   return c;
 }
 
+/** The happenings a game's summary tells (core's `happening`: fights and towns, never mines; summaries kept before that rule may hold one). */
+const told = (g: GameSummary) => (g.events ?? []).filter((e) => happening(e.text));
+
 const townPic = (g: GameSummary) => (g.faction >= 0 ? townIcon(g.faction, true, false, "large").catch(() => null) : Promise.resolve(null));
 const heroPic = (g: GameSummary) => (g.hero ? heroPortrait({ type: g.hero.type, portrait: g.hero.portrait }, "small").catch(() => null) : Promise.resolve(null));
+
+/**
+ * "N saves": a game's points (its timeline) as a little stack of the timeline strip's own boxes (dark, in the trim's
+ * gold) and the count, so the row reads as a group to open, not one state to load. None for fewer than two.
+ */
+export function savesGroup(n: number): Container | null {
+  if (n < 2) return null;
+  const c = new Container();
+  c.label = `saves: ${n}`;
+  const box = new Graphics();
+  for (const [dx, dy] of [[6, 0], [3, 3], [0, 6]]) box.rect(dx, dy, 18, 14).fill({ color: 0x000000, alpha: 0.85 }).stroke({ color: GOLD, width: 2, alignment: 1 });
+  c.addChild(box);
+  const t = bigText(trn(n, "%1 save", "%1 saves", n), "medfont", WHITE, 1.25);
+  t.alpha = 0.8;
+  t.position.set(30, 0);
+  c.addChild(t);
+  return c;
+}
 
 /** A hero's level: the experience star of the original (PSKIL32) and the number. */
 function level(n: number, a: Art, x: number, y: number) {
@@ -99,7 +123,7 @@ export async function gameRow(m: MapInfo, o: { w: number; h: number; on: boolean
     }
   }
   const tw = w - x - 10;
-  const events = g && wide && o.events !== false ? g.events.slice(-2) : [];
+  const events = g && wide && o.events !== false ? told(g).slice(-2) : [];
   // The line under the name wraps onto a second when the row has the room (the main menu's Continue card sideways:
   // squeezed into one, its letters came out half as wide; The owner's note 2026-10-29 20:05).
   const subW = tw - (m.turn && a.hourglass ? 30 : 0);
@@ -109,7 +133,14 @@ export async function gameRow(m: MapInfo, o: { w: number; h: number; on: boolean
   const subLines = twoLines && sub.height > 30 ? 2 : 1;
   const block = 52 + (subLines - 1) * 24 + events.length * 24 + (under ? 38 : 0);
   const top = Math.max(4, Math.round((h - block) / 2));
-  const title = bigText(said(m.name) || said(m.file), "medfont", color, 1.25, { w: tw - (g ? 30 : 0) });
+  // A game kept as a timeline is a group of saves, not one state (2026-11-20: a player took a game's row for its
+  // latest state alone and thought the earlier ones lost): the saves' little stack and how many, at the title line's end.
+  const group = savesGroup(m.timeline?.game.points ?? 0);
+  if (group) {
+    group.position.set(w - 10 - group.width, top);
+    row.addChild(group);
+  }
+  const title = bigText(said(m.name) || said(m.file), "medfont", color, 1.25, { w: tw - (g ? 30 : 0) - (group ? group.width + 10 : 0) });
   title.position.set(x, top);
   row.addChild(title);
   if (g && a.flags[g.color]) row.addChild(Object.assign(sized(a.flags[g.color], 22), { x: x + Math.min(title.width, tw - 30) + 8, y: top }));
@@ -171,7 +202,7 @@ export async function gameCard(m: MapInfo, w: number): Promise<Container | null>
     }
     y += 38;
   }
-  for (const e of g.events ?? []) {
+  for (const e of told(g)) {
     const l = eventLine(e, g, a, w, 1.25);
     l.y = y;
     c.addChild(l);

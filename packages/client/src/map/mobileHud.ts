@@ -45,6 +45,7 @@ export class MobileHud implements Hud {
   readonly panel = new Container();
   creatures: CreatureStats[] | null = null;
   moraleLuck: ((h: Hero) => { morale: number; luck: number }) | null = null;
+  wandering: (() => boolean) | null = null;
   army: ArmyClicks | null = null;
   /** The day's income of each resource (the page's). */
   income: (() => number[]) | null = null;
@@ -378,6 +379,10 @@ export class MobileHud implements Hud {
 
   drawMinimap(s: AdventureState, world: World, level: number, me: number) {
     this.minimap.draw(s, world, level, me);
+  }
+
+  markMinimap(at: { x: number; y: number } | null) {
+    this.minimap.mark(at);
   }
 
   /** The date in words for a moment (a tap on the week's days). */

@@ -2,36 +2,35 @@ import { spellAllowed } from "./bans.ts";
 import { ruleOn } from "./gameRules.ts";
 import type { MapEvent } from "@heroes/formats";
 import { skillFactor, specialtyIncome } from "../specialty.ts";
-import { BANK_LOAN, SPECIAL, cannotBorrow, castleGateTowns, coverOfDarkness, hasSpecial, manaVortexRefusal, useManaVortex, visitTownSpecials, weeklyTownSpecials } from "./townSpecials.ts";
+import { coverOfDarkness, weeklyTownSpecials } from "./townSpecials.ts";
+import { SPECIAL, hasSpecial } from "./buildings.ts";
 import { weekIndex } from "../calendar.ts";
 import { RESOURCES, isRecruitable } from "../creatures.ts";
 
 import { TOWNS } from "../townData.ts";
 import { randInt } from "../rng.ts";
-import { PLAYER_NAMES, customizeHero, makeHero, newTavernWeek, startingKit, tavernArmy, tavernHired, tavernOffer } from "./create.ts";
+import { PLAYER_NAMES, customizeHero, makeHero, newTavernWeek, startingKit, tavernArmy, tavernHired, tavernOffer } from "./heroFactory.ts";
 import { BANKS } from "../bankData.ts";
-import { checkGameEnd, isMissionCritical } from "./conditions.ts";
-import { applyCheat } from "./cheats.ts";
+import { checkGameEnd } from "./conditions.ts";
 import { mapData } from "./objects.ts";
-import { exchangeAll, moveJoiners, moveStack, transfer } from "./armies.ts";
-import { MACHINE_SLOT, machinePrice, assemble, bonus, disassemble, giveArtifact, moveArtifact, hasBonus, initEquipment, randomArtifactPool, wornArtifacts } from "./artifacts.ts";
-import { castAdventureSaid } from "./advSpells.ts";
-import { SPELL } from "../spells.ts";
-import { SPELLBOOK_COST, guildLevel, learnFromGuild, manaRegen, maxMana } from "./magic.ts";
-import { finalizeResearch, pickResearch, startResearch } from "./research.ts";
+import { bonus, giveArtifact, hasBonus, randomArtifactPool, wornArtifacts } from "./artifacts.ts";
+import { guildLevel, learnFromGuild, manaRegen, maxMana } from "./magic.ts";
 import { ESTATES, skillLevel } from "../skills.ts";
-import { marketCount, trade } from "./market.ts";
 import { DWELLINGS } from "../dwellingData.ts";
-import { AIRSHIP, airshipStop, boatAt, entersToVisit, findPaths, garrisonPass, isAirship, isStop, mapPathTo, maxMovement, refreshMovement, sailing, startDay, dayPool, stepPrice } from "./movement.ts";
+import { AIRSHIP, airshipStop, boatAt, closedFrom, entersToVisit, findPaths, garrisonPass, isAirship, isStop, landsIntoFight, mapPathTo, maxMovement, refreshMovement, sailing, startDay, dayPool, stepPrice, unseenHero } from "./movement.ts";
 import { type AdventureState, type AdvObject, type ArmySlot, type Component, type Hero, Obj, type PendingBattle, RESOURCE_NAMES, type TextRef } from "./types.ts";
-import { Terrain, heroSight, tileSpan, visitOffset, type World, reveal, revealOwned, visitTile } from "./world.ts";
-import { attackHero, catchUpLevels, chooseSkill, gainExperience, refreshLevelUps } from "./combat.ts";
-import { freeTileNear, meetMonster, resolveOffer, visit } from "./visit.ts";
-import { B, SHORT_OF_RESOURCES, SPECIAL_DWELLING_CREATURES, addRecruits, canPay, buildingsFromBits, build, recruit, townIncome, townInfo, upgradeInTown, visitingHero, garrisonHero, swapGarrisonHero, weeklyTownGrowth } from "./town.ts";
+import { Terrain, heroSight, isRevealed, tileSpan, visitOffset, type World, reveal, revealOwned, visitTile } from "./world.ts";
+import { attackHero, catchUpLevels } from "./combat.ts";
+import { enterTown, freeTileNear, heldAgainst, meetMonster, visit, visitBehindGuard } from "./visit.ts";
+import { SHORT_OF_RESOURCES, SPECIAL_DWELLING_CREATURES, canPay, buildingsFromBits, townIncome, visitingHero, weeklyTownGrowth } from "./town.ts";
+import { B, townInfo } from "./buildings.ts";
 import { Refusal } from "../refusal.ts";
-import { blacksmithMachine, buyMachineAt, cannotBuyMachine, learnSkillAt, tradeAt, upgradeAtHillFort } from "./trades.ts";
+import { applyAction } from "./actions.ts";
+import { joinerEvents, offerCreatures } from "./offer.ts";
 import { handicapped } from "./handicap.ts";
-import { answerPlayerScript, runScript, runTownScript, scriptOff } from "./scripts.ts";
+import { ALLYS_TOWN, allied } from "./teams.ts";
+export { ALLYS_TOWN, allied, friendly } from "./teams.ts";
+import { runScript, runTownScript, scriptOff } from "./scripts.ts";
 import { lineText } from "../gameLines.ts";
 
 export type AdventureAction =
@@ -108,6 +107,8 @@ export type AdventureAction =
   | { type: "learnSkill"; hero: number; object: number; skill: number }
   /** Hill Fort: upgrade an army stack. */
   | { type: "upgradeStack"; hero: number; object: number; slot: number }
+  /** A specialist's special upgrade (Gelu: Archers and Wood Elves to Sharpshooters) wherever the hero is (HotA: anywhere). */
+  | { type: "upgradeSpecial"; hero: number; slot: number }
   /** Dig for the Grail where the hero stands (needs a full day's movement). */
   | { type: "dig"; hero: number }
   /** Two of your heroes side by side: move troops (count to split) or artifacts between them. */
@@ -150,6 +151,8 @@ export type AdventureEvent =
   | { e: "battle"; hero: number; object: number }
   | { e: "battleResult"; hero: number; object: number; won: boolean; defender?: number }
   | { e: "town"; hero: number; object: number }
+  /** A town taken in a siege: the hero stands before its gate, not in it (visit.ts heldAgainst). */
+  | { e: "townTaken"; hero: number; object: number }
   | { e: "dwelling"; hero: number; object: number }
   | { e: "teleport"; hero: number; object: number; to: number }
   | { e: "shipyard"; hero: number; object: number }
@@ -231,16 +234,26 @@ export function abandonedMine(s: AdventureState, w: World, o: AdvObject): { guar
 }
 
 /**
- * Dungeon's Portal of Summoning: each week (and when built) a random flagged dwelling of the
- * owner lends its creature, a week's growth of it (heroes.thelazy.net/index.php/Portal_of_Summoning).
+ * Dungeon's Portal of Summoning: each week, when built, when its town is taken, and when an empty one's owner flags a
+ * dwelling, a random flagged dwelling of the owner lends one of its creatures, a week's base growth of it (half in a
+ * plague month, at least one), the old stock gone (heroes.thelazy.net Portal_of_Summoning; VCMI's setPortalDwelling).
+ * Every flagged map dwelling counts, visited or not: the map's own flags were never counted, as a dwelling's stock
+ * is made on its first visit (2026-11-19 18:41, Sandro's campaign: "the portal does nothing").
  */
 export function rollPortal(s: AdventureState, w: World, o: AdvObject) {
-  const dwellings = s.objects.filter((x) => !x.removed && x.owner === o.owner && x.dwelling && (dwellingCreatures(x)?.length ?? 0) > 0);
+  const dwellings = s.objects.filter((x) => !x.removed && x.owner === o.owner && o.owner >= 0 && (dwellingCreatures(x)?.length ?? 0) > 0);
   if (!dwellings.length) return void ((o.data ??= {}).portal = undefined);
   const d = dwellings[randInt(s, 0, dwellings.length - 1)];
   const options = dwellingCreatures(d)!;
   const creature = options[randInt(s, 0, options.length - 1)];
-  (o.data ??= {}).portal = { creature, available: w.creatures[creature]?.growth ?? 1 };
+  const growth = w.creatures[creature]?.growth ?? 1;
+  // (A week's growth of that dwelling; "not affected by the month of plague", heroes.thelazy.net Portal of Summoning.)
+  (o.data ??= {}).portal = { creature, available: growth };
+}
+
+/** A player flagged a dwelling: their empty Portals of Summoning fill at once (VCMI's setPortalDwelling on capture). */
+export function fillEmptyPortals(s: AdventureState, w: World, player: number) {
+  for (const o of s.objects) if (o.town && !o.removed && o.owner === player && hasSpecial(o, "dungeon", SPECIAL.s3) && !(o.data?.portal as { available?: number } | undefined)?.available) rollPortal(s, w, o);
 }
 
 /** The map's timed events due today: resources and a message for the players they're for (also on day 1). */
@@ -249,6 +262,13 @@ const onDifficulty = (s: AdventureState, ev: MapEvent) => ev.difficulties === un
 
 export function timedEvents(s: AdventureState, w: World): AdventureEvent[] {
   const out: AdventureEvent[] = [];
+  // The event's window: its words with what it gave or took pictured under them, as the original's (VCMI's
+  // handleTimeEvents: a component per resource, the window when there are words or components; The owner, 2026-11-09:
+  // Carpe Diem's weekly tax told its story and never the bill).
+  const told = (player: number, ev: MapEvent) => {
+    const components = ev.resources.flatMap((n, r) => (n ? [{ kind: "resource" as const, id: r, amount: n }] : []));
+    if (ev.message || components.length) out.push({ e: "message", player, text: ev.message ?? "", ...(components.length ? { components } : {}) });
+  };
   for (const ev of w.map.events ?? []) {
     const d = s.day - 1 - ev.first;
     if (d < 0 || (d > 0 && !(ev.every > 0 && d % ev.every === 0))) continue;
@@ -259,7 +279,7 @@ export function timedEvents(s: AdventureState, w: World): AdventureEvent[] {
       // HotA 1.8: a script instead of its own resources and message (unless the script turned it off).
       if (ev.script) return void (scriptOff(s, `player:${ev.script.id}`) || out.push(...runScript(s, w, "player", ev.script.id, i)));
       ev.resources.forEach((n, r) => (p.resources[r] = Math.max(0, p.resources[r] + n)));
-      if (ev.message && p.controller === "human") out.push({ e: "message", player: i, text: ev.message });
+      if (p.controller === "human") told(i, ev);
     });
   }
   // Town events: for the town's owner, resources, new buildings and extra creatures.
@@ -282,7 +302,7 @@ export function timedEvents(s: AdventureState, w: World): AdventureEvent[] {
       (ev.creatures ?? []).forEach((n, l) => {
         if (n > 0 && l < o.town!.available.length) o.town!.available[l] += n;
       });
-      if (ev.message && p.controller === "human") out.push({ e: "message", player: o.owner, text: ev.message });
+      if (p.controller === "human") told(o.owner, ev);
     }
   }
   return out;
@@ -340,7 +360,7 @@ export function dwellingPrice(w: World, o: AdvObject, creature: number): number[
   return c && (c.level !== 1 || o.type === REFUGEE_CAMP) ? [...c.cost] : [0, 0, 0, 0, 0, 0, 0];
 }
 
-function recruitDwelling(s: AdventureState, w: World, h: Hero, o: AdvObject, slot: number, count: number): AdventureEvent[] {
+export function recruitDwelling(s: AdventureState, w: World, h: Hero, o: AdvObject, slot: number, count: number): AdventureEvent[] {
   const found = o && dwellingOf(w, o, false);
   if (!found) throw new Refusal("not a dwelling");
   if (o.owner !== h.owner && o.type !== REFUGEE_CAMP) throw new Refusal("flag the dwelling first");
@@ -354,22 +374,22 @@ function recruitDwelling(s: AdventureState, w: World, h: Hero, o: AdvObject, slo
   if (!canPay(cost, res)) throw new Refusal(SHORT_OF_RESOURCES);
   // No room: they wait in the "make room" window, as creatures joining on the map do (2026-11-03: not refused
   // silently); those left there go back to the dwelling and are refunded (dropJoiners). The computer can't answer it.
-  const full = !addToArmy(h, creature, count);
-  if (full && s.players[h.owner]?.controller !== "human") throw new Refusal("no free army slot");
+  // (The computer buys only what fits: it pays for them.)
+  const human = s.players[h.owner]?.controller === "human";
+  if (!human && !h.army.some((x) => !x || x.creature === creature)) throw new Refusal("no free army slot");
   cost.forEach((n, i) => (res[i] -= n));
   o.dwelling = found.d;
   found.d.available[slot] -= count;
-  if (full) {
-    h.joiners = [{ creature, count }, null, null, null, null, null, null];
+  if (!offerCreatures(s, w, h, creature, count)) {
     h.joinersFrom = { object: o.id, slot, creature, price: dwellingPrice(w, o, creature) };
-    return [{ e: "joiners", hero: h.id }];
+    return [];
   }
   s.log.push(`${h.name} recruits ${count} ${c.plural}.`);
   return [];
 }
 
 /** Joiners nobody made room for leave; bought at a dwelling, they go back to it and their price is refunded. */
-function dropJoiners(s: AdventureState, h: Hero) {
+export function dropJoiners(s: AdventureState, h: Hero) {
   const from = h.joinersFrom;
   const o = from && s.objects[from.object];
   if (from && o?.dwelling) {
@@ -383,15 +403,6 @@ function dropJoiners(s: AdventureState, h: Hero) {
   delete h.joinersFrom;
 }
 
-/** Adds creatures to a matching or free slot; false when the army is full. */
-export function addToArmy(h: Hero, creature: number, count: number): boolean {
-  const same = h.army.findIndex((x) => x?.creature === creature);
-  const free = h.army.findIndex((x) => !x);
-  if (same >= 0) h.army[same]!.count += count;
-  else if (free >= 0) h.army[free] = { creature, count };
-  else return false;
-  return true;
-}
 
 // Names for weeks and months without a creature, in the order of the original's lists (ARRAYTXT's gWeekNames from
 // line WEEK_NAME_LINE, gMonthNames from MONTH_NAME_LINE): the screen shows the game's own word, in its language.
@@ -504,16 +515,20 @@ export function bankReward(s: AdventureState, w: World, h: Hero, o: AdvObject): 
   });
   for (const [creature, count] of lvl.creatures ?? []) {
     const name = w.creatures[creature]?.plural ?? "creatures";
-    got.push(addToArmy(h, creature, count) ? `${count} ${name}` : `${count} ${name} (no room, they leave)`);
+    offerCreatures(s, w, h, creature, count);
+    got.push(`${count} ${name}`);
     components.push({ kind: "creature", id: creature, amount: count });
   }
   if (lvl.spells) {
     // Needs a spellbook and enough Wisdom (level 3 basic, 4 advanced, 5 expert).
     // (The Pyramid's spell, if the map chose one.)
-    const pool = (w.data.spells ?? []).filter((sp) => sp.level === lvl.spells && sp.id < 70 && !h.spells?.includes(sp.id) && spellAllowed(s, sp.id));
-    const given = w.data.spells?.find((sp) => sp.id === (o.data?.spell as number | undefined));
-    const sp = given ?? (pool.length ? pool[randInt(s, 0, pool.length - 1)] : undefined);
-    if (sp && h.spells && 2 + skillLevel(h.skills, "wisdom") >= sp.level) {
+    // The spell is the Pyramid's own, one for the game (VCMI's CBank: set at the object's init), never picked to suit
+    // the hero who beat its guards: a hero who knows it already learns nothing new.
+    const pool = (w.data.spells ?? []).filter((sp) => sp.level === lvl.spells && sp.id < 70 && spellAllowed(s, sp.id));
+    if (o.data?.spell === undefined && pool.length) (o.data ??= {}).spell = pool[randInt(s, 0, pool.length - 1)].id;
+    const sp = w.data.spells?.find((x) => x.id === (o.data?.spell as number | undefined));
+    if (sp && h.spells?.includes(sp.id)) got.push(`the spell ${sp.name}, known already`);
+    else if (sp && h.spells && 2 + skillLevel(h.skills, "wisdom") >= sp.level) {
       h.spells.push(sp.id);
       got.push(`the spell ${sp.name}`);
       spell = { name: sp.name };
@@ -539,7 +554,7 @@ export function bankReward(s: AdventureState, w: World, h: Hero, o: AdvObject): 
 }
 export { MINE_INCOME };
 
-function pos(w: World, i: number) {
+export function pos(w: World, i: number) {
   return { x: i % w.size, y: Math.floor(i / w.size) % w.size, z: Math.floor(i / (w.size * w.size)) };
 }
 
@@ -582,6 +597,24 @@ export function canAct(s: AdventureState, player: number): boolean {
   return s.turnMode === "simultaneous" ? !s.ended[player] : s.current === player;
 }
 
+/**
+ * What a player may answer outside their turn: a timed event's question comes at the day's start, perhaps in another
+ * player's turn, and so may creatures given then (the garrison window), or a level-up won defending.
+ */
+export const ANY_TIME_ACTIONS: ReadonlySet<string> = new Set<string>(["answerScript", "chooseSkill", "moveJoiners", "closeJoiners"]);
+
+/**
+ * The actions that don't move the game on while creatures wait in the garrison window (VCMI's CGarrisonDialogQuery lets
+ * through what it lets through: the window's moves and Dismiss): the window's own, the hero's own army and artifacts
+ * (its screen opens from the window's portrait), and answers to questions open beside it (a level-up won in the same
+ * fight, a script's question). Everything else is the window closed first: whoever is still above leaves.
+ */
+export function keepsJoiners(a: AdventureAction): boolean {
+  if (a.type === "transfer" || a.type === "exchangeAll") return a.heroes[0] === a.heroes[1];
+  return KEEPS_JOINERS.has(a.type);
+}
+const KEEPS_JOINERS: ReadonlySet<string> = new Set<string>(["moveJoiners", "closeJoiners", "dismissStack", "equip", "assemble", "disassemble", "heroSettings", "sleep", "chooseSkill", "answerScript"]);
+
 /** Validates and applies an adventure action for `player`. */
 export function applyAdventureAction(s: AdventureState, w: World, action: AdventureAction, player = s.current): AdventureEvent[] {
   if (!action || typeof action !== "object" || typeof action.type !== "string") throw new Refusal("not an action");
@@ -590,18 +623,21 @@ export function applyAdventureAction(s: AdventureState, w: World, action: Advent
   // (A timed event's question comes at the day's start, perhaps in another player's turn: answered any time. So is a
   // level-up won defending in another's turn: chosen right after that battle, not when the turn comes round,
   // The owner 2026-11-02T23-50.)
-  if (!canAct(s, player) && !((action.type === "answerScript" || action.type === "chooseSkill") && s.players[player]?.alive)) throw new Refusal(s.turnMode === "simultaneous" ? "you've ended your turn" : "not your turn");
+  if (!canAct(s, player) && !(ANY_TIME_ACTIONS.has(action.type) && s.players[player]?.alive)) throw new Refusal(s.turnMode === "simultaneous" ? "you've ended your turn" : "not your turn");
   w.refresh(s);
-  // Joiners nobody made room for are gone once the player does anything else.
-  if (action.type !== "moveJoiners") for (const h of s.heroes) if (h.joiners && h.owner === player) dropJoiners(s, h);
+  // Joiners nobody made room for leave at the window's OK (closeJoiners), or as soon as the game moves on without it
+  // (a step, a visit, a purchase, the turn's end: the original's window is modal, so that never comes from a screen).
+  // What the window itself does, the hero screen opened from it, and answers to other open questions keep them
+  // (2026-11-22: Griffins bought, a stack dismissed in the window to make room, the Griffins gone).
+  if (!keepsJoiners(action)) for (const h of s.heroes) if (h.joiners && !h.joinersNew && h.owner === player) dropJoiners(s, h);
   const events = applyAction(s, w, action, player);
   refreshMovement(s, w);
   checkGameEnd(s, w);
-  return [...events, ...passIfOut(s, w)];
+  return [...events, ...passIfOut(s, w), ...joinerEvents(s)];
 }
 
 /** The player's switch for monoliths' exits in turn, as its move or visit carries it (absent: left as it was). */
-function portalsSwitch(s: AdventureState, player: number, on: boolean | undefined) {
+export function portalsSwitch(s: AdventureState, player: number, on: boolean | undefined) {
   const p = s.players[player];
   if (p && typeof on === "boolean") p.cyclicPortals = on || undefined;
 }
@@ -627,369 +663,86 @@ export function passIfOut(s: AdventureState, w: World): AdventureEvent[] {
   return endTurn(s, w, s.current);
 }
 
-function applyAction(s: AdventureState, w: World, action: AdventureAction, player: number): AdventureEvent[] {
-  switch (action.type) {
-    case "move": {
-      const h = yourHero(s, action.hero, player);
-      if (h.garrison !== undefined) throw new Refusal("The hero is in the garrison.");
-      portalsSwitch(s, player, action.cyclicPortals);
-      const events = moveHero(s, w, action.hero, action.to, typeof action.steps === "number" && action.steps > 0 ? Math.floor(action.steps) : undefined, action.throughGarrisons === true);
-      // (A human's goal, for an allied computer player to leave alone: kept until the hero is there.)
-      if (s.players[player]?.controller === "human" && !h.removed && w.index(h.x, h.y, h.z) !== action.to) h.heading = action.to;
-      else delete h.heading;
-      return events;
-    }
-    case "visit":
-      portalsSwitch(s, player, action.cyclicPortals);
-      return revisit(s, w, action.hero, player);
-    case "swapGarrison": {
-      const o = yourTown(s, action.town, player);
-      swapGarrisonHero(s, w, o);
-      w.refresh(s);
-      return [];
-    }
-    case "endTurn":
-      return endTurn(s, w, player);
-    case "moveStack":
-      return moveStack(s, w, player, action);
-    case "manaVortex": {
-      const o = yourTown(s, action.town, player);
-      // HotA: asked for, by the visiting hero only (heroes.thelazy.net Mana Vortex).
-      const h = visitingHero(s, w, o);
-      if (!h) throw new Refusal("A visiting hero must be in the town.");
-      const week = Math.floor((s.day - 1) / 7);
-      const why = manaVortexRefusal(o, h, week, maxMana);
-      if (why) throw new Refusal(why);
-      s.log.push(useManaVortex(o, h, week, maxMana).replace(/[{}]/g, "").replace(/\n+/g, " "));
-      return [];
-    }
-    case "research":
-    case "researchPick":
-    case "researchFinalize": {
-      const o = yourTown(s, action.town, player);
-      if (action.type === "research") startResearch(s, w.data.spells ?? [], o, action.level, action.slot);
-      else if (action.type === "researchPick") pickResearch(o, action.spell);
-      else finalizeResearch(o);
-      // A finalized spell is learned by the heroes in town at once.
-      for (const h of [visitingHero(s, w, o), garrisonHero(s, o)]) if (h) learnFromGuild(s, w, h, o);
-      return [];
-    }
-    case "buyMachine": {
-      const o = yourTown(s, action.town, player);
-      const why = cannotBuyMachine(s, w, o);
-      if (why) throw new Refusal(why);
-      const art = blacksmithMachine(o);
-      const hero = visitingHero(s, w, o)!;
-      initEquipment(hero);
-      s.players[player].resources[6] -= machinePrice(w, art);
-      hero.equipped![MACHINE_SLOT[art]] = art;
-      return [];
-    }
-    case "dig": {
-      const h = yourHero(s, action.hero, player);
-      const why = cannotDig(s, w, h);
-      if (why) throw new Refusal(why.text);
-      const here = w.index(h.x, h.y, h.z);
-      h.movement = 0;
-      (s.holes ??= []).push(here);
-      const g = s.grail;
-      if (g && !g.found && g.x === h.x && g.y === h.y && g.z === h.z) {
-        g.found = true;
-        giveArtifact(h, w.data.artifacts, GRAIL_ARTIFACT);
-        s.log.push(`${h.name} digs up the Grail!`);
-        // GENRLTXT 58 and the Grail's name (VCMI's CGameHandler::dig).
-        const grail = w.data.artifacts[GRAIL_ARTIFACT]?.name ?? "Grail";
-        return [{ e: "visit", hero: h.id, object: -1, message: lineText({ file: "genrltxt", id: 58, more: [grail] }), text: { file: "genrltxt", id: 58, more: [grail] }, components: [{ kind: "artifact", id: GRAIL_ARTIFACT }], sound: "ULTIMATEARTIFACT" }];
-      }
-      return [{ e: "visit", hero: h.id, object: -1, message: lineText({ file: "genrltxt", id: 59 }), text: { file: "genrltxt", id: 59 }, sound: "DIGSOUND" }];
-    }
-    case "castSpell": {
-      const h = yourHero(s, action.hero, player);
-      const spell = w.data.spells?.[action.spell];
-      if (!spell) throw new Refusal("unknown spell");
-      const said = castAdventureSaid(s, w, h, spell, action.target);
-      s.log.push(`${h.name} casts ${spell.name}.`);
-      const out: AdventureEvent[] = [{ e: "spell", hero: h.id, spell: spell.id, message: said.text, ...(said.ref ? { text: said.ref } : {}) }];
-      // HotA: landing by Dimension Door in a monster's zone starts the fight (the mod's dimensionDoorTriggersGuards).
-      const guard = spell.id === SPELL.DIMENSION_DOOR ? w.guardedBy[action.target ?? -1] : 0;
-      if (guard) out.push(...meetMonster(s, w, h, s.objects[guard - 1]));
-      return out;
-    }
-    case "exchangeAll":
-      return exchangeAll(s, w, player, action);
-    case "transfer":
-      return transfer(s, w, player, action);
-    case "equip": {
-      const h = yourHero(s, action.hero, player);
-      moveArtifact(w.data.artifacts, h, action.from, h, action.to);
-      return [];
-    }
-    case "assemble":
-    case "disassemble": {
-      const h = yourHero(s, action.hero, player);
-      if (action.type === "assemble") assemble(w.data.artifacts, h, action.artifact);
-      else disassemble(h, action.slot);
-      return [];
-    }
-    case "buySpellbook": {
-      const h = yourHero(s, action.hero, player);
-      if (h.spells) throw new Refusal("already has a spellbook");
-      const town = s.objects.find((o) => o.town && o.owner === player && guildLevel(o) > 0 && w.visitBy[w.index(h.x, h.y, h.z)] === o.id + 1);
-      if (!town) throw new Refusal("spellbooks are sold in towns with a mage guild");
-      if (s.players[player].resources[6] < SPELLBOOK_COST) throw new Refusal(`a spellbook costs ${SPELLBOOK_COST} gold`);
-      s.players[player].resources[6] -= SPELLBOOK_COST;
-      h.spells = [];
-      initEquipment(h);
-      learnFromGuild(s, w, h, town);
-      return [];
-    }
-    case "chooseSkill": {
-      const h = s.heroes[action.hero];
-      if (h?.owner !== player || !h.levelUps?.length) throw new Refusal("no skill to choose");
-      const offer = h.levelUps.shift()!;
-      h.levelUpPrimary?.shift();
-      s.log.push(...chooseSkill(s, w, h, offer, action.option));
-      refreshLevelUps(s, w, h);
-      return [];
-    }
-    case "buildBoat":
-      return buildBoat(s, w, player, action.object);
-    case "giveResources": {
-      const at = (h: Hero) => objectBeside(s, w, h);
-      const post = s.heroes.some((h) => h.owner === player && !h.removed && [99, 221].includes(at(h)?.type ?? -1));
-      if (!marketCount(s, player) && !post) throw new Refusal("you need a Marketplace");
-      const to = s.players[action.to];
-      if (!to?.alive || action.to === player) throw new Refusal("no such player to give to");
-      const res = s.players[player].resources;
-      if (!Number.isInteger(action.resource) || action.resource < 0 || action.resource > 6) throw new Refusal("no such resource");
-      if (!Number.isInteger(action.amount) || action.amount <= 0 || action.amount > res[action.resource]) throw new Refusal("not that much to give");
-      res[action.resource] -= action.amount;
-      to.resources[action.resource] += action.amount;
-      s.log.push(`${PLAYER_NAMES[player] ?? "A player"} sends ${action.amount} ${RESOURCE_NAMES[action.resource]} to ${PLAYER_NAMES[action.to] ?? "another player"}.`);
-      return [];
-    }
-    case "trade": {
-      // A hero at a Trading Post gets five marketplaces' rates.
-      const at = (h: Hero) => objectBeside(s, w, h);
-      const mine = s.heroes.filter((h) => h.owner === player && !h.removed);
-      const post = mine.some((h) => [99, 221].includes(at(h)?.type ?? -1));
-      // Warlock's Lab (HotA): mercury, sulfur, crystal and gems one for one.
-      const lab = mine.some((h) => at(h)?.type === 144 && at(h)?.subid === 9);
-      if (lab && PRECIOUS.includes(action.from) && PRECIOUS.includes(action.to) && action.from !== action.to) {
-        const res = s.players[player].resources;
-        if (!Number.isInteger(action.lots) || action.lots <= 0 || res[action.from] < action.lots) throw new Refusal("not enough to trade");
-        res[action.from] -= action.lots;
-        res[action.to] += action.lots;
-        return [];
-      }
-      trade(s, player, action.from, action.to, action.lots, post ? 5 : 0);
-      return [];
-    }
-    case "castleGate": {
-      const h = s.heroes[action.hero];
-      const o = s.objects[action.town];
-      if (h?.owner !== player || h.removed || !o?.town || visitingHero(s, w, o) !== h) throw new Refusal("the hero must be in the town");
-      if (o.owner !== player && !allied(s, o.owner, player)) throw new Refusal("not a friendly town");
-      const dest = castleGateTowns(s, o, (t) => visitTile(w, t) >= 0 && !w.heroAt[visitTile(w, t)], player).find((t) => t.id === action.to);
-      if (!dest) throw new Refusal("You can't go there.");
-      const to = visitTile(w, dest);
-      [h.x, h.y, h.z] = [to % w.size, Math.floor(to / w.size) % w.size, Math.floor(to / (w.size * w.size))];
-      reveal(s, w, h.owner, h.x, h.y, h.z, heroSight(h));
-      w.refresh(s);
-      s.log.push(`${h.name} passes through the Castle Gate to ${dest.name ?? "town"}.`);
-      return [{ e: "teleport", hero: h.id, object: o.id, to }];
-    }
-    case "bankLoan": {
-      const o = s.objects[action.town];
-      const why = o ? cannotBorrow(o, player) : "no Bank here";
-      if (why) throw new Refusal(why);
-      (o.data ??= {}).loanDays = BANK_LOAN.days;
-      s.players[player].resources[6] += BANK_LOAN.gold;
-      s.log.push(`The Bank lends ${BANK_LOAN.gold} gold.`);
-      return [];
-    }
-    case "moveJoiners":
-      return moveJoiners(s, w, player, action);
-    case "closeJoiners":
-      // (Cleared above, as for any other action.)
-      return [];
-    case "answerOffer": {
-      const h = s.heroes[action.hero];
-      if (h?.owner !== player || h.removed || !h.offer) throw new Refusal("no offer to answer");
-      const offer = h.offer;
-      delete h.offer;
-      const o = s.objects[offer.object];
-      // (A script's question goes on even when its object is gone: a box opened, a guard left.)
-      if (!o || (o.removed && offer.kind !== "script")) return [];
-      return resolveOffer(s, w, h, o, offer, action.accept, action.option);
-    }
-    case "answerScript":
-      if (!s.players[player]?.script) throw new Refusal("no question to answer");
-      return answerPlayerScript(s, w, player, action.accept, action.option);
-    case "cheat": {
-      if (typeof action.code !== "string") throw new Refusal("no such cheat");
-      const h = action.hero !== undefined ? s.heroes[action.hero] : undefined;
-      const t = action.town !== undefined ? s.objects[action.town] : undefined;
-      const msg = applyCheat(s, w, player, action.code, h?.owner === player && !h.removed ? h : undefined, t);
-      if (msg === null) return [];
-      return msg ? [{ e: "message", player, text: msg }] : [];
-    }
-    case "heroSettings": {
-      const h = yourHero(s, action.hero, player);
-      if (action.tight !== undefined) h.tight = action.tight || undefined;
-      if (action.tactics !== undefined) h.noTactics = !action.tactics || undefined;
-      return [];
-    }
-    case "dismiss": {
-      const h = yourHero(s, action.hero, player);
-      const towns = s.objects.some((o) => o.town && !o.removed && o.owner === player);
-      if (!towns && heroesOf(s, player).length <= 1) throw new Refusal("You can't dismiss your last hero without a town.");
-      if (h.boat !== undefined) throw new Refusal("A hero can't be dismissed at sea.");
-      if (isMissionCritical(s, h.id)) throw new Refusal("The map needs this hero: dismissing it would lose the game.");
-      h.removed = true;
-      h.retired = true;
-      h.army = [];
-      s.log.push(`${h.name} is dismissed.`);
-      w.refresh(s);
-      checkGameEnd(s, w);
-      return [];
-    }
-    case "dismissStack": {
-      const h = action.hero !== undefined ? s.heroes[action.hero] : undefined;
-      const o = action.town !== undefined ? s.objects[action.town] : undefined;
-      if (h ? h.owner !== player || h.removed : !o?.town || o.owner !== player) throw new Refusal("not yours");
-      const army = h ? h.army : o!.town!.garrison;
-      if (!army[action.slot]) throw new Refusal("nothing to dismiss");
-      if (h && army.filter((x) => x).length <= 1) throw new Refusal("a hero needs at least one stack");
-      army[action.slot] = null;
-      return [];
-    }
-    case "sleep": {
-      const h = yourHero(s, action.hero, player);
-      h.asleep = action.asleep || undefined;
-      return [];
-    }
-    case "buyArtifact":
-    case "sellStack":
-    case "transform":
-    case "townGate":
-    case "sellArtifact":
-    case "sacrifice":
-    case "hireAt": {
-      const h = yourHero(s, action.hero, player);
-      const o = s.objects[action.object];
-      if (!o) throw new Refusal("nothing there");
-      if (!heroAtObject(w, h, o)) throw new Refusal("the hero must be there");
-      const res = s.players[player].resources;
-      if (action.type !== "hireAt") return tradeAt(s, w, player, h, o, action);
-      // Hiring at a map tavern: the new hero appears on a free tile around it.
-      const type = tavernOffer(s, player, w.data.classTavernOdds)[action.slot];
-      if (type === undefined) throw new Refusal("nobody to hire");
-      const why = cannotHireAt(s, w, h, player);
-      if (why) throw new Refusal(why);
-      const spot = freeTileNear(w, h.x, h.y, h.z);
-      res[6] -= HERO_COST;
-      const hired = hireFromTavern(s, w, player, action.slot, pos(w, spot));
-      w.refresh(s);
-      // (The new hero just appears: the original says nothing.)
-      return [{ e: "visit", hero: hired.id, object: o.id, message: "" }];
-    }
-    case "buyMachineAt":
-    case "learnSkill":
-    case "upgradeStack": {
-      const h = yourHero(s, action.hero, player);
-      const o = s.objects[action.object];
-      if (!o) throw new Refusal("nothing there");
-      if (!heroAtObject(w, h, o)) throw new Refusal("the hero must be there");
-      if (action.type === "buyMachineAt") return buyMachineAt(s, w, h, o, action.artifact, player);
-      if (action.type === "learnSkill") return learnSkillAt(s, w, h, o, action.skill, player);
-      return upgradeAtHillFort(s, w, h, o, action.slot, player);
-    }
-    case "recruitDwelling":
-      return recruitDwelling(s, w, yourHero(s, action.hero, player), s.objects[action.object], action.slot, action.count);
-    case "recruitPortal": {
-      const o = s.objects[action.town];
-      if (!o?.town || o.owner !== player || !hasSpecial(o, "dungeon", SPECIAL.s3)) throw new Refusal("no Portal of Summoning here");
-      const portal = o.data?.portal as { creature: number; available: number } | undefined;
-      if (!portal || action.count < 1 || action.count > portal.available) throw new Refusal("not that many available");
-      const c = w.creatures[portal.creature];
-      const res = s.players[player].resources;
-      const cost = c.cost.map((n) => n * action.count);
-      if (!canPay(cost, res)) throw new Refusal(SHORT_OF_RESOURCES);
-      if (!addRecruits(s, w, o, portal.creature, action.count)) throw new Refusal("No free army slot.");
-      cost.forEach((n, i) => (res[i] -= n));
-      portal.available -= action.count;
-      return [];
-    }
-    case "build":
-    case "recruit":
-    case "upgradeInTown":
-    case "hireHero":
-    case "takeGarrison": {
-      const o = yourTown(s, action.town, player);
-      if (action.type === "upgradeInTown") {
-        upgradeInTown(s, w, o, action.who, action.slot);
-        return [];
-      }
-      if (action.type === "hireHero") return hireHero(s, w, o, action.slot);
-      if (action.type === "build") {
-        build(s, w, o, action.building);
-        // A new guild level (or the Library) teaches the heroes in the town at once, as the original.
-        for (const h of [visitingHero(s, w, o), garrisonHero(s, o)]) if (h) learnFromGuild(s, w, h, o);
-        if (hasSpecial(o, "dungeon", SPECIAL.s3) && action.building === SPECIAL.s3) rollPortal(s, w, o);
-        // A bonus building (Hall of Valhalla, Battle Academy, Stables...) gives the heroes in the town its gift at once,
-        // with its message, as VCMI's buildStructure visits them.
-        const gifts: AdventureEvent[] = [];
-        for (const h of [visitingHero(s, w, o), garrisonHero(s, o)])
-          if (h)
-            for (const g of visitTownSpecials(s, o, h, { maxMana, gainExperience: (x, xp) => gainExperience(s, w, x, xp) }, action.building)) {
-              s.log.push(g.message.replace(/[{}]/g, "").replace(/\n+/g, " "));
-              gifts.push({ e: "visit", hero: h.id, object: o.id, ...g });
-            }
-        return [{ e: "built", object: o.id, building: action.building }, ...gifts];
-      }
-      if (action.type === "recruit") {
-        recruit(s, w, o, action.level, action.upgraded, action.count, action.second);
-        return [];
-      }
-      const hero = visitingHero(s, w, o);
-      if (!hero) throw new Refusal("no hero in town");
-      takeGarrison(o, hero);
-      return [];
-    }
-    default:
-      throw new Refusal(`unknown action ${(action as { type: unknown }).type}`);
-  }
-}
-
 export const BOAT_COST = [10, 0, 0, 0, 0, 0, 1000];
 /** HotA's Airship Yard (shipyard subtype 1) builds airships for 5000 gold and 20 wood (heroes.thelazy.net Airship Yard). */
 export const AIRSHIP_COST = [20, 0, 0, 0, 0, 0, 5000];
 export const isAirshipYard = (o: AdvObject) => o.type === Obj.SHIPYARD && o.subid === 1;
 export const boatCost = (o: AdvObject) => (isAirshipYard(o) ? AIRSHIP_COST : BOAT_COST);
 
-/** Where a shipyard (map object or town) puts its boats: the nearest free water tile by its entrance (an airship: clear land). */
+/**
+ * Where a shipyard (map object or town) puts its boats: the nearest free water tile by its entrance that a hero at the
+ * entrance can walk to and board (an airship: clear land). Failing that, the nearest free water tile, as before.
+ * A Carpe Diem shipyard put its boats above its own entrance, which is never left upwards, between two blocked tiles:
+ * no one could board them (2026-11-07).
+ */
 export function boatSpot(s: AdventureState, w: World, o: AdvObject): number {
   const gate = visitTile(w, o);
   if (gate < 0) return -1;
   const gx = gate % w.size;
   const gy = Math.floor(gate / w.size) % w.size;
+  const air = isAirshipYard(o);
+  const shore = air ? undefined : walkable(s, w, gate);
   let best = -1;
   let bestD = Infinity;
   for (let dy = -3; dy <= 3; dy++) {
     for (let dx = -3; dx <= 3; dx++) {
       const i = w.index(gx + dx, gy + dy, o.z);
-      if (i < 0 || (isAirshipYard(o) ? !airshipStop(w, s, i) : w.map.tiles[i].terrain !== Terrain.WATER || w.blocked(i) || w.visitBy[i] || w.heroAt[i])) continue;
-      const d = dx * dx + dy * dy;
+      if (i < 0 || (air ? !airshipStop(w, s, i) : w.map.tiles[i].terrain !== Terrain.WATER || w.blocked(i) || w.visitBy[i] || w.heroAt[i])) continue;
+      // (Boardable ones first: any unboardable one counts as farther than every boardable one.)
+      const d = dx * dx + dy * dy + (shore && !boardable(s, w, i, shore) ? 100 : 0);
       if (d < bestD) [best, bestD] = [i, d];
     }
   }
   return best;
 }
 
+const STEPS = [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx) => [dx, dy] as const)).filter(([dx, dy]) => dx || dy);
+
+/** The land a hero at the shipyard's entrance walks to, near it (6 tiles every way; guards fought, objects not entered). */
+function walkable(s: AdventureState, w: World, gate: number): Set<number> {
+  const gx = gate % w.size;
+  const gy = Math.floor(gate / w.size) % w.size;
+  const z = Math.floor(gate / (w.size * w.size));
+  const seen = new Set([gate]);
+  const todo = [gate];
+  while (todo.length) {
+    const i = todo.pop()!;
+    // (Another object's entrance is a stop: the walk goes no further from it.)
+    if (i !== gate && w.visitBy[i]) continue;
+    const x = i % w.size;
+    const y = Math.floor(i / w.size) % w.size;
+    for (const [dx, dy] of STEPS) {
+      if (Math.abs(x + dx - gx) > 6 || Math.abs(y + dy - gy) > 6) continue;
+      const j = w.index(x + dx, y + dy, z);
+      if (j < 0 || seen.has(j) || w.blocked(j)) continue;
+      const t = w.map.tiles[j].terrain;
+      if (t === Terrain.WATER || t === Terrain.ROCK) continue;
+      if (closedFrom(w, s, j, -dx, -dy) || closedFrom(w, s, i, dx, dy)) continue;
+      seen.add(j);
+      todo.push(j);
+    }
+  }
+  return seen;
+}
+
+/** A boat on water tile `i` can be boarded from that land: a step onto it from a tile of it is allowed (VCMI's canMoveBetween). */
+function boardable(s: AdventureState, w: World, i: number, land: Set<number>): boolean {
+  const x = i % w.size;
+  const y = Math.floor(i / w.size) % w.size;
+  const z = Math.floor(i / (w.size * w.size));
+  for (const [dx, dy] of STEPS) {
+    // The land tile n, a step (-dx, -dy) away from it to the boat.
+    const n = w.index(x + dx, y + dy, z);
+    if (n >= 0 && land.has(n) && !closedFrom(w, s, i, dx, dy) && !closedFrom(w, s, n, -dx, -dy)) return true;
+  }
+  return false;
+}
+
 /** Why a boat can't be built here right now (or null). */
 export function cannotBuildBoat(s: AdventureState, w: World, o: AdvObject | undefined, player: number): string | null {
-  if (!o || o.owner !== player) return "Not your shipyard.";
+  // (A shipyard on the map serves its owner and their allies, heroes.thelazy.net Shipyard: "can be used by the owner
+  // or an ally"; a town's own shipyard only the town's owner, who alone builds there.)
+  if (!o || (o.owner !== player && !(o.owner >= 0 && !o.town && allied(s, o.owner, player)))) return "Not your shipyard.";
   if (o.town && !o.town.built.includes(B.SHIPYARD)) return "Build a Shipyard first.";
   if (!o.town && o.type !== Obj.SHIPYARD) return "Not a shipyard.";
   if (boatSpot(s, w, o) < 0) return isAirshipYard(o) ? "There's no clear ground for an airship." : "There's no free water for a boat.";
@@ -1045,14 +798,21 @@ export const MAX_HEROES = 8;
 const NO_HIRING = "Hiring heroes is not allowed on this map.";
 const hiringBanned = (w: World, player: number) => !!w.map.hotaOptions?.hiringBanned?.[player];
 
-export function cannotHire(s: AdventureState, w: World, o: AdvObject): string | null {
-  if (hiringBanned(w, o.owner)) return NO_HIRING;
+/**
+ * Why `player` can't hire in this town's tavern now (or null). The town's owner, or an ally (VCMI's
+ * HeroPoolProcessor::hireHero refuses only "Can't buy hero in enemy town!"): the buyer's own tavern offer, gold and
+ * hero count, the new hero theirs, at the town's gate, which must be free ("There is visiting hero - no place!").
+ */
+/** Why no hero can be hired at a town with one standing in its gate (the hired hero comes out there). */
+export const GATE_TAKEN = "A hero is standing in the town gate.";
+export function cannotHire(s: AdventureState, w: World, o: AdvObject, player = o.owner): string | null {
+  if (hiringBanned(w, player)) return NO_HIRING;
   if (!o.town?.built.includes(B.TAVERN)) return "Build a Tavern first.";
-  if (mapHeroesOf(s, o.owner).length >= MAX_HEROES) return `You already have ${MAX_HEROES} heroes on the map.`;
-  if (visitingHero(s, w, o)) return "A hero is standing in the town gate.";
-  if (s.players[o.owner].resources[6] < HERO_COST) return `A hero costs ${HERO_COST} gold.`;
+  if (mapHeroesOf(s, player).length >= MAX_HEROES) return `You already have ${MAX_HEROES} heroes on the map.`;
+  if (visitingHero(s, w, o)) return GATE_TAKEN;
+  if (s.players[player].resources[6] < HERO_COST) return `A hero costs ${HERO_COST} gold.`;
   // (Every hero of the map hired, imprisoned or banned already.)
-  if (!tavernOffer(s, o.owner, w.data.classTavernOdds).length) return "the tavern is empty";
+  if (!tavernOffer(s, player, w.data.classTavernOdds).length) return "the tavern is empty";
   return null;
 }
 
@@ -1070,7 +830,7 @@ export function cannotHireAt(s: AdventureState, w: World, h: Hero, player: numbe
  * as they were (one creature of their first stack if they kept no army), a new one with the slot's army;
  * the other slot's hero stays, and a new one takes the hired one's place (VCMI's HeroPoolProcessor::hireHero).
  */
-function hireFromTavern(s: AdventureState, w: World, player: number, slot: number, at: { x: number; y: number; z: number }): Hero {
+export function hireFromTavern(s: AdventureState, w: World, player: number, slot: number, at: { x: number; y: number; z: number }): Hero {
   const type = s.players[player].tavern![slot];
   const back = s.heroes.find((x) => x.removed && x.retired && x.type === type);
   let h: Hero;
@@ -1091,10 +851,10 @@ function hireFromTavern(s: AdventureState, w: World, player: number, slot: numbe
   return h;
 }
 
-function hireHero(s: AdventureState, w: World, o: AdvObject, slot: number): AdventureEvent[] {
-  const why = cannotHire(s, w, o);
+export function hireHero(s: AdventureState, w: World, o: AdvObject, slot: number, player = o.owner): AdventureEvent[] {
+  const why = cannotHire(s, w, o, player);
   if (why) throw new Refusal(why);
-  const offer = tavernOffer(s, o.owner, w.data.classTavernOdds);
+  const offer = tavernOffer(s, player, w.data.classTavernOdds);
   if (!offer.length) throw new Refusal("the tavern is empty");
   const type = offer[slot];
   if (type === undefined) throw new Refusal("no such hero in the tavern");
@@ -1104,18 +864,17 @@ function hireHero(s: AdventureState, w: World, o: AdvObject, slot: number): Adve
     for (let j = 0; j < 8; j++) if (b & (1 << j)) gate ??= { x: o.x + j - 7, y: o.y + i - 5 };
   });
   if (!gate) throw new Refusal("this town has no gate");
-  const h = hireFromTavern(s, w, o.owner, slot, { x: gate.x, y: gate.y, z: o.z });
-  learnFromGuild(s, w, h, o);
-  s.players[o.owner].resources[6] -= HERO_COST;
+  const h = hireFromTavern(s, w, player, slot, { x: gate.x, y: gate.y, z: o.z });
+  s.players[player].resources[6] -= HERO_COST;
   reveal(s, w, h.owner, h.x, h.y, h.z, heroSight(h));
   w.refresh(s);
   s.log.push(`${h.name} is hired in ${o.name ?? "the town"}.`);
-  // (The new hero just appears: the original says nothing.)
-  return [{ e: "visit", hero: h.id, object: o.id, message: "" }];
+  // (The new hero just appears: the original says nothing. Then it is in the town, as any hero that walked in.)
+  return [{ e: "visit", hero: h.id, object: o.id, message: "" }, ...enterTown(s, w, h, o)];
 }
 
 /** Moves the town's garrison into the visiting hero where slots allow. */
-function takeGarrison(o: AdvObject, h: Hero) {
+export function takeGarrison(o: AdvObject, h: Hero) {
   const g = o.town!.garrison;
   g.forEach((slot, i) => {
     if (!slot) return;
@@ -1144,7 +903,7 @@ export function heroAtObject(w: World, h: Hero, o: AdvObject): boolean {
 }
 
 /** The object the hero stands at (its entrance, or beside it): what a market action is about. */
-function objectBeside(s: AdventureState, w: World, h: Hero): AdvObject | undefined {
+export function objectBeside(s: AdventureState, w: World, h: Hero): AdvObject | undefined {
   const on = s.objects[w.visitBy[w.index(h.x, h.y, h.z)] - 1];
   if (on) return on;
   for (let dy = -1; dy <= 1; dy++)
@@ -1164,21 +923,22 @@ export function objectUnder(s: AdventureState, w: World, h: Hero): AdvObject | u
 }
 
 /** The player's hero (still in the game), or a refusal. */
-function yourHero(s: AdventureState, id: number, player: number): Hero {
+export function yourHero(s: AdventureState, id: number, player: number): Hero {
   const h = s.heroes[id];
   if (!h || h.removed || h.owner !== player) throw new Refusal("not your hero");
   return h;
 }
 
 /** The player's town, or a refusal. */
-function yourTown(s: AdventureState, id: number, player: number): AdvObject {
+export function yourTown(s: AdventureState, id: number, player: number): AdvObject {
   const o = s.objects[id];
+  if (o?.town && o.owner >= 0 && allied(s, o.owner, player)) throw new Refusal(ALLYS_TOWN);
   if (!o?.town || o.owner !== player) throw new Refusal("not your town");
   return o;
 }
 
 /** Space: the hero visits again the object it stands on. */
-function revisit(s: AdventureState, w: World, heroId: number, player: number): AdventureEvent[] {
+export function revisit(s: AdventureState, w: World, heroId: number, player: number): AdventureEvent[] {
   const h = yourHero(s, heroId, player);
   if (h.garrison !== undefined) throw new Refusal("The hero is in the garrison.");
   const o = objectUnder(s, w, h);
@@ -1186,19 +946,23 @@ function revisit(s: AdventureState, w: World, heroId: number, player: number): A
   return visit(s, w, h, o);
 }
 
-function moveHero(s: AdventureState, w: World, heroId: number, target: number, steps?: number, throughGarrisons = false): AdventureEvent[] {
+export function moveHero(s: AdventureState, w: World, heroId: number, target: number, steps?: number, throughGarrisons = false): AdventureEvent[] {
   const h = s.heroes[heroId];
   if (!h || h.removed) throw new Refusal("no such hero");
   // (The player's own garrisons walked through, not stopped at, when they asked: the route they were shown.)
   const through = throughGarrisons ? (i: number) => garrisonPass(w, s, h, i) : undefined;
   // A player's hero takes the route they were shown, over explored ground, when there is one.
-  let paths = findPaths(w, s, h, s.players[h.owner]?.controller === "human", through);
+  // (Only the route to the target is read: the search ends once it is settled, as Dijkstra's are final from then on. The
+  // whole map searched for every step was a large share of the computer's time, 2026-12-01.)
+  const there = (i: number) => i === target;
+  let paths = findPaths(w, s, h, s.players[h.owner]?.controller === "human", through, false, there);
   let path = mapPathTo(paths, target);
-  if (path.length < 2) path = mapPathTo((paths = findPaths(w, s, h, false, through)), target);
+  if (path.length < 2) path = mapPathTo((paths = findPaths(w, s, h, false, through, false, there)), target);
   if (path.length < 2) throw new Refusal("no path");
   if (paths.get(target)?.passOnly) throw new Refusal("can't stop there");
 
   const events: AdventureEvent[] = [];
+  delete h.thenVisit;
   const walked = [path[0]];
   // The steps so far, shown before whatever stops or interrupts the walk.
   const showWalked = () => {
@@ -1210,9 +974,16 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
     const last = walked[walked.length - 1];
     [h.x, h.y] = [last % w.size, Math.floor(last / w.size) % w.size];
   };
+  // (The heroes on the route the owner can't see yet (movement.ts unseenHero): the walk stops when one comes into sight.)
+  const unseen = path.map((i) => unseenHero(w, s, h, i));
   for (let k = 1; k < path.length; k++) {
     // Walked as far as asked (and standing where a hero can stop: not over water or an obstacle).
     if (steps !== undefined && walked.length > steps && !paths.get(path[k - 1])?.passOnly) break;
+    if (unseen.some((u, j) => u && j >= k && w.heroAt[path[j]] && isRevealed(s, h.owner, path[j]))) {
+      settle();
+      showWalked();
+      return events;
+    }
     const from = pos(w, path[k - 1]);
     const to = pos(w, path[k]);
     const price = stepPrice(w, s, h, from, to, h.movement);
@@ -1232,17 +1003,25 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
     }
     // Over water or an obstacle (Fly / Water Walk) a hero can't stop, so it can't fight, visit or
     // meet anyone from there either: back to solid ground instead.
-    if (k > 1 && paths.get(path[k - 1])?.passOnly && isStop(w, s, path[k])) {
+    if (k > 1 && paths.get(path[k - 1])?.passOnly && isStop(w, s, path[k]) && !landsIntoFight(w, s, path[k])) {
       settle();
       showWalked();
       return events;
     }
     // Another player's hero: attack it from here.
     const other = w.heroAt[path[k]] ? s.heroes[w.heroAt[path[k]] - 1] : undefined;
-    // An ally's hero: no fight; the hero stops beside it.
+    // An ally's hero: no fight; the hero stops beside it and the two meet, as one's own do (heroes.thelazy.net Allies:
+    // "A hero may give troops and artifacts to an ally he meets but cannot take them", "A hero may meet with an ally
+    // and learn spells through the Scholar skill"; what may change hands is armies.ts `gives`). Not from over water
+    // or an obstacle, where a hero can't stop.
     if (other && allied(s, other.owner, h.owner)) {
+      const over = !!paths.get(path[k - 1])?.passOnly;
       settle();
       showWalked();
+      if (!over) {
+        scholarTrade(s, w, h, other);
+        events.push({ e: "meet", hero: h.id, other: other.id });
+      }
       return events;
     }
     if (other && other.owner !== h.owner) {
@@ -1253,6 +1032,9 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
         return events;
       }
       faceToward(h, to.x - from.x, to.y - from.y);
+      // The attack costs the step onto the other hero's tile, though the attacker stays where it is (the original's
+      // and VCMI's blocking visit: the points go, the hero doesn't; A player, 2026-11-19).
+      h.movement -= price;
       showWalked();
       events.push(...attackHero(s, w, h, other));
       return events;
@@ -1300,6 +1082,12 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
       reveal(s, w, h.owner, h.x, h.y, h.z, heroSight(h));
       events.push({ e: "move", hero: h.id, path: walked });
       w.refresh(s);
+      // Ashore in a monster's zone: it attacks, as on any step into it (before anything there fires).
+      const watching = w.guardedBy[path[k]] ? s.objects[w.guardedBy[path[k]] - 1] : undefined;
+      if (watching) {
+        events.push(...meetMonster(s, w, h, watching));
+        return events;
+      }
       // A map event on the shore fires as the hero lands.
       const landed = w.visitable(s, path[k]);
       if (landed?.type === Obj.EVENT) events.push(...visit(s, w, h, landed));
@@ -1308,7 +1096,8 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
     const obj = w.visitable(s, path[k]);
     // A hero walks onto an object's entrance (a town's gate, a windmill's door...) and visits it
     // there; monsters, pickups and the like are visited from the tile before (movement.ts blockVisit).
-    const steppable = !obj || !w.blockedBy[path[k]] || entersToVisit(obj);
+    // (A defended town of another player is fought from the tile before its gate: heldAgainst.)
+    const steppable = (!obj || !w.blockedBy[path[k]] || entersToVisit(obj)) && !(obj && heldAgainst(s, h, obj));
     faceToward(h, to.x - from.x, to.y - from.y);
     h.movement -= price;
     if (steppable) {
@@ -1342,8 +1131,11 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
       walked.length = 0;
       // A guarding monster attacks before anything in its zone can be visited.
       const guard = w.guardedBy[path[k]] ? s.objects[w.guardedBy[path[k]] - 1] : undefined;
-      if (guard && guard !== obj) events.push(...meetMonster(s, w, h, guard));
-      else if (obj) events.push(...visit(s, w, h, obj));
+      if (guard && guard !== obj) {
+        // (What the hero came for is visited once the monster is out of the way: visitBehindGuard.)
+        if (obj) h.thenVisit = obj.id;
+        events.push(...meetMonster(s, w, h, guard), ...visitBehindGuard(s, w, h));
+      } else if (obj) events.push(...visit(s, w, h, obj));
       return events;
     }
   }
@@ -1353,11 +1145,6 @@ function moveHero(s: AdventureState, w: World, heroId: number, target: number, s
 }
 
 /** A hero visits a map object (exported for tests). */
-/** Two different players on the same team. */
-export function allied(s: AdventureState, a: number, b: number): boolean {
-  const ta = s.players[a]?.team;
-  return a !== b && ta !== undefined && ta === s.players[b]?.team;
-}
 
 export const GRAIL_ARTIFACT = 2;
 
@@ -1524,7 +1311,15 @@ export function movingNow(s: AdventureState): number[] {
   return s.turnMode === "sequential" ? [s.current] : waitingFor(s);
 }
 
-function endTurn(s: AdventureState, w: World, player: number): AdventureEvent[] {
+/**
+ * The day's turn order: the players by colour (Red, Blue, Tan...), "if there are computer players, they always have
+ * their turns after all human players" (heroes.thelazy.net Time).
+ */
+export function turnSeats(s: AdventureState): number[] {
+  return s.players.filter((p) => p.alive).sort((a, b) => +(a.controller !== "human") - +(b.controller !== "human") || a.color - b.color).map((p) => p.color);
+}
+
+export function endTurn(s: AdventureState, w: World, player: number): AdventureEvent[] {
   const events: AdventureEvent[] = [];
   if (s.turnMode === "simultaneous") {
     s.ended[player] = true;
@@ -1532,9 +1327,10 @@ function endTurn(s: AdventureState, w: World, player: number): AdventureEvent[] 
     if (waitingFor(s).length === 0) events.push(...newDay(s, w));
     return events;
   }
-  const alive = s.players.filter((p) => p.alive).map((p) => p.color);
-  const next = alive.find((c) => c > s.current) ?? alive[0];
-  if (next <= s.current) events.push(...newDay(s, w));
+  const seats = turnSeats(s);
+  const at = seats.indexOf(s.current);
+  const next = seats[at + 1] ?? seats[0];
+  if (at + 1 >= seats.length) events.push(...newDay(s, w));
   s.current = next;
   s.log.push(`${PLAYER_NAMES[next]} to move.`);
   events.push({ e: "turn", player: next });

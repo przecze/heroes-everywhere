@@ -4,16 +4,20 @@
 // level of the guild: the level's number and its spells' scrolls (SPELLSCR) at a finger's size, the levels not built
 // yet as empty scrolls half the size. A tap on a scroll does what the desktop's click does (HotA's research), a held finger shows
 // the spell's text (the original's right click), as the spellbook's. Exit at the foot.
+import { PICKED } from "../ui/blocks/palette.ts";
+import { OFF_ALPHA } from "../ui/blocks/standing.ts";
 import { Container, Graphics, Rectangle, Sprite, Texture } from "pixi.js";
 import { loadDef } from "../assets.ts";
 import { YELLOW } from "../text.ts";
-import { DefButton } from "../ui/kit.ts";
+import { DefButton, FingerArea } from "../ui/kit.ts";
 import { textPopup } from "../ui/dialogs.ts";
 import { type Modals } from "../ui/modals.ts";
-import { FRAME_PAD as P, SHEET_IN, SHEET_NAME, SPLIT, fitSheet, splitLine } from "../ui/blocks/phoneWindow.ts";
+import { SHEET_IN, SHEET_NAME, SPLIT, fitSheet, splitLine } from "../ui/blocks/phoneWindow.ts";
+import { FRAME_PAD as P } from "../ui/blocks/phoneFrames.ts";
 import { bigText, openPage } from "../ui/mobilePage.ts";
 import { spellText } from "../ui/spellText.ts";
 import { said, fallback, type Text } from "../i18n/index.ts";
+import { SHELF_BOARD, TPMAGE, cut } from "../ui/blocks/windowParts.ts";
 
 /** What a scroll needs of its spell. */
 type Spell = { id: number; name: string; text: string[] };
@@ -51,6 +55,8 @@ export async function mobileGuild(modals: Modals, g: GuildSheet): Promise<() => 
   await exit.ready;
   let busy = false;
   let shell: Awaited<ReturnType<typeof openPage>> | null = null;
+  // A level's shelf: the room's own bay under the desk (none with stand-in art, whose room is another size).
+  const shelf = g.room.width === TPMAGE.w && g.room.height === TPMAGE.h ? cut(g.room, TPMAGE.parts.shelf) : null;
   const draw = () => {
     const root = new Container();
     root.label = "window: mage guild";
@@ -74,12 +80,12 @@ export async function mobileGuild(modals: Modals, g: GuildSheet): Promise<() => 
     y += Math.round(cutH * pic.scale.y) + SPLIT;
     // A row per level: its number, then its scrolls.
     for (let l = 0; l < g.levels; l++) {
-      if (l) splitLine(root, P, y - SPLIT, SHEET_IN);
+      if (l && !shelf) splitLine(root, P, y - SPLIT, SHEET_IN);
       const row = new Container();
       row.label = `panel: guild level ${l + 1}`;
       const on = l < g.built;
       const num = bigText(said(String(l + 1)), "bigfont", YELLOW, SHEET_NAME);
-      num.alpha = on ? 1 : 0.45;
+      num.alpha = on ? 1 : OFF_ALPHA;
       row.addChild(num);
       const spells = g.spells(l);
       const n = g.slots(l);
@@ -88,6 +94,7 @@ export async function mobileGuild(modals: Modals, g: GuildSheet): Promise<() => 
       const cell = on ? CELL : Math.round(CELL / 2);
       const step = Math.min(cell + 8, (SHEET_IN - NUM_W) / Math.max(1, n));
       let rowH = num.height;
+      const scrollsAt = row.children.length;
       for (let i = 0; i < n; i++) {
         const spell = spells?.[i];
         const tex = g.aurora ? g.scroll(70) : spell ? g.scroll(spell.id) : empty;
@@ -99,11 +106,13 @@ export async function mobileGuild(modals: Modals, g: GuildSheet): Promise<() => 
         row.addChild(sp);
         rowH = Math.max(rowH, sp.height);
         const r = g.research();
-        if (spell && r && r[0] === l + 1 && r[1] === i) row.addChild(new Graphics().rect(sp.x - 2, -2, sp.width + 4, sp.height + 4).stroke({ color: 0xffd700, width: 2 }));
+        if (spell && r && r[0] === l + 1 && r[1] === i) row.addChild(new Graphics().rect(sp.x - 2, -2, sp.width + 4, sp.height + 4).stroke({ color: PICKED, width: 2 }));
         if (!spell && !g.aurora) continue;
         sp.label = `button: ${spell?.name ?? fallback("every spell")}`;
         sp.eventMode = "static";
         sp.cursor = "pointer";
+        // (A finger's reach: a scroll is drawn 39 CSS px high on an upright phone.)
+        sp.hitArea = new FingerArea(sp, tex.width, tex.height);
         sp.on("pointertap", () => {
           if (busy || g.aurora) return;
           busy = true;
@@ -112,10 +121,22 @@ export async function mobileGuild(modals: Modals, g: GuildSheet): Promise<() => 
         // Held: the spell's text (the original's right click on a scroll).
         sp.on("rightdown", (e) => textPopup(g.aurora ?? (spell ? spellText(spell) : said("")), g.player, e.global.x, e.global.y, [{ texture: tex, caption: said(spell?.name ?? "") }]));
       }
+      if (shelf) {
+        // The scrolls on the board of their shelf, the planks behind them.
+        const scrolls = row.children.slice(scrollsAt);
+        const sh = Math.max(0, ...scrolls.map((c) => c.getLocalBounds().height * c.scale.y));
+        const back = new Sprite(shelf);
+        back.label = "picture: shelf";
+        back.setSize(SHEET_IN - NUM_W, Math.round((sh + 4) / SHELF_BOARD));
+        back.x = NUM_W;
+        row.addChildAt(back, scrollsAt);
+        for (const c of scrolls) c.y += Math.round(back.height * SHELF_BOARD - sh);
+        rowH = Math.max(rowH, back.height);
+      }
       num.position.set(0, Math.round((rowH - num.height) / 2));
       row.position.set(P, y);
       root.addChild(row);
-      y += rowH + SPLIT;
+      y += rowH + (shelf ? 5 : SPLIT);
     }
     exit.scale.set(1.1);
     exit.position.set(P + SHEET_IN - exit.width, y);

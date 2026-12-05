@@ -1,6 +1,7 @@
 // Opening a game on the adventure map: a new one or a save (the loading screen's steps, the first
 // update awaited, the map drawn at our hero), a multiplayer room's, a campaign scenario's (and its
 // ending), the way in the page's address asks for (boot), and "&ai=<days>": the computer playing our side.
+import { keptText, forget } from "../kept.ts";
 import { type AdventureState, type CampaignStart, battleFor, canAct, carryOver, isSceneFile, parseCampaignRef, parseRandomMapName, persistentVars, randomMapTitle, readCampaign, CAMPAIGN_OUTRO } from "@heroes/core";
 import { h3mFormatName } from "@heroes/formats";
 import { extra } from "../settings.ts";
@@ -19,8 +20,8 @@ import { starterMap } from "../starterMap.ts";
 import { loadFonts } from "../text.ts";
 import { playMusic } from "../audio.ts";
 import { fetchRes, heroPortrait } from "../assets.ts";
-import { cloudLoad } from "../cloudSaves.ts";
-import { PENDING, loadProgress, saveProgress } from "../campaign/page.ts";
+import { PLAYED_AT, cloudLoadWhole } from "../cloudSaves.ts";
+import { PENDING, reopenCampaign, saveProgress, syncProgress } from "../campaign/session.ts";
 import { preloadHudArt } from "./hud.ts";
 import { takeGame } from "./savedGames.ts";
 import { loadMap } from "./loadMap.ts";
@@ -86,8 +87,22 @@ export class MapStart {
     });
   }
 
-  open = async (file: string, saved?: AdventureState, campaign?: CampaignStart, start?: Omit<ScenarioChoice, "file">) => {
+  /**
+   * The game being opened is one played before and not chosen anew: when it was last played (this device's own come
+   * back to: PLAYED_AT; another device's taken up: its stamp there). The first state kept after the open (the game as
+   * opened, session.keepLocal) keeps that stamp; a game picked by hand (Load, a point of its timeline, a new game)
+   * has none and counts as played now.
+   */
+  private stamp: { at: number } | undefined;
+  takeStamp() {
+    const st = this.stamp;
+    this.stamp = undefined;
+    return st;
+  }
+
+  open = async (file: string, saved?: AdventureState, campaign?: CampaignStart, start?: Omit<ScenarioChoice, "file">, playedAt?: number) => {
     const s = this.s;
+    this.stamp = saved && playedAt ? { at: playedAt } : undefined;
     const { view } = s;
     s.savedGames.opened();
     // A game of our own from inside a multiplayer room: out of the room first (it goes on without us).
@@ -165,7 +180,7 @@ export class MapStart {
       if (saved && !s.state) {
         storage("heroes.adv.unopened", JSON.stringify(saved));
         try {
-          if (localStorage.getItem(SAVE_KEY)?.length === JSON.stringify(saved).length) localStorage.removeItem(SAVE_KEY);
+          if (keptText(SAVE_KEY)?.length === JSON.stringify(saved).length) forget(SAVE_KEY);
         } catch {
           // kept
         }
@@ -187,7 +202,8 @@ export class MapStart {
   async finishCampaignScenario(st: AdventureState, won: boolean) {
     const s = this.s;
     const ref = parseCampaignRef(st.mapFile)!;
-    const all = loadProgress();
+    // (The progress as the other devices left it too: the scenario may have been begun on another one.)
+    const all = await syncProgress();
     const progress = all[ref.file] ?? { file: ref.file, conquered: [], carried: [], difficulty: 1 };
     const c = readCampaign(await fetchRes(`${ref.file}.h3c`));
     const sc = c.scenarios[ref.scenario];
@@ -208,8 +224,8 @@ export class MapStart {
     } else await dialog(s.modals, tr("The scenario is lost. You may try it again from the campaign screen."), s.color());
     saveProgress(progress);
     try {
-      localStorage.removeItem(SAVE_KEY);
-      if (!progress.finished) localStorage.setItem("heroes.campaign.open", ref.file);
+      forget(SAVE_KEY);
+      if (!progress.finished) reopenCampaign(ref.file);
     } catch {
       // ignore
     }
@@ -269,10 +285,16 @@ export class MapStart {
     }
     // From the main menu: "?mp" opens the multiplayer lobby (and is dropped from the address, so a
     // reload in a room rejoins it), "?new" the scenario selection.
+    // It opens the lobby's list, My games among it, not straight into the room played last: several games with friends
+    // run side by side, each opened from the list (2026-11-10: "when you pick multiplayer and a game is going on,
+    // it is loaded at once"). The main menu's Continue goes back into the last one.
     if (params.has("mp")) {
+      // ("?mp&map=X": the lobby's new room is on that map; without it, on whatever the list shows. The probes of a
+      // room between rivals ask for theirs: the list's first map became an allied one and no battle could start.)
+      const asked = params.get("map");
+      if (asked && s.files.includes(asked)) this.selectFile(asked);
       s.loaded();
       history.replaceState(null, "", "#map");
-      if (last) lobby.rejoin(last.room, last.name);
       s.bar.mpBtn.click();
       return;
     }
@@ -311,9 +333,9 @@ export class MapStart {
     }
     // "?cloud=<slot>": another device's game, taken up from the main menu's offer (a battle in it goes on where it was).
     if (params.get("cloud")) {
-      const st = await cloudLoad(params.get("cloud")!).catch(() => undefined);
+      const got = await cloudLoadWhole(params.get("cloud")!).catch(() => undefined);
       history.replaceState(null, "", "#map");
-      if (st && (await this.open(st.mapFile, st)) !== false) return;
+      if (got && (await this.open(got.state.mapFile, got.state, undefined, undefined, got.savedAt)) !== false) return;
     }
     // "?quick": the Quick game (newGame.ts quickGameChoice), straight into it.
     if (params.has("quick")) {
@@ -403,15 +425,18 @@ export class MapStart {
     try {
       saved = JSON.parse(storage(SAVE_KEY) ?? "null") ?? undefined;
       // (Kept before scenes were left out: dropped.)
-      if (isSceneFile(saved?.mapFile)) (saved = undefined), localStorage.removeItem(SAVE_KEY);
+      if (isSceneFile(saved?.mapFile)) (saved = undefined), forget(SAVE_KEY);
     } catch {
       saved = undefined;
     }
     // A newer game from another device first (unless a game was already opened, by a link or the agent): this
     // one played on there is taken up, finished there goes to the main menu, another game is offered.
     if (s.savedGames.opens || (await s.savedGames.offerElsewhere(saved))) return;
+    // (The server didn't answer: this device's game for now, and the others' looked at again once it does.)
+    const ask = s.savedGames.unanswered;
     const initial = saved?.mapFile ?? storage("heroes.map") ?? starterMap(s.files);
     // A saved game always resumes (also on maps outside the list, like the tutorial).
-    if (initial && (saved || s.files.includes(initial) || parseCampaignRef(initial))) await this.open(initial, saved);
+    if (initial && (saved || s.files.includes(initial) || parseCampaignRef(initial))) await this.open(initial, saved, undefined, undefined, Number(storage(PLAYED_AT) ?? 0) || undefined);
+    if (ask) s.savedGames.lookAgain();
   };
 }

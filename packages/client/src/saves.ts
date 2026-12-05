@@ -2,7 +2,7 @@
 // in numbers). The automatic save of the current game stays separate.
 import type { AdventureState } from "@heroes/core";
 import { type GameSummary, summarize } from "./gameSummary.ts";
-import { movedDb } from "./movedDb.ts";
+import { idbStore } from "./offlineStore.ts";
 
 export interface SaveInfo {
   id: number;
@@ -13,27 +13,8 @@ export interface SaveInfo {
   summary?: GameSummary;
 }
 
-const DB = "heroes-saves";
-
-function db(): Promise<IDBDatabase> {
-  return movedDb(DB).then(() => new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore("saves", { keyPath: "id", autoIncrement: true });
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  }));
-}
-
-function tx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  return db().then(
-    (d) =>
-      new Promise<T>((resolve, reject) => {
-        const req = fn(d.transaction("saves", mode).objectStore("saves"));
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      }),
-  );
-}
+const db = idbStore("heroes-saves", (d) => d.createObjectStore("saves", { keyPath: "id", autoIncrement: true }));
+const tx = <T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T>) => db("saves", mode, fn);
 
 export async function listSaves(): Promise<SaveInfo[]> {
   const all = (await tx("readonly", (s) => s.getAll())) as (SaveInfo & { state: AdventureState })[];

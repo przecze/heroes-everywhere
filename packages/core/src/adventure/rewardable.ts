@@ -43,6 +43,8 @@ export interface Reward {
   movePercentage?: number;
   bonuses?: { type: string; subtype?: string; val: number; duration: string; turns?: number }[];
   removeObject?: boolean;
+  /** The creatures come out of what the object holds (this variable): no more than are left, and the object goes when it is empty. */
+  fromStock?: string;
   experience?: number;
   /** Movement points added for today. */
   movePoints?: number;
@@ -88,10 +90,13 @@ interface RewardState {
 }
 
 export interface RewardCtx {
-  addToArmy(h: Hero, creature: number, count: number): boolean;
+  /** Creatures for the hero (offer.ts: they join, or wait in the garrison window for room). */
+  offerCreatures(h: Hero, creature: number, count: number): boolean;
   randomArtifact(cls: string): number;
   giveArtifact(h: Hero, id: number): string;
   gainExperience(h: Hero, xp: number): string[];
+  /** A secondary skill learned or raised (combat.ts gainSkill: HotA's Learning gives a level at once); its notes. */
+  gainSkill(h: Hero, id: number, level: number): string[];
   skillName(id: number): string;
 }
 
@@ -177,6 +182,22 @@ const HOTA_OBJECTS: Record<string, RewardableDef> = {
     variables: { "@gainedAmount": { kind: "number", anyOf: [1500, 2000, 2500, 3000, 3500, 4000] } },
     rewards: [{ needsFullMove: true, resources: [{ res: 6, amount: "@gainedAmount" }], artifacts: ["TREASURE|MINOR"], morale: -3, movePercentage: 0, removeObject: true, message: MOD_TEXTS["mapObject.hota.wastelandterrain.grave.grave.rewards.0"] }],
   },
+  // HotA's Ancient Lamp (h3hota.com: "recruit 4–6 Master Genie"; heroes.thelazy.net: "either a number chosen by the
+  // mapmaker or 4-6 by default. Once all available genies have been recruited, the lamp disappears"): as many as the
+  // hero can pay for at 600 gold each, the rest stay in the lamp. (The mod's three rewards gave a rich hero six from
+  // every lamp and took the lamp away after a partial purchase.)
+  "145:0": {
+    ...REWARDABLE["145:0"],
+    variables: { "@lampGenies": { kind: "number", min: 4, max: 6 } },
+    rewards: [6, 5, 4, 3, 2, 1].map((n) => ({
+      ...REWARDABLE["145:0"]?.rewards[0],
+      needs: [{ res: 6, amount: 600 * n }],
+      resources: [{ res: 6, amount: -600 * n }],
+      creatures: [[37, n] as [Amount, Amount]],
+      removeObject: undefined,
+      fromStock: "@lampGenies",
+    })),
+  },
   "144:0": {
     name: "Temple of Loyalty",
     visitMode: "bonus",
@@ -186,13 +207,26 @@ const HOTA_OBJECTS: Record<string, RewardableDef> = {
   },
 };
 
-export const rewardableDef = (o: AdvObject): RewardableDef | undefined => REWARDABLE[`${o.type}:${o.subid}`] ?? HOTA_OBJECTS[`${o.type}:${o.subid}`];
+export const rewardableDef = (o: AdvObject): RewardableDef | undefined => HOTA_OBJECTS[`${o.type}:${o.subid}`] ?? REWARDABLE[`${o.type}:${o.subid}`];
 
 /** What the map's author chose for this object (HotA 1.7's object contents), if anything. */
 export function presetOf(w: World, o: AdvObject): HotaPreset | undefined {
   const here = w.mapObjectsAt(o.x, o.y, o.z);
   const p = (here.find((m) => m.id === o.type) ?? here[0])?.data as { preset?: HotaPreset } | undefined;
   return p?.preset && p.preset.content >= 0 ? p.preset : undefined;
+}
+
+/** The Tree of Knowledge's kind from a 0-99 roll (VCMI's treeOfKnowledge bands): 0 free, 1 2,000 gold, 2 10 gems. */
+export const treeKindRoll = (roll: number) => (roll < 34 ? 0 : roll < 67 ? 1 : 2);
+
+/**
+ * Which Tree of Knowledge this is (0 free, 1 2,000 gold, 2 10 gems): the HotA editor's choice, else what was rolled
+ * for it when the map started (create.ts). Fixed for the game, the same for every hero and player.
+ */
+export function treeKind(w: World, o: AdvObject): number {
+  const pre = presetOf(w, o);
+  if (pre) return pre.content;
+  return typeof o.data?.treeKind === "number" ? o.data.treeKind : 0;
 }
 
 const PRIMARY = ["Attack", "Defense", "Power", "Knowledge"];
@@ -226,10 +260,14 @@ function stateOf(s: AdventureState, w: World, o: AdvObject, def: RewardableDef):
       set("@gainedGoldAmount", preset.amount);
       set("@gainedCreatureAmount", preset.creatureAmount);
       set("@gainedCreature", preset.creature);
+      // The Ancient Lamp's genies, as many as the map put in it.
+      if (o.type === 145 && o.subid === 0 && preset.content === 0) set("@lampGenies", preset.amount);
     }
     d.reward = { dice: [0, 1, 2, 3].map(() => randInt(s, 0, 99)), vars, heroes: [], players: [] } satisfies RewardState;
   }
   const st = d.reward as RewardState;
+  // A variable added since this object was rolled (a save from before the Ancient Lamp held its own count): rolled now.
+  for (const [name, v] of Object.entries(def.variables ?? {})) if (v.kind === "number" && st.vars[name] === undefined && !v.anyOf) st.vars[name] = randInt(s, v.min ?? 0, v.max ?? v.min ?? 0);
   if (def.resetDays) {
     const epoch = Math.floor((s.day - 1) / def.resetDays);
     if (st.epoch !== epoch) {
@@ -264,8 +302,8 @@ function applicable(s: AdventureState, w: World, h: Hero, o: AdvObject, def: Rew
       if (roll < r.chance[0] || roll >= r.chance[1]) return;
     }
     if (r.needs?.some((n) => s.players[h.owner].resources[value(st, n.res)] < value(st, n.amount))) return;
-    // The Ancient Lamp's genies: no more than the map put in it.
-    if (preset?.content === 0 && preset.amount !== undefined && o.type === 145 && o.subid === 0 && (r.creatures ?? []).some(([, n]) => value(st, n) > preset.amount!)) return;
+    // No more than the object still holds (the Ancient Lamp's genies).
+    if (r.fromStock && (r.creatures ?? []).reduce((n, [, c]) => n + value(st, c), 0) > (st.vars[r.fromStock] ?? 0)) return;
     if (r.dayMax !== undefined && s.day > r.dayMax) return;
     if (r.needsFullMove && h.movement < (h.maxMovement ?? 0)) return;
     if (r.upgradeSkill && !(h.skills ?? []).some(([, l]) => l < 3)) return;
@@ -295,6 +333,22 @@ function visited(h: Hero, o: AdvObject, def: RewardableDef, st: RewardState): bo
     default:
       return false;
   }
+}
+
+/**
+ * Whether a visit by this hero now would give anything (the AI's question; nothing is rolled): false when it has had
+ * the reward or none applies (a shrine's spell without a spellbook or the Wisdom for it, a cost it can't pay);
+ * undefined for an object that isn't configurable. Not rolled yet: true unless every reward needs a spell it can't learn.
+ */
+export function rewardOpen(s: AdventureState, w: World, h: Hero, o: AdvObject): boolean | undefined {
+  const def = rewardableDef(o);
+  if (!def || def.bank) return undefined;
+  const st = (o.data as { reward?: RewardState } | undefined)?.reward;
+  if (!st) return !def.rewards.every((r) => r.needsSpell) || !!h.spells;
+  const fresh = def.resetDays !== undefined && st.epoch !== Math.floor((s.day - 1) / def.resetDays);
+  const now = fresh ? { ...st, heroes: [], players: [] } : st;
+  if (visited(h, o, def, now)) return false;
+  return applicable(s, w, h, o, def, now).length > 0;
 }
 
 /**
@@ -387,7 +441,8 @@ export function grantReward(s: AdventureState, w: World, ctx: RewardCtx, h: Hero
   }
   for (const [c, n] of (r.creatures ?? []).map(([c, n]) => [value(st, c), value(st, n)])) {
     pics.push({ kind: "creature", id: c, amount: n });
-    got.push(ctx.addToArmy(h, c, n) ? `${n} ${w.creatures[c]?.plural ?? "creatures"}` : `${n} ${w.creatures[c]?.plural} (no room, they leave)`);
+    ctx.offerCreatures(h, c, n);
+    got.push(`${n} ${w.creatures[c]?.plural ?? "creatures"}`);
   }
   for (const a of r.artifacts ?? []) {
     // (A class: the artifact the map chose, if it chose one: the Grave's.)
@@ -443,10 +498,10 @@ export function grantReward(s: AdventureState, w: World, ctx: RewardCtx, h: Hero
   }
   if (r.upgradeSkill) {
     const up = (h.skills ?? []).filter(([, l]) => l < 3);
-    const sk = up[randInt(s, 0, up.length - 1)];
-    sk[1]++;
-    got.push(`${["", "Basic", "Advanced", "Expert"][sk[1]]} ${ctx.skillName(sk[0])}`);
-    pics.push({ kind: "skill", id: sk[0], level: sk[1] });
+    const [id, level] = up[randInt(s, 0, up.length - 1)];
+    s.log.push(...ctx.gainSkill(h, id, level + 1));
+    got.push(`${["", "Basic", "Advanced", "Expert"][level + 1]} ${ctx.skillName(id)}`);
+    pics.push({ kind: "skill", id, level: level + 1 });
   }
   if (r.movePercentage !== undefined) h.movement = Math.floor(((h.maxMovement ?? h.movement) * r.movePercentage) / 100);
   for (const b of r.bonuses ?? []) {
@@ -457,7 +512,8 @@ export function grantReward(s: AdventureState, w: World, ctx: RewardCtx, h: Hero
   }
   st.heroes.push(h.type);
   st.players.push(h.owner);
-  if (r.removeObject) {
+  if (r.fromStock) st.vars[r.fromStock] = (st.vars[r.fromStock] ?? 0) - (r.creatures ?? []).reduce((n, [, c]) => n + value(st, c), 0);
+  if (r.removeObject || (r.fromStock && (st.vars[r.fromStock] ?? 0) <= 0)) {
     o.removed = true;
     w.refresh(s);
   }

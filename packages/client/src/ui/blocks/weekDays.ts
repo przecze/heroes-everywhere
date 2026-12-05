@@ -1,13 +1,14 @@
 // The week's seven days as a row of squares, today's lit with its number, the days gone in dim gold, the days to come
 // dark (2026-10-30: "the day counter next to the turn button, bigger; also on the new day's card and somewhere in
 // town"). One block for the map's buttons, the new day's card and the town, so the day reads the same everywhere.
+import { BRIGHT } from "./palette.ts";
 import { dateParts } from "@heroes/core";
 import { Container, Graphics, Rectangle } from "pixi.js";
 import { GameText, WHITE } from "../../text.ts";
 import { tr, said } from "../../i18n/index.ts";
+import { GOLD } from "./menuBlocks.ts";
 
-const GOLD = 0xc9a046;
-const TODAY = 0xffe78c;
+const TODAY = BRIGHT;
 const GONE = 0xb89a3e;
 
 /** The week's days in `w` x `h` (its own pixels), for game day `day` (1 = the first). Labelled for the catalog and notes. */

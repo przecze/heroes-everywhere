@@ -7,6 +7,7 @@ import { extra } from "../settings.ts";
 import { tr } from "../i18n/index.ts";
 import { screenSize } from "../ui/screen.ts";
 import { dialogBacking } from "../chrome/look.ts";
+import { keepText, keptText } from "../kept.ts";
 
 const KEY = "heroes.firstSteps";
 /** Set once every goal was done (or the list closed for good): later Quick games are the usual ones. */
@@ -37,22 +38,8 @@ const text = (g: Goal): string => {
   }
 };
 
-const storage = {
-  get(k: string): string | null {
-    try {
-      return localStorage.getItem(k);
-    } catch {
-      return null;
-    }
-  },
-  set(k: string, v: string) {
-    try {
-      localStorage.setItem(k, v);
-    } catch {
-      // not kept: the list starts afresh after a reload
-    }
-  },
-};
+// (Not kept: the list starts afresh after a reload.)
+const storage = { get: keptText, set: keepText };
 
 /** Should this Quick game be the guided first one? */
 export const firstGameDue = () => extra("firstSteps") && !storage.get(DONE);

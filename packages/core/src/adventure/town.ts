@@ -9,30 +9,10 @@ import { Terrain, type World, revealOwned, visitTile } from "./world.ts";
 import { specialtyOf } from "../specialty.ts";
 import { wornArtifacts } from "./artifacts.ts";
 import { Refusal } from "../refusal.ts";
-import { BANK_LOAN } from "./townSpecials.ts";
-
-export const B = {
-  MAGE_GUILD_1: 0,
-  TAVERN: 5,
-  SHIPYARD: 6,
-  FORT: 7,
-  CITADEL: 8,
-  CASTLE: 9,
-  VILLAGE_HALL: 10,
-  TOWN_HALL: 11,
-  CITY_HALL: 12,
-  CAPITOL: 13,
-  MARKETPLACE: 14,
-  RESOURCE_SILO: 15,
-  BLACKSMITH: 16,
-  HORDE_1: 18,
-  HORDE_1_UPG: 19,
-  HORDE_2: 24,
-  HORDE_2_UPG: 25,
-  GRAIL: 26,
-  DWELLING: 30,
-  DWELLING_UPG: 37,
-} as const;
+import { B, BANK_LOAN, townInfo } from "./buildings.ts";
+import { ownVisitor } from "./armies.ts";
+// (The computer's files still take these from here; theirs to repoint, their checks are stamped on their code.)
+export { B, townInfo } from "./buildings.ts";
 
 /** The Factory's eighth creature level (the Gantry) has its own building ids, as in VCMI. */
 const DWELLING_8 = 150;
@@ -136,10 +116,6 @@ export function parseTownTexts(files: { building: Uint8Array; bldgneut: Uint8Arr
   return { costs, names, descriptions };
 }
 
-export function townInfo(o: AdvObject): TownInfo | undefined {
-  return TOWNS[o.subid];
-}
-
 function keyToId(info: TownInfo, key: string): number | undefined {
   if (key.startsWith("horde@")) {
     const level = Number(key.slice(6));
@@ -165,6 +141,16 @@ export function buildingsFromBits(o: AdvObject, bits: number[]): number[] {
   return out;
 }
 
+/**
+ * What a building given at the start stands on: an upgrade implies what it upgrades (City Hall means Town Hall, a
+ * Citadel the Fort, Mage Guild 3 levels 1 and 2), as VCMI's CGameStateCampaign "build granted building & all
+ * prerequisites". One rule for the map's starting buildings and a campaign's bonus building.
+ */
+export function withUpgraded(info: TownInfo | undefined, built: Set<number>): Set<number> {
+  for (const id of [...built]) for (let up = info?.buildings[id]?.upgrades; up != null; up = info?.buildings[up]?.upgrades) built.add(up);
+  return built;
+}
+
 /** Starting buildings: from the map, else the default set (hall, tavern if owned, dwelling 1, maybe 2). */
 export function initialTown(s: AdventureState, o: AdvObject, mapData: Record<string, unknown>): TownState {
   const info = townInfo(o);
@@ -182,8 +168,7 @@ export function initialTown(s: AdventureState, o: AdvObject, mapData: Record<str
     if (randInt(s, 1, 100) <= 50) built.add(B.DWELLING + 1);
     if (mapData.hasFort) built.add(B.FORT);
   }
-  // Upgrades imply what they upgrade (City Hall means Town Hall, ...).
-  for (const id of [...built]) for (let up = info?.buildings[id]?.upgrades; up != null; up = info?.buildings[up]?.upgrades) built.add(up);
+  withUpgraded(info, built);
   const garrison: (ArmySlot | null)[] = Array(7).fill(null);
   if (Array.isArray(mapData.army)) {
     for (const a of mapData.army as { slot: number; creature: number; count: number }[]) if (a.creature >= 0) garrison[a.slot] = { creature: a.creature, count: a.count };
@@ -210,6 +195,33 @@ export function meets(req: Requirement | null, built: Set<number>): boolean {
   if (op === "any") return rest.some((r) => meets(r, built));
   if (op === "none") return !rest.some((r) => meets(r, built));
   return rest.every((r) => meets(r, built));
+}
+
+/**
+ * Everything a building needs, through what its requirements need in turn, built or not (VCMI's
+ * CGTownInstance::genBuildingRequirements walks into a built requirement's own requirements too): a map may
+ * start a town with its Centaur Stables but no Fort, and the Dwarf Cottage still waits for the Fort, as every
+ * dwelling does (2026-11-16, "Siedliska powinny wymagać fortu").
+ */
+export function fullRequirement(info: TownInfo | undefined, id: number): Requirement | null {
+  const b = info?.buildings[id];
+  if (!info || !b) return null;
+  const seen = new Set<number>();
+  const deep = (x: number): Requirement => {
+    const own = info.buildings[x];
+    if (!own || seen.has(x)) return x;
+    seen.add(x);
+    const parts: Requirement[] = [x];
+    if (own.upgrades !== null && own.upgrades !== undefined) parts.push(deep(own.upgrades));
+    if (own.requires !== null && own.requires !== undefined) parts.push(morph(own.requires));
+    return parts.length === 1 ? x : (["all", ...parts] as Requirement);
+  };
+  // A forbidding requirement ("none") stays as it is: it names what must not stand.
+  const morph = (r: Requirement): Requirement => (typeof r === "number" ? deep(r) : r[0] === "none" ? r : ([r[0], ...(r.slice(1) as Requirement[]).map(morph)] as Requirement));
+  const parts: Requirement[] = [];
+  if (b.upgrades !== null && b.upgrades !== undefined) parts.push(deep(b.upgrades));
+  if (b.requires !== null && b.requires !== undefined) parts.push(morph(b.requires));
+  return parts.length ? (["all", ...parts] as Requirement) : null;
 }
 
 export function buildingCost(w: World, o: AdvObject, id: number): number[] {
@@ -281,7 +293,8 @@ export function missingBuildings(w: World, o: AdvObject, id: number): string[] {
     return rest.flatMap(names);
   };
   const out = b.upgrades !== null && !built.has(b.upgrades) ? [buildingName(w, o, b.upgrades)] : [];
-  for (const n of b.requires === null ? [] : names(b.requires)) if (!out.includes(n)) out.push(n);
+  const all = fullRequirement(townInfo(o), id);
+  for (const n of all === null ? [] : names(all)) if (n && !out.includes(n)) out.push(n);
   return out;
 }
 
@@ -331,11 +344,13 @@ export function cannotBuild(s: AdventureState, w: World, o: AdvObject, id: numbe
   if (b.key === "ship") return "Not a building: the shipyard builds boats.";
   // Shipyard: only by the sea (2026-11-01: an inland town built one, then had nowhere to put a boat).
   if (id === B.SHIPYARD && !nearSea(w, o)) return NO_SEA;
+  // Capitol: one per kingdom (the original hall says so, HALLINFO 0). Said before today's
+  // build and the missing buildings: it can't be built here at all while the other stands, so the hall greys it
+  // (2026-11-05 22:07: "The Capitol should be gray"; VCMI's HAVE_CAPITAL, TPTHBAR's grey frame).
+  if (id === B.CAPITOL && s.objects.some((x) => x !== o && !x.removed && x.owner === o.owner && x.town?.built.includes(B.CAPITOL))) return "You already have a Capitol.";
   if (t.builtToday) return "Already built here today.";
   if (b.upgrades !== null && !built.has(b.upgrades)) return `Requires ${buildingName(w, o, b.upgrades)}.`;
-  if (!meets(b.requires, built)) return "Requirements not met.";
-  // Capitol: one per kingdom.
-  if (id === B.CAPITOL && s.objects.some((x) => x !== o && x.owner === o.owner && x.town?.built.includes(B.CAPITOL))) return "You already have a Capitol.";
+  if (!meets(fullRequirement(townInfo(o), id), built)) return "Requirements not met.";
   const res = s.players[o.owner]?.resources;
   if (!res || !canPay(buildingCost(w, o, id), res)) return SHORT_OF_RESOURCES;
   return null;
@@ -492,33 +507,49 @@ export function upperArmy(s: AdventureState, o: AdvObject): (ArmySlot | null)[] 
 }
 
 /**
- * The garrison and visiting heroes change places (either may be missing). A hero going up takes
- * the town's garrison troops into its army; they must all fit (as in the original).
+ * The garrison and visiting heroes changing places (either may be missing): why not, or the army the hero going up
+ * then has: the town's garrison troops join it, and they must all fit (as in the original).
  */
-export function swapGarrisonHero(s: AdventureState, w: World, o: AdvObject) {
+function garrisonSwap(s: AdventureState, w: World, o: AdvObject): { refusal: string } | { army?: (ArmySlot | null)[] } {
   const t = o.town;
-  if (!t) throw new Refusal("not a town");
-  const up = visitingHero(s, w, o);
+  if (!t) return { refusal: "not a town" };
+  const up = ownVisitor(s, w, o);
   const down = garrisonHero(s, o);
-  if (!up && !down) throw new Refusal("no hero to move");
+  if (!up && (!down || visitingHero(s, w, o))) return { refusal: visitingHero(s, w, o) ? "An ally's hero is standing in the town gate." : "no hero to move" };
   // Out of the garrison with nobody coming in: one more hero on the map, within the cap (VCMI).
   if (down && !up && s.heroes.filter((h) => !h.removed && h.owner === down.owner && h.garrison === undefined).length >= 8)
-    throw new Refusal("You already have 8 heroes on the map: the garrison's hero can't come out.");
-  if (up) {
-    // As VCMI's canBeMergedWith (allowMergingStacks): the hero's own stacks of one kind join up when that makes room
-    // (2026-10-27: four single Imps beside the main stack kept the garrison out).
-    const joined = (merge: boolean) => {
-      const army: (ArmySlot | null)[] = up.army.map((x) => (x ? { ...x } : null));
-      if (merge)
-        army.forEach((x, i) => {
-          const first = x && army.findIndex((y) => y?.creature === x.creature);
-          if (x && first !== null && first >= 0 && first < i) ((army[first]!.count += x.count), (army[i] = null));
-        });
-      return t.garrison.every((st) => !st || addToStacks(army, st.creature, st.count)) ? army : null;
-    };
-    const army = joined(false) ?? joined(true);
-    if (!army) throw new Refusal("The garrison's troops don't fit in the hero's army.");
-    up.army = army;
+    return { refusal: "You already have 8 heroes on the map: the garrison's hero can't come out." };
+  if (!up) return {};
+  // As VCMI's canBeMergedWith (allowMergingStacks): the hero's own stacks of one kind join up when that makes room
+  // (2026-10-27: four single Imps beside the main stack kept the garrison out).
+  const joined = (merge: boolean) => {
+    const army: (ArmySlot | null)[] = up.army.map((x) => (x ? { ...x } : null));
+    if (merge)
+      army.forEach((x, i) => {
+        const first = x && army.findIndex((y) => y?.creature === x.creature);
+        if (x && first !== null && first >= 0 && first < i) ((army[first]!.count += x.count), (army[i] = null));
+      });
+    return t.garrison.every((st) => !st || addToStacks(army, st.creature, st.count)) ? army : null;
+  };
+  const army = joined(false) ?? joined(true);
+  return army ? { army } : { refusal: "The garrison's troops don't fit in the hero's army." };
+}
+
+/** Why the town's two heroes can't change places now, if they can't (for the interface: a greyed button with its reason). */
+export function swapGarrisonRefusal(s: AdventureState, w: World, o: AdvObject): string | undefined {
+  const r = garrisonSwap(s, w, o);
+  return "refusal" in r ? r.refusal : undefined;
+}
+
+/** The garrison and visiting heroes change places (garrisonSwap above). */
+export function swapGarrisonHero(s: AdventureState, w: World, o: AdvObject) {
+  const r = garrisonSwap(s, w, o);
+  if ("refusal" in r) throw new Refusal(r.refusal);
+  const t = o.town!;
+  const up = ownVisitor(s, w, o);
+  const down = garrisonHero(s, o);
+  if (up && r.army) {
+    up.army = r.army;
     t.garrison = t.garrison.map(() => null);
     up.garrison = o.id;
   }
@@ -619,13 +650,32 @@ export function specialUpgradeOf(w: World, creature: number, hero?: Hero): numbe
   return to >= 0 && to !== creature ? to : undefined;
 }
 
+/**
+ * A specialist's special upgrade of one of the hero's stacks anywhere on the map (Gelu's Sharpshooters: his whole
+ * point, the owner 2026-11-06; VCMI's CGameInfoCallback::fillUpgradeInfo asks the hero's own SPECIAL_UPGRADE wherever it
+ * stands, a town or a Hill Fort only adds theirs), for the full difference in price as in a town (the wiki's Gelu
+ * page: Archer 300, Marksman 250, Wood Elf 200, Grand Elf 175); null when the stack has none.
+ */
+export function fieldUpgrade(w: World, h: Hero, slot: number): { stack: ArmySlot; to: number; cost: number[] } | null {
+  const stack = h.army[slot];
+  const to = stack ? specialUpgradeOf(w, stack.creature, h) : undefined;
+  return stack && to !== undefined ? { stack, to, cost: townUpgradeCost(w, stack.creature, to, stack.count) } : null;
+}
+
+export function upgradeSpecial(s: AdventureState, w: World, h: Hero, slot: number) {
+  const up = fieldUpgrade(w, h, slot);
+  if (!up) throw new Refusal("can't be upgraded here");
+  pay(s.players[h.owner].resources, up.cost);
+  s.log.push(`Upgraded ${up.stack.count} ${w.creatures[up.stack.creature]?.plural} to ${w.creatures[up.to]?.plural}.`);
+  up.stack.creature = up.to;
+}
+
 /** Upgrading in a town costs the full difference in price. */
 export function townUpgradeCost(w: World, from: number, to: number, count: number): number[] {
   const a = w.creatures[from];
   return w.creatures[to].cost.map((n, i) => Math.max(0, (n - (a?.cost[i] ?? 0)) * count));
 }
 
-/** Upgrades a garrison stack or one of the visiting hero's. */
 /**
  * What a stack in the town (the upper row: the garrison hero's army or the garrison; or the visiting
  * hero's) becomes here and for how much; null when it can't be upgraded. The rules, the town screen
@@ -645,7 +695,7 @@ export function upgradeInTown(s: AdventureState, w: World, o: AdvObject, who: "g
   const up = townUpgrade(s, w, o, who, slot);
   if (!up) throw new Refusal("can't be upgraded here");
   const { stack, to, cost } = up;
-  pay(s.players[o.owner].resources, cost);
+  pay(s.players[who === "hero" ? (visitingHero(s, w, o)?.owner ?? o.owner) : o.owner].resources, cost);
   s.log.push(`Upgraded ${stack.count} ${w.creatures[stack.creature]?.plural} to ${w.creatures[to]?.plural}.`);
   stack.creature = to;
 }
@@ -657,8 +707,18 @@ export function upgradeInTown(s: AdventureState, w: World, o: AdvObject, who: "g
  */
 export function addRecruits(s: AdventureState, w: World, o: AdvObject, creature: number, count: number): boolean {
   if (addToStacks(upperArmy(s, o), creature, count)) return true;
-  const hero = visitingHero(s, w, o);
+  const hero = ownVisitor(s, w, o);
   return !!hero && addToStacks(hero.army, creature, count);
+}
+
+/**
+ * Whether the town takes recruits of these creatures, bought one after another in this order: each joins a stack of
+ * its kind or a free slot, in the garrison first, then the visiting hero's army (as `addRecruits`). The recruit
+ * windows ask before offering a creature (2026-11-02: Recruit all bought into a full garrison and the rules refused one).
+ */
+export function townTakes(s: AdventureState, w: World, o: AdvObject, creatures: readonly number[]): boolean {
+  const armies = [upperArmy(s, o), ownVisitor(s, w, o)?.army].filter((a): a is (ArmySlot | null)[] => !!a).map((a) => a.map((x) => x && { ...x }));
+  return creatures.every((c) => armies.some((a) => addToStacks(a, c, 1)));
 }
 
 /** Whether `resources` cover `cost` (both by resource). */

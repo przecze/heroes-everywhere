@@ -3,6 +3,8 @@
 // pictures, never a floating "?"), which towns and heroes a colour may start with (HotA's greyed, saying why, while its
 // content is off), the town and hero pickers (HotA's grid windows: a tap picks, a long press or the right button shows
 // the town's creatures or the hero's specialty), and the card's HotA content check (the horn) and rules scroll (blue).
+import { PICKED } from "./palette.ts";
+import { OFF_ALPHA, OFF_TEXT } from "./standing.ts";
 import { FACTIONS, HOTA_FACTION_LIST, TOWNS, isHotaHero } from "@heroes/core";
 import { Container, type FederatedPointerEvent, Graphics, Sprite, type Texture } from "pixi.js";
 import { creaturePortrait, heroPortrait, loadDef, loadImage, specialtyIcon, townIcon } from "../../assets.ts";
@@ -12,15 +14,14 @@ import { townName } from "../../i18n/towns.ts";
 import { extra } from "../../settings.ts";
 import { WHITE, YELLOW } from "../../text.ts";
 import { isTouchLongPress } from "../../touch.ts";
-import { specialties } from "../heroScreen.ts";
+import { specialties } from "../heroShared.ts";
 import { DefButton, label, windowFrame } from "../kit.ts";
 import { type Modals } from "../modals.ts";
-import { messageBox, textPopup } from "../dialogs.ts";
+import { messageBox, textPopup, explain } from "../dialogs.ts";
 import { gameRulesWindow, rulesChanged } from "../gameRules.ts";
 import { type MapInfo, type ScenarioOptions, FORMAT_ICON, heroesOf } from "../newGameModel.ts";
 import { oneHand, screenSize } from "../screen.ts";
 
-const GREY = [150, 150, 150] as const;
 
 // ---- pictures ------------------------------------------------------------------------------
 
@@ -128,7 +129,7 @@ export async function pickerGrid(modals: Modals, title: Text, items: GridItem[],
   const cols = Math.min(items.length, oneHand() ? 3 : items.length > 12 ? 6 : 5);
   const cellW = 78;
   const iconH = 32;
-  const captions = items.map((it) => label(it.caption, "smalfont", it.why ? GREY : WHITE, "center", cellW - 4));
+  const captions = items.map((it) => label(it.caption, "smalfont", it.why ? OFF_TEXT : WHITE, "center", cellW - 4));
   const capH = Math.max(16, ...captions.map((c) => c.height));
   const cellH = iconH + 4 + capH + 10;
   const rows = Math.ceil(items.length / cols);
@@ -151,9 +152,9 @@ export async function pickerGrid(modals: Modals, title: Text, items: GridItem[],
         const s = new Sprite(it.texture);
         s.scale.set(Math.min(1, 58 / s.texture.width, iconH / s.texture.height));
         s.position.set(Math.round((cellW - s.width) / 2), 0);
-        if (it.why) s.alpha = 0.4;
+        if (it.why) s.alpha = OFF_ALPHA;
         cell.addChild(s);
-        if (i === chosen) cell.addChild(new Graphics().rect(s.x - 1.5, s.y - 1.5, s.width + 3, s.height + 3).stroke({ color: 0xffd700, width: 2 }));
+        if (i === chosen) cell.addChild(new Graphics().rect(s.x - 1.5, s.y - 1.5, s.width + 3, s.height + 3).stroke({ color: PICKED, width: 2 }));
       }
       captions[i].position.set(2, iconH + 4);
       if (i === chosen && !it.why) captions[i].tint = 0xffff66;
@@ -236,7 +237,7 @@ export async function hotaContentCheck(modals: Modals, on: boolean, locked: Hota
     locked === "missing"
       ? tr("This server doesn't have the Horn of the Abyss mod: HotA's content stays off. The setup page says where to get it.")
       : tr("This map is made with HotA's content: it can't be played without it.");
-  if (locked) check.explain(modals, 1, why).disabled = true;
+  if (locked) explain(check, modals, 1, why).disabled = true;
   else check.onClick = () => set(!on);
   await check.ready;
   if (locked) check.alpha = 0.6;
@@ -271,7 +272,7 @@ export async function rulesScroll(modals: Modals, o: ScenarioOptions, changed: (
   b.onClick = open;
   await b.ready;
   const off = rulesChanged({ rules: o.rules });
-  if (off) b.addChild(new Graphics().rect(0, 0, 32, 32).stroke({ color: 0xffd700, width: 2 }));
+  if (off) b.addChild(new Graphics().rect(0, 0, 32, 32).stroke({ color: PICKED, width: 2 }));
   const words = label(tr("Rules"), font, off ? YELLOW : WHITE);
   words.scale.set(font === "medfont" ? k * 0.85 : 1);
   words.position.set(Math.round(b.width) + 6 * k, Math.round((b.height - words.height) / 2));

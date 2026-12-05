@@ -1,12 +1,13 @@
 import { specialtyValue } from "../specialty.ts";
 import type { H3Map } from "@heroes/formats";
-import { SPECIAL, hasSpecial } from "./townSpecials.ts";
+import { SPECIAL, hasSpecial } from "./buildings.ts";
 import { SCOUTING, skillLevel } from "../skills.ts";
 import { bonus } from "./artifacts.ts";
 import type { CreatureStats } from "../creatures.ts";
 import type { GameData } from "./create.ts";
 import type { AdventureState, AdvObject, Hero, Pos } from "./types.ts";
 import { weekIndex } from "../calendar.ts";
+import { closedFrom } from "./entranceSides.ts";
 
 export const Terrain = { DIRT: 0, SAND: 1, GRASS: 2, SNOW: 3, SWAMP: 4, ROUGH: 5, SUBTERRANEAN: 6, LAVA: 7, WATER: 8, ROCK: 9 } as const;
 
@@ -36,6 +37,8 @@ function forMaskTiles(mask: number[], want: 0 | 1, f: (dx: number, dy: number) =
  * Not serialized: server and client each build it from the same map file.
  */
 export class World {
+  /** The game this world was made for, kept by the copies made of it (the AI's view of it): what the New AI remembers lives here (fresh/memo.ts). */
+  readonly game: object = {};
   readonly map: H3Map;
   readonly size: number;
   readonly levels: number;
@@ -50,6 +53,8 @@ export class World {
   heroAt = new Int32Array(0);
   /** Teleport entrances with a single exit: tile -> exit tile + 1. */
   teleportTo = new Int32Array(0);
+  /** Entrances that carry to one of several exits at random (a monolith with more than one exit, a whirlpool): tile -> the exits' tiles. */
+  teleportMany = new Map<number, number[]>();
   guardedBy = new Int32Array(0);
 
   constructor(map: H3Map, data: GameData, interactive: Set<number>) {
@@ -149,9 +154,11 @@ export class World {
     const on = !o.removed && o.carriedBy === undefined;
     const f = on ? this.footprint(o) : undefined;
     const zone: number[] = [];
+    let stands = -1;
     if (!o.removed && o.type === 54) {
       // Around where it stands, its visitable tile (HotA's monsters stand one tile left of their anchor).
       const at = visitTile(this, o);
+      stands = at >= 0 ? at : this.index(o.x, o.y, o.z);
       const mx = at >= 0 ? at % this.size : o.x;
       const my = at >= 0 ? Math.floor(at / this.size) % this.size : o.y;
       for (let dy = -1; dy <= 1; dy++)
@@ -160,7 +167,7 @@ export class World {
           if (i >= 0 && this.map.tiles[i].terrain !== Terrain.WATER) zone.push(i);
         }
     }
-    return { o, x: o.x, y: o.y, z: o.z, b: o.block, v: o.visit, removed: !!o.removed, carried: o.carriedBy !== undefined, type: o.type, subid: o.subid, link: o.link, town: !!o.town, block: f?.block ?? NONE, visit: f?.visit ?? NONE, zone };
+    return { o, x: o.x, y: o.y, z: o.z, b: o.block, v: o.visit, removed: !!o.removed, carried: o.carriedBy !== undefined, type: o.type, subid: o.subid, link: o.link, town: !!o.town, block: f?.block ?? NONE, visit: f?.visit ?? NONE, zone, at: stands };
   }
 
   /** Every layer built from scratch. */
@@ -185,7 +192,27 @@ export class World {
     }
     this.teleports(s, n);
     // Monsters attack anyone stepping next to them.
-    for (let k = 0; k < s.objects.length; k++) for (const i of this.stamps[k].zone) if (!this.guardedBy[i] && !this.blocked(i)) this.guardedBy[i] = s.objects[k].id + 1;
+    for (let k = 0; k < s.objects.length; k++) for (const i of this.stamps[k].zone) if (!this.guardedBy[i]) this.guardedBy[i] = this.guardOf(s, i);
+  }
+
+  /**
+   * The monster that watches tile `i` (its id + 1, the first of those beside it; 0: none). A tile no hero can stand on
+   * has no watcher, and neither has an entrance the monster couldn't come in by: a mine's door is closed to the three
+   * tiles above it, so the monster standing behind the mine doesn't attack who walks in at the front (the original's
+   * rule, VCMI's CGameState::guardingCreatures with CMap::checkForVisitableDir; The owner, 2026-11-14: "they were behind the
+   * sawmill so shouldn't engage").
+   */
+  private guardOf(s: AdventureState, i: number): number {
+    const l = this.guards[i];
+    if (!l?.length || this.blocked(i)) return 0;
+    const x = i % this.size;
+    const y = Math.floor(i / this.size) % this.size;
+    for (const k of l) {
+      const at = this.stamps[k].at;
+      if (at >= 0 && this.visitBy[i] && closedFrom(this, s, i, (at % this.size) - x, (Math.floor(at / this.size) % this.size) - y)) continue;
+      return s.objects[k].id + 1;
+    }
+    return 0;
   }
 
   /** The layers mended where the changed objects were and are now. */
@@ -224,7 +251,7 @@ export class World {
       this.blockedBy[i] = id(this.blockers[i], -1);
       this.visitBy[i] = id(this.visitors[i], -1);
     }
-    for (const i of tiles) this.guardedBy[i] = this.blocked(i) ? 0 : id(this.guards[i], 0);
+    for (const i of tiles) this.guardedBy[i] = this.guardOf(s, i);
     if (teleports) this.teleports(s, this.blockedBy.length);
     if (lit) this.lit = s.objects.filter((o, k) => this.stamps[k].type === 42 || this.stamps[k].town);
   }
@@ -232,13 +259,16 @@ export class World {
   /** Teleport entrances with a single exit. */
   private teleports(s: AdventureState, n: number) {
     this.teleportTo = this.teleportTo?.length === n ? this.teleportTo.fill(0) : new Int32Array(n);
+    this.teleportMany.clear();
+    let whirlpools: AdvObject[] | undefined;
     // Monoliths by type and colour, once (not a search of every object per monolith).
     const byKind = new Map<string, AdvObject[]>();
     for (const o of s.objects) if (!o.removed && (o.type === MONOLITH_ONE_WAY_EXIT || o.type === MONOLITH_TWO_WAY)) byKind.get(`${o.type}:${o.subid}`)?.push(o) ?? byKind.set(`${o.type}:${o.subid}`, [o]);
     for (const o of s.objects) {
       if (o.removed) continue;
-      const exits = teleportExits(s, o, byKind);
-      if (exits.length !== 1) continue;
+      const exits = o.type === WHIRLPOOL ? (whirlpools ??= s.objects.filter((x) => !x.removed && x.type === WHIRLPOOL)).filter((x) => x !== o) : teleportExits(s, o, byKind);
+      if (exits.length > 1 || (o.type === WHIRLPOOL && exits.length)) this.teleportMany.set(visitTile(this, o), exits.map((x) => visitTile(this, x)).filter((i) => i >= 0));
+      if (exits.length !== 1 || o.type === WHIRLPOOL) continue;
       const from = visitTile(this, o);
       const to = visitTile(this, exits[0]);
       if (from >= 0 && to >= 0) this.teleportTo[from] = to + 1;
@@ -318,6 +348,8 @@ interface Stamp {
   block: number[];
   visit: number[];
   zone: number[];
+  /** A monster: the tile it stands on (its zone lies around it), else -1. */
+  at: number;
 }
 const NONE: number[] = [];
 
@@ -325,7 +357,8 @@ export const SUBTERRANEAN_GATE = 103;
 export const MONOLITH_ONE_WAY_ENTRANCE = 43;
 export const MONOLITH_ONE_WAY_EXIT = 44;
 export const MONOLITH_TWO_WAY = 45;
-const TELEPORTS = new Set([SUBTERRANEAN_GATE, MONOLITH_ONE_WAY_ENTRANCE, MONOLITH_ONE_WAY_EXIT, MONOLITH_TWO_WAY]);
+const WHIRLPOOL = 111;
+const TELEPORTS = new Set([SUBTERRANEAN_GATE, MONOLITH_ONE_WAY_ENTRANCE, MONOLITH_ONE_WAY_EXIT, MONOLITH_TWO_WAY, WHIRLPOOL]);
 
 /** Where a teleport object can send a hero (several for monoliths sharing a colour). */
 export function teleportExits(s: AdventureState, o: AdvObject, byKind?: Map<string, AdvObject[]>): AdvObject[] {
@@ -367,7 +400,14 @@ export function heroSight(h: Hero): number {
   return HERO_SIGHT + SCOUTING[skillLevel(h.skills, "scouting")] + bonus(h, "SIGHT_RADIUS") + specialtyValue(h, "SIGHT_RADIUS");
 }
 export const TOWN_SIGHT = 5;
-export const MINE_SIGHT = 2;
+/**
+ * How far any other object a player owns sees, from its entrance: mines, dwellings, garrisons, lighthouses, shipyards
+ * (VCMI's CGObjectInstance::getSightRadius, 3 for everything but towns and heroes). Only towns and mines used to see
+ * (mines 2), so the Cover of Darkness hid a player's own garrisons and dwellings (2026-11-18).
+ */
+export const OBJECT_SIGHT = 3;
+/** (The mines' old name for it.) */
+export const MINE_SIGHT = OBJECT_SIGHT;
 
 export function isRevealed(s: AdventureState, player: number, i: number): boolean {
   const r = s.players[player]?.revealed;
@@ -390,13 +430,37 @@ export function reveal(s: AdventureState, w: World, player: number, x: number, y
   }
 }
 
-/** Everything a player currently sees: heroes, towns and flagged mines. */
+/** What one object shows its owner: a town 5 tiles around its gate (its Lookout Tower 20), anything else flagged 3 around its entrance. */
+export function revealFrom(s: AdventureState, w: World, o: AdvObject) {
+  if (o.removed || o.owner < 0 || o.carriedBy !== undefined) return;
+  // A Tower town's Lookout Tower sees 20 tiles around (heroes.thelazy.net/index.php/Lookout_Tower).
+  if (o.type === 98) return reveal(s, w, o.owner, o.x - 2, o.y, o.z, hasSpecial(o, "tower", SPECIAL.s2) ? 20 : TOWN_SIGHT);
+  // (A boat is nobody's lookout; a hero's own place on the map is the hero's, who sees for itself.)
+  if (o.type === 8 || o.type === 34 || o.type === 70 || o.type === 214) return;
+  const at = visitTile(w, o);
+  if (at < 0) return reveal(s, w, o.owner, o.x, o.y, o.z, OBJECT_SIGHT);
+  reveal(s, w, o.owner, at % w.size, Math.floor(at / w.size) % w.size, o.z, OBJECT_SIGHT);
+}
+
+/** Everything a player currently sees: heroes, towns and every other object that flies the player's flag. */
 export function revealOwned(s: AdventureState, w: World, player: number) {
   for (const h of s.heroes) if (!h.removed && h.owner === player) reveal(s, w, player, h.x, h.y, h.z, heroSight(h));
-  for (const o of s.objects) {
-    if (o.removed || o.owner !== player) continue;
-    // A Tower town's Lookout Tower sees 20 tiles around (heroes.thelazy.net/index.php/Lookout_Tower).
-    if (o.type === 98) reveal(s, w, player, o.x - 2, o.y, o.z, hasSpecial(o, "tower", SPECIAL.s2) ? 20 : TOWN_SIGHT);
-    else if (o.type === 53) reveal(s, w, player, o.x - 1, o.y, o.z, MINE_SIGHT);
-  }
+  for (const o of s.objects) if (o.owner === player) revealFrom(s, w, o);
+}
+
+/**
+ * Whether a hero may be carried to a teleport's exit tile (VCMI's CGTeleport::isExitPassable; heroes.thelazy.net Monolith:
+ * "If an exit tile is occupied by a player's hero, other heroes are not able to teleport to that location. If an exit is
+ * closed by an enemy's hero, there will be a battle"): free, or an enemy hero there (the fight), or at a Subterranean
+ * Gate one's own hero or an ally's (the two meet).
+ */
+export function exitPassable(s: AdventureState, w: World, h: Hero, o: AdvObject | undefined, to: number): boolean {
+  if (to < 0) return false;
+  const other = w.heroAt[to] ? s.heroes[w.heroAt[to] - 1] : undefined;
+  if (!other || other.removed) return true;
+  if (other.id === h.id) return false;
+  // (An ally's hero is as one's own: met through a gate, in the way at a monolith.)
+  const ally = other.owner !== h.owner && s.players[other.owner]?.team !== undefined && s.players[other.owner]?.team === s.players[h.owner]?.team;
+  if (ally) return o?.type === SUBTERRANEAN_GATE;
+  return other.owner !== h.owner || o?.type === SUBTERRANEAN_GATE;
 }

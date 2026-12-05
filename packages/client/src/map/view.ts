@@ -1,290 +1,53 @@
 import type { AdventureState, Hero } from "@heroes/core";
-import { label } from "../ui/kit.ts";
-import { WHITE, YELLOW } from "../text.ts";
-import { AIRSHIP, HERO_CLASSES, maskTiles, visitOffset } from "@heroes/core";
-import { type H3Map, type MapTile, decodeDef, indexedToRgba } from "@heroes/formats";
-import { type Application, BufferImageSource, Container, Graphics, type Rectangle, Sprite, Texture } from "pixi.js";
-import { type DefTextures, fetchRes, loadDef, loadDefFlagged, loadFlagOnly, loadFrameCanvases } from "../assets.ts";
+import { TILE, tickMapAnimations, useRenderer, placeObject, placeBoat, monsterShift, drawFlipped, defPalettes, defCanvases, boatSheet, animClock, TERRAIN_DEFS, ROAD_DEFS, RIVER_DEFS, PALETTE_CYCLES, type FrameCanvas, FRAME_MS } from "./objectArt.ts";
+import { HeroSprite } from "./heroSprite.ts";
+import { CHUNK, Shroud } from "./shroud.ts";
+import { RouteMarks, battleMark, portalLinks } from "./routeMarks.ts";
+import { TargetPicker } from "./targetPicker.ts";
+import { isGroundPatch, isRandomPlaceholder, maskTiles } from "@heroes/core";
+import { reportError } from "../feedback/errors.ts";
+import { type H3Map, type MapTile } from "@heroes/formats";
+import { type Application, BufferImageSource, Container, type Rectangle, Sprite, Texture } from "pixi.js";
+import { loadDef, loadDefFlagged, loadFlagOnly } from "../assets.ts";
 import { steadyTick } from "../ui/frameRate.ts";
 import { drawOrder } from "./drawOrder.ts";
 import { townLook } from "./townLook.ts";
-import { screenSize } from "../ui/screen.ts";
-import { playSound } from "../audio.ts";
 import { extra } from "../settings.ts";
-import { NONE, type Text } from "../i18n/index.ts";
+import { type Text } from "../i18n/index.ts";
 
-export const TILE = 32;
-const CHUNK = 16; // tiles per terrain chunk side
+
+export { TILE };
 /** Opening a map on a spot: the objects this many tiles around it are drawn before it shows (a screen and more). */
 const NEAR = 28;
 /** Ground pictures (terrain, shroud) kept beyond those needed soon, of each kind (MapView.keepGround). */
 const KEEP_GROUND = 24;
-
-// Indexed by the map's terrain / river / road ids.
-const TERRAIN_DEFS = ["dirttl", "sandtl", "grastl", "snowtl", "swmptl", "rougtl", "subbtl", "lavatl", "watrtl", "rocktl", "hota/highlands/tiles", "hota/wasteland/tiles"];
-const RIVER_DEFS = ["", "clrrvr", "icyrvr", "mudrvr", "lavrvr"];
-const ROAD_DEFS = ["", "dirtrd", "gravrd", "cobbrd"];
-
-type FrameCanvas = { canvas: HTMLCanvasElement; x: number; y: number; pixels?: Uint8Array; width?: number };
-
-/**
- * Water, lava and three of the rivers flow by palette cycling, as in the original (VCMI's
- * terrains.json / rivers.json paletteAnimation): every 180 ms tick each run of palette entries
- * moves one place. Indexed by the map's terrain id (lava 7, water 8) and river id + 16.
- * Water's second run stops at 254: the original's 14 would cycle the unused black entry 255 in.
- */
-const PALETTE_CYCLES: Record<number, [number, number][]> = {
-  7: [[246, 9]],
-  8: [[229, 12], [242, 13]],
-  17: [[183, 12], [195, 6]],
-  19: [[228, 12], [183, 6], [240, 6]],
-  20: [[240, 9]],
-};
-const defPalettes = new Map<string, Uint8Array>();
-
-const canvasCache = new Map<string, Promise<FrameCanvas[]>>();
-
-/** Group-0 frames of a DEF as canvases, for compositing terrain chunks. */
-function defCanvases(name: string): Promise<FrameCanvas[]> {
-  let p = canvasCache.get(name);
-  if (!p) {
-    // (HotA's own terrains, named by path, are only in the mod: no .def to ask for first.)
-    p = (name.includes("/") ? Promise.reject(new Error("mod")) : fetchRes(`${name}.def`))
-      .catch(async () => {
-        // HotA terrains come as JSON + PNG frames.
-        const groups = await loadFrameCanvases(name);
-        return (groups.get(0) ?? []).map((canvas) => ({ canvas, x: 0, y: 0 }));
-      })
-      .then((bytes) => {
-        if (!(bytes instanceof Uint8Array)) return bytes;
-        const def = decodeDef(bytes);
-        defPalettes.set(name, def.palette);
-        return (def.groups.get(0) ?? []).map((f) => {
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.max(1, f.width);
-          canvas.height = Math.max(1, f.height);
-          if (f.width && f.height) {
-            const rgba = indexedToRgba(f.pixels, def.palette);
-            canvas.getContext("2d")!.putImageData(new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, f.width, f.height), 0, 0);
-          }
-          return { canvas, x: f.x, y: f.y, pixels: f.pixels, width: f.width };
-        });
-      })
-      .catch(() => []);
-    canvasCache.set(name, p);
-  }
-  return p;
-}
-
-function drawFlipped(ctx: CanvasRenderingContext2D, f: FrameCanvas | undefined, px: number, py: number, flipX: boolean, flipY: boolean) {
-  if (!f) return;
-  ctx.save();
-  ctx.translate(px + (flipX ? TILE : 0), py + (flipY ? TILE : 0));
-  ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
-  ctx.drawImage(f.canvas, f.x, f.y);
-  ctx.restore();
-}
-
-/** Map objects that animate (windmills, campfires, flags...): all step through their frames together. */
-const animated = new Set<{ sprite: Sprite; frames: NonNullable<ReturnType<DefTextures["get"]>>; x: number; y: number }>();
-const FRAME_MS = 180;
-let animClock = 0;
-
-/** Advances every animated map object; frames are trimmed, so each one has its own offset. */
-export function tickMapAnimations(ms: number) {
-  animClock += ms;
-  const step = Math.floor(animClock / FRAME_MS);
-  for (const a of animated) {
-    if (a.sprite.destroyed) {
-      animated.delete(a);
-      continue;
-    }
-    // (Off screen: culled, nothing to draw; it takes up the clock's frame when it comes back.)
-    if (!a.sprite.visible) continue;
-    const f = a.frames[step % a.frames.length];
-    if (a.sprite.texture === f.texture) continue;
-    a.sprite.texture = f.texture;
-    a.sprite.position.set(a.x - f.fullWidth + f.x, a.y - f.fullHeight + f.y);
-  }
-}
-
-/** Places a DEF with its bottom-right tile at (x, y), animated when it has more than one frame. */
-function placeObject(frames: DefTextures, x: number, y: number): Sprite | null {
-  const all = frames.get(0) ?? [];
-  const f = all[0];
-  if (!f) return null;
-  const s = new Sprite(f.texture);
-  s.position.set((x + 1) * TILE - f.fullWidth + f.x, (y + 1) * TILE - f.fullHeight + f.y);
-  s.cullable = true;
-  if (all.length > 1) animated.add({ sprite: s, frames: all, x: (x + 1) * TILE, y: (y + 1) * TILE });
-  return s;
-}
-
-/**
- * A monster stands on its visitable tile. HotA's maps place many with the template that visits one tile left of the
- * anchor (mask 191) and draw them from HotA's own 96-wide pictures, the creature one tile further left; HotA.lod can't be
- * read by name, so the original 64-wide picture is drawn instead and must move left with the tile, or the creature
- * shows a tile right of where it is fought and tapped (2026-11-02). A 96-wide picture (the HotA mod's) is right as it is.
- */
-function monsterShift(o: { type: number; visit: number[] }, frames: DefTextures): number {
-  if (o.type !== 54) return 0;
-  const f = frames.get(0)?.[0];
-  const dx = visitOffset(o.visit)?.[0] ?? 0;
-  return f && dx < 0 && f.fullWidth <= 64 ? dx : 0;
-}
-
-/** Hero sprite groups: 0-4 standing and 5-9 walking, for up..down; left-facing ones are mirrored. */
-const HERO_GROUP = [0, 1, 2, 3, 4, 3, 2, 1];
-
-/**
- * An empty boat facing the way its hero left it (VCMI draws boats from the boat type's own
- * AB0x_ sheet by direction; the map's AVXBOAT pictures are its right-facing frame).
- */
-function placeBoat(frames: DefTextures, dir: number, x: number, y: number): Sprite | null {
-  const f = frames.get(HERO_GROUP[dir] ?? 2)?.[0];
-  if (!f) return null;
-  const s = new Sprite(f.texture);
-  const left = (x + 1) * TILE - f.fullWidth;
-  if (dir >= 5) s.scale.x = -1;
-  s.position.set(left + (dir >= 5 ? f.fullWidth - f.x : f.x), (y + 1) * TILE - f.fullHeight + f.y);
-  s.cullable = true;
-  return s;
-}
-
-/** A boat type's sheet by direction (AB0x_; HotA's airship's from the mod; the Bulwark's longboat is AB07_006 there). */
-const boatSheet = (boatType: number) => loadDef(boatType === AIRSHIP ? "airship/aair00.def" : boatType === 6 ? "ab07_006.def" : `ab0${boatType + 1}_.def`);
-/** Its flags in a player's colour (the letters run Red..Pink). HotA's own boats (Cove, neutral, Conflux, Bulwark) fly the first boat's flags (the mod's boats.json). */
-function boatFlags(boatType: number, owner: number) {
-  const colour = "lgrdbpwk"[owner] ?? "l";
-  return loadDef(boatType === AIRSHIP ? `airship/aairf00${colour}.def` : `abf0${boatType <= 2 ? boatType + 1 : 1}${colour}.def`);
-}
-
-/** A hero on the map: class sprite plus the owner's waving flag. */
-/** HotA's route arrows (75 frames: today green, then red and dark red by turns), from the mod's data patch. */
-const HOTA_ARROWS = "mods/heroes3datapatch/mods/arrow/content/sprites/adag.def";
-
-export class HeroSprite extends Container {
-  private readonly body = new Sprite();
-  private readonly flag = new Sprite();
-  private frames: DefTextures | null = null;
-  private flags: DefTextures | null = null;
-  private t = 0;
-  dir = 3;
-  walking = false;
-  /** The row it stands on, for the draw order. */
-  tileY = 0;
-
-  constructor() {
-    super();
-    this.addChild(this.flag, this.body);
-  }
-
-  /** What the sprite shows: the hero on foot, or the boat type they sail. */
-  look = "";
-
-  /** A sailing hero is drawn as their boat with a colour flag (ABF letters run Red..Pink). */
-  async load(h: Hero, boatType?: number) {
-    this.look = boatType === undefined ? "foot" : `boat${boatType}`;
-    [this.frames, this.flags] = await Promise.all(
-      boatType === undefined
-        ? [loadDef(`${HERO_CLASSES[h.heroClass].mapDef}.def`), loadDef(`af0${h.owner}.def`)]
-        : [boatSheet(boatType), boatFlags(boatType, h.owner)],
-    );
-    // The airship's flag hangs in front of its balloon (behind it, it hides when the ship faces up).
-    this.setChildIndex(this.flag, boatType === AIRSHIP ? 1 : 0);
-    this.dir = h.dir;
-    this.apply();
-  }
-
-  /** Pixels walked so far: the walking pictures step on every 4 px, eight to a tile as in the original. */
-  private walked = 0;
-
-  /** Tile the hero stands on (sprite extends a tile right and one up). */
-  placeAt(x: number, y: number) {
-    const px = (x - 1) * TILE;
-    const py = (y - 1) * TILE;
-    if (this.walking) this.walked += Math.max(Math.abs(px - this.position.x), Math.abs(py - this.position.y));
-    else this.walked = 0;
-    this.position.set(px, py);
-    this.apply();
-  }
-
-  tick(ms: number) {
-    this.t += ms;
-    this.apply();
-  }
-
-  private apply() {
-    if (!this.frames || !this.flags) return;
-    const g = HERO_GROUP[this.dir] + (this.walking ? 5 : 0);
-    const mirror = this.dir >= 5;
-    const body = this.frames.get(g) ?? [];
-    const flag = this.flags.get(g) ?? [];
-    // Standing: one picture and the flag waving on the map's 180 ms tick; walking: legs and flag
-    // move with the distance covered (VCMI's MapRendererAdventureMovingContext).
-    const k = this.walking ? Math.floor(this.walked / 4) : Math.floor(this.t / FRAME_MS);
-    for (const [sprite, frames] of [[this.body, body], [this.flag, flag]] as const) {
-      const f = frames[k % Math.max(1, frames.length)];
-      if (!f) continue;
-      sprite.texture = f.texture;
-      sprite.scale.x = mirror ? -1 : 1;
-      // (Sheets taller than the usual 96x64, the airship's 96x128, stand on the same bottom edge.)
-      sprite.position.set(mirror ? f.fullWidth - f.x : f.x, f.y + 64 - f.fullHeight);
-    }
-  }
-}
-
-// The shroud's edge pieces by which neighbours are explored (VCMI's MapRenderer visBitmaps);
-// ids past TSHRE's own frames are mirrored (left-right) copies of FOG_ROTATIONS.
-const FOG_ROTATIONS = [22, 15, 2, 13, 12, 16, 28, 17, 20, 19, 7, 24, 26, 25, 30, 32, 27];
-// prettier-ignore
-const FOG_BITMAPS = [
-  -1, 34, 4, 4, 22, 23, 4, 4, 36, 36, 38, 38, 47, 47, 38, 38, 3, 25, 12, 12, 3, 25, 12, 12, 9, 9, 6, 6, 9, 9, 6, 6,
-  35, 39, 48, 48, 41, 43, 48, 48, 36, 36, 38, 38, 47, 47, 38, 38, 26, 49, 28, 28, 26, 49, 28, 28, 9, 9, 6, 6, 9, 9, 6, 6,
-  0, 45, 29, 29, 24, 33, 29, 29, 37, 37, 7, 7, 50, 50, 7, 7, 13, 27, 44, 44, 13, 27, 44, 44, 8, 8, 10, 10, 8, 8, 10, 10,
-  0, 45, 29, 29, 24, 33, 29, 29, 37, 37, 7, 7, 50, 50, 7, 7, 13, 27, 44, 44, 13, 27, 44, 44, 8, 8, 10, 10, 8, 8, 10, 10,
-  15, 17, 30, 30, 16, 19, 30, 30, 46, 46, 40, 40, 32, 32, 40, 40, 2, 25, 12, 12, 2, 25, 12, 12, 9, 9, 6, 6, 9, 9, 6, 6,
-  18, 42, 31, 31, 20, 21, 31, 31, 46, 46, 40, 40, 32, 32, 40, 40, 26, 49, 28, 28, 26, 49, 28, 28, 9, 9, 6, 6, 9, 9, 6, 6,
-  0, 45, 29, 29, 24, 33, 29, 29, 37, 37, 7, 7, 50, 50, 7, 7, 13, 27, 44, 44, 13, 27, 44, 44, 8, 8, 10, 10, 8, 8, 10, 10,
-  0, 45, 29, 29, 24, 33, 29, 29, 37, 37, 7, 7, 50, 50, 7, 7, 13, 27, 44, 44, 13, 27, 44, 44, 8, 8, 10, 10, 8, 8, 10, 10,
-];
-
-/** A 16 x 16-tile piece of the shroud: what goes on each tile (MapView.drawFog), and its picture while near the screen. */
-interface FogChunk {
-  cx: number;
-  cy: number;
-  canvas: HTMLCanvasElement | null;
-  sprite: Sprite;
-  /** What it should show, and what its picture shows ("" none). */
-  sig: string;
-  painted: string;
-  cells: string[];
-  covered: boolean;
-  empty: boolean;
-  /** When it was last on screen (MapView.keepGround's count). */
-  seen: number;
-}
 
 /** Renders one level of a map: terrain chunks, scenery, live objects, heroes and the planned path. */
 export class MapView {
   readonly root = new Container();
   private readonly terrain = new Container();
   private readonly scenery = new Container();
-  private readonly pathLayer = new Container();
-  private readonly fog = new Container();
+  /** The planned route (routeMarks.ts) and, over it, the shroud (shroud.ts). */
+  private readonly route = new RouteMarks({ level: () => this.level, zoom: () => this.root.scale.x });
+  private readonly shroud = new Shroud();
+  /** A spell's target picker (targetPicker.ts), over the shroud: a Dimension Door may land on unexplored ground. */
+  readonly aim = new TargetPicker();
   /** Whose exploration to show; -1 shows everything (map preview, spectating). */
   viewer = -1;
   /** With the shroud off (viewer -1): only the objects on this player's explored tiles (expert View Earth's terrain); -1 all. */
   objectsOf = -1;
   readonly heroSprites = new Map<number, HeroSprite>();
   private level = 0;
+  /** Called once a level is on screen (show): the page's minimap and level button follow it. */
+  onLevel: ((level: number) => void) | null = null;
   map: H3Map | null = null;
   private replaced = new Set<number>();
 
   /** `still`: a view drawn once for a picture (landPicture's other level), without the map's animations. */
   constructor(app: Application, still = false) {
     this.app = app;
-    this.root.addChild(this.terrain, this.scenery, this.pathLayer, this.fog);
+    useRenderer(app.renderer);
+    this.root.addChild(this.terrain, this.scenery, this.route.layer, this.shroud.layer, this.aim.layer);
     this.scenery.sortableChildren = true;
     if (still) return;
     steadyTick(app, (t) => {
@@ -295,18 +58,20 @@ export class MapView {
   }
 
   /**
-   * A picture of one level's land and fixed scenery (no heroes, no live objects, no shroud) within `frame` (map
-   * pixels), for the puzzle map. The level is the one asked for, not the one on screen (2026-11-02: an
-   * underground obelisk showed the underground, a surface one the surface, while the Grail lies on one level only):
-   * the level on screen is photographed from this view, another one from a still view drawn for the picture.
+   * The puzzle map's picture of one level within `frame` (map pixels): the land and its fixed scenery as the original's
+   * (heroes.thelazy.net Obelisk: "a piece of adventure map without any objects on it (roads ...)"; VCMI's
+   * MapRendererPuzzleMapContext: no visitable objects, no roads or rivers; HotA keeps the magical terrains, which are
+   * scenery). Always drawn by a still view of its own, never photographed from this one: the live view's owners' flags
+   * (EXTRAS flagsOnTop) and objects stood in it (2026-11-18 11:47, "odd red arrows" on the puzzle).
+   * The level is the Grail's, not the one on screen (2026-11-02).
    */
   async landPicture(level: number, frame: Rectangle): Promise<Texture[]> {
     if (!this.map) return [];
-    if (level === this.level) return this.photograph(frame, new Set<Container>([...this.heroSprites.values(), ...[...this.dynamic.values()].map((d) => d.sprite)]));
     const other = new MapView(this.app, true);
+    other.puzzle = true;
     other.map = this.map;
     other.level = Math.max(0, Math.min(level, this.levels - 1));
-    // The map's objects the game replaced (the towns, mines, monsters...) are live ones: left out, as here.
+    // The map's objects the game replaced (the towns, mines, monsters...) are live ones: left out.
     other.replaced = new Set(this.lastState?.replaced ?? []);
     try {
       await Promise.all([other.buildTerrain(), other.buildScenery()]);
@@ -315,6 +80,8 @@ export class MapView {
       other.dispose();
     }
   }
+  /** A still view for the puzzle map: no roads, rivers or visitable objects. */
+  private puzzle = false;
 
   /** The terrain and scenery layers rendered into textures over `frame`, without `leaveOut`, put back as they were. */
   private photograph(frame: Rectangle, leaveOut: Set<Container>): Texture[] {
@@ -349,9 +116,9 @@ export class MapView {
   private dispose() {
     if (this.idlePainting) clearTimeout(this.idlePainting);
     for (const c of this.terrainChunks) this.dropChunk(c);
-    for (const c of this.fogChunks.values()) this.dropFog(c);
+    this.shroud.clear();
     for (const c of this.scenery.removeChildren()) c.destroy();
-    for (const c of [...this.terrain.removeChildren(), ...this.fog.removeChildren()]) c.destroy();
+    for (const c of this.terrain.removeChildren()) c.destroy();
     this.terrainChunks = [];
     this.root.destroy();
   }
@@ -367,7 +134,7 @@ export class MapView {
   cull(view: { x: number; y: number; w: number; h: number }) {
     this.shown = view;
     this.recull();
-    this.fitPathLabel();
+    this.route.fit();
   }
 
   private recull() {
@@ -409,19 +176,24 @@ export class MapView {
     this.near = focus ? (x: number, y: number) => Math.abs(x - focus.x) <= NEAR && Math.abs(y - focus.y) <= NEAR : null;
     this.map = map;
     this.level = level;
+    // A planned route belongs to the level it was drawn on (it stayed over the underground: the owner's note 2026-11-06).
+    this.route.layer.visible = level === this.route.level;
+    this.aim.layer.visible = level === this.aim.level;
     this.replaced = new Set(state?.replaced ?? []);
     for (const c of this.scenery.removeChildren()) c.destroy();
     // The terrain's and shroud's pictures are their own (the objects' are shared DEF frames).
     for (const c of this.terrainChunks) this.dropChunk(c);
-    for (const c of this.fogChunks.values()) this.dropFog(c);
-    for (const c of [...this.terrain.removeChildren(), ...this.fog.removeChildren()]) c.destroy();
-    this.fogChunks.clear();
+    for (const c of this.terrain.removeChildren()) c.destroy();
+    this.shroud.clear();
     this.heroSprites.clear();
     this.terrainChunks = [];
     this.terrainStep = -1;
     const near = this.near;
     await Promise.all([this.buildTerrain(), this.buildScenery(near ?? undefined)]);
     if (state) await this.update(state);
+    // Whoever shows the level (a teleport's selectHero, a town picked in the list, the level button, a replay) gets the
+    // minimap and the level button along (2026-11-22: out of a Subterranean Gate the minimap stayed underground).
+    if (gen === this.showGen) this.onLevel?.(level);
     if (!near) return;
     // The rest (the far scenery, and the far objects with the latest state) when drawRest() says
     // the screen is up, or in a few seconds.
@@ -533,7 +305,7 @@ export class MapView {
     const ctx = canvas.getContext("2d")!;
     // Three passes so later layers aren't painted over by the next row's terrain.
     // Roads sit half a tile lower than their tile, so the row above the chunk spills in too.
-    for (const layer of ["terrain", "river", "road"] as const) {
+    for (const layer of this.puzzle ? (["terrain"] as const) : (["terrain", "river", "road"] as const)) {
       for (let ty = layer === "road" ? -1 : 0; ty < CHUNK; ty++) {
         for (let tx = 0; tx < CHUNK; tx++) {
           const t = this.tile(cx * CHUNK + tx, cy * CHUNK + ty);
@@ -644,7 +416,7 @@ export class MapView {
       const y0 = c.cy * S;
       if (x0 >= Math.max(a.x, b.x) || x0 + S <= Math.min(a.x, b.x) || y0 >= Math.max(a.y, b.y) || y0 + S <= Math.min(a.y, b.y)) continue;
       // Under the shroud nobody sees it flow.
-      if (this.fogChunks.get(`${c.cx},${c.cy}`)?.covered) continue;
+      if (this.shroud.covered(c.cx, c.cy)) continue;
       lut ??= this.cycleLut(step);
       if (!c.anim) {
         // The pixels go to the GPU straight from a buffer (no canvas round trip each tick).
@@ -743,12 +515,16 @@ export class MapView {
       m.objects.map(async (o, i) => {
         if (o.z !== this.level || this.replaced.has(i) || (only && !only(o.x, o.y))) return;
         const t = m.templates[o.template];
+        if (this.puzzle && t.visitMask.some((b) => b)) return;
         const frames = await loadDef(t.def).catch(() => null);
         if (gen !== this.showGen) return;
         const s = frames && placeObject(frames, o.x, o.y);
         if (!s) return;
-        s.zIndex = MapView.z(!!t.printPriority, o.x, o.y, i);
-        if (!t.printPriority) this.place(s, o.x, o.y, t.blockMask, i);
+        // A patch of magic ground is ground: under every other flat thing, whichever row it is anchored to (a Gem Pond
+        // on Cursed Ground lay under the patch whose corner was three rows lower: a player 2026-11-19).
+        const patch = isGroundPatch(o.id, t.def);
+        s.zIndex = patch ? MapView.z(true, o.x, o.y, i) - 500_000_000 : MapView.z(!!t.printPriority, o.x, o.y, i);
+        if (!t.printPriority && !patch) this.place(s, o.x, o.y, t.blockMask, i);
         this.scenery.addChild(s);
       }),
     );
@@ -758,116 +534,27 @@ export class MapView {
   /** Each object's sprite and the look it was drawn with (kept while that stays: a big map has thousands). */
   private dynamic = new Map<number, { look: string; sprite: Sprite }>();
 
-  /**
-   * The shroud and the map's frame, painted into 16x16-tile canvases that are redrawn only when
-   * they change: EDG outside the map, TSHRC over unexplored land, TSHRE edges where it meets explored
-   * land (picked by VCMI's neighbour table; ids past TSHRE's own frames are mirrored copies).
-   */
+  /** The shroud worked out for the viewer's explored tiles, then painted where the view wants it (shroud.ts). */
   private drawFog(s: AdventureState) {
-    if (!this.map || !this.fogArt) return;
-    const n = this.map.size;
-    const { full } = this.fogArt;
-    const bits = this.viewer >= 0 ? s.players[this.viewer]?.revealed : undefined;
-    const base = this.level * n * n;
-    // Off the map counts as unexplored (else the shroud frays along the map's edge).
-    const seen = (x: number, y: number) => x >= 0 && y >= 0 && x < n && y < n && (!bits || !!((bits[(base + y * n + x) >> 5] >>> ((base + y * n + x) & 31)) & 1));
-    // What goes on a tile: "b<i>" border frame, "f<i>" full shroud, "e<i>" edge, "" nothing.
-    const art = (x: number, y: number): string => {
-      if (x < 0 || y < 0 || x >= n || y >= n) {
-        if (x < -1 || x > n || y < -1 || y > n) return `b${(Math.abs(x) % 4) + 4 * (Math.abs(y) % 4)}`;
-        if (x === -1 && y === -1) return "b16";
-        if (x === n && y === -1) return "b17";
-        if (x === n && y === n) return "b18";
-        if (x === -1 && y === n) return "b19";
-        if (y === -1) return `b${20 + (x % 4)}`;
-        if (x === n) return `b${24 + (y % 4)}`;
-        if (y === n) return `b${28 + (x % 4)}`;
-        return `b${32 + (y % 4)}`;
-      }
-      if (seen(x, y)) return "";
-      const d1 = seen(x, y + 1), d3 = seen(x - 1, y), d4 = seen(x + 1, y), d6 = seen(x, y - 1);
-      const d0 = d1 || d3 || seen(x - 1, y + 1);
-      const d2 = d1 || d4 || seen(x + 1, y + 1);
-      const d5 = d3 || d6 || seen(x - 1, y - 1);
-      const d7 = d4 || d6 || seen(x + 1, y - 1);
-      const id = FOG_BITMAPS[+d0 | (+d1 << 1) | (+d2 << 2) | (+d3 << 3) | (+d4 << 4) | (+d5 << 5) | (+d6 << 6) | (+d7 << 7)];
-      // A stable pseudo-random full-shroud frame per tile, as VCMI does.
-      return id >= 0 ? `e${id}` : `f${(Math.floor(((x * 997) ^ (y * 1009)) / 101) >>> 0) % Math.max(1, full.length)}`;
-    };
-    const C = 16;
-    const lo = -1;
-    const hi = Math.ceil(n / C);
-    const live = new Set<string>();
-    for (let cy = lo; cy <= hi; cy++)
-      for (let cx = lo; cx <= hi; cx++) {
-        const key = `${cx},${cy}`;
-        live.add(key);
-        const cells: string[] = [];
-        for (let y = 0; y < C; y++) for (let x = 0; x < C; x++) cells.push(art(cx * C + x, cy * C + y));
-        const sig = cells.join(",");
-        let chunk = this.fogChunks.get(key);
-        if (!chunk) {
-          const sprite = new Sprite(Texture.EMPTY);
-          sprite.position.set(cx * C * TILE, cy * C * TILE);
-          sprite.visible = false;
-          this.fog.addChild(sprite);
-          chunk = { cx, cy, canvas: null, sprite, sig: "", painted: "", cells: [], covered: false, empty: true, seen: 0 };
-          this.fogChunks.set(key, chunk);
-        }
-        if (chunk.sig === sig) continue;
-        chunk.sig = sig;
-        chunk.cells = cells;
-        chunk.covered = cells.every((c) => c[0] === "f");
-        chunk.empty = cells.every((c) => !c);
-      }
-    for (const [key, chunk] of this.fogChunks)
-      if (!live.has(key)) {
-        this.dropFog(chunk);
-        chunk.sprite.destroy();
-        this.fogChunks.delete(key);
-      }
+    if (!this.map || !this.shroud.ready) return;
+    this.shroud.cells(this.map.size, this.level, this.viewer >= 0 ? s.players[this.viewer]?.revealed : undefined);
     this.paintFog();
   }
 
+
   /** The shroud painted: before the camera's first move around the spot the view opens on (else all of it), then as keepGround says. */
   private paintFog() {
-    if (!this.fogArt) return;
+    if (!this.shroud.ready) return;
     if (this.shown) return this.keepGround();
     const opening = this.near;
     const C = CHUNK;
-    for (const chunk of this.fogChunks.values()) {
+    for (const chunk of this.shroud.chunks.values()) {
       if (chunk.sprite.destroyed) continue;
       const wanted = !chunk.empty && (!opening || [0, 0.5, 1].some((dx) => [0, 0.5, 1].some((dy) => opening((chunk.cx + dx) * C, (chunk.cy + dy) * C))));
-      if (!wanted) this.dropFog(chunk);
-      else if (chunk.painted !== chunk.sig) this.paintFogChunk(chunk);
+      if (!wanted) this.shroud.drop(chunk);
+      else if (chunk.painted !== chunk.sig) this.shroud.paint(chunk);
       chunk.sprite.visible = wanted;
     }
-  }
-
-  /** One shroud chunk painted as its cells say. */
-  private paintFogChunk(chunk: FogChunk) {
-    const { full, edge, border } = this.fogArt!;
-    const C = CHUNK;
-    if (!chunk.canvas) {
-      chunk.canvas = document.createElement("canvas");
-      chunk.canvas.width = chunk.canvas.height = C * TILE;
-      chunk.sprite.texture = Texture.from(chunk.canvas);
-    }
-    const ctx = chunk.canvas.getContext("2d")!;
-    ctx.clearRect(0, 0, C * TILE, C * TILE);
-    chunk.cells.forEach((c, k) => {
-      if (!c) return;
-      const px = (k % C) * TILE;
-      const py = Math.floor(k / C) * TILE;
-      const id = Number(c.slice(1));
-      if (c[0] === "b") drawFlipped(ctx, border[id], px, py, false, false);
-      else if (c[0] === "f") drawFlipped(ctx, full[id], px, py, false, false);
-      else if (id < edge.length) drawFlipped(ctx, edge[id], px, py, false, false);
-      // VCMI's "verticalFlip" mirrors across the vertical axis: left-right.
-      else drawFlipped(ctx, edge[FOG_ROTATIONS[id - edge.length]], px, py, true, false);
-    });
-    chunk.sprite.texture.source.update();
-    chunk.painted = chunk.sig;
   }
 
   /**
@@ -898,15 +585,15 @@ export class MapView {
       }
       c.sprite.visible = on;
     }
-    for (const f of this.fogChunks.values()) {
+    for (const f of this.shroud.chunks.values()) {
       if (f.sprite.destroyed) continue;
       if (f.empty) {
-        this.dropFog(f);
+        this.shroud.drop(f);
         continue;
       }
       const on = onScreen(f);
       if (on) {
-        if (f.painted !== f.sig) this.paintFogChunk(f);
+        if (f.painted !== f.sig) this.shroud.paint(f);
         f.seen = tick;
       }
       f.sprite.visible = on;
@@ -916,7 +603,7 @@ export class MapView {
     const extra = <T extends { cx: number; cy: number; canvas: HTMLCanvasElement | null; seen: number }>(all: Iterable<T>) =>
       [...all].filter((c) => c.canvas && !soon(c)).sort((a, b) => b.seen - a.seen).slice(KEEP_GROUND);
     for (const c of extra(this.terrainChunks)) this.dropChunk(c);
-    for (const f of extra(this.fogChunks.values())) this.dropFog(f);
+    for (const f of extra(this.shroud.chunks.values())) this.shroud.drop(f);
     this.paintSoon();
   }
   private seenTick = 0;
@@ -938,36 +625,19 @@ export class MapView {
         if (performance.now() > until) return this.paintSoon();
         if (!c.canvas && !c.sprite.destroyed && soon(c)) this.paintTerrain(c);
       }
-      if (!this.fogArt) return;
-      for (const f of this.fogChunks.values()) {
+      if (!this.shroud.ready) return;
+      for (const f of this.shroud.chunks.values()) {
         if (performance.now() > until) return this.paintSoon();
-        if (!f.empty && f.painted !== f.sig && !f.sprite.destroyed && soon(f)) this.paintFogChunk(f);
+        if (!f.empty && f.painted !== f.sig && !f.sprite.destroyed && soon(f)) this.shroud.paint(f);
       }
     }, 60);
   }
-
-  /** A shroud chunk's picture let go (painted again when the screen comes near). */
-  private dropFog(chunk: FogChunk) {
-    if (!chunk.sprite.destroyed) chunk.sprite.visible = false;
-    if (!chunk.canvas) return;
-    if (!chunk.sprite.destroyed) {
-      const t = chunk.sprite.texture;
-      chunk.sprite.texture = Texture.EMPTY;
-      t.destroy(true);
-    }
-    chunk.canvas.width = chunk.canvas.height = 0;
-    chunk.canvas = null;
-    chunk.painted = "";
-  }
-
-  private fogArt: { full: FrameCanvas[]; edge: FrameCanvas[]; border: FrameCanvas[] } | null = null;
-  private readonly fogChunks = new Map<string, FogChunk>();
 
   private updating: Promise<void> = Promise.resolve();
 
   /** Just the shroud, e.g. while a hero walks (it only redraws what changed). */
   redrawFog(s: AdventureState) {
-    if (this.fogArt) this.drawFog(s);
+    if (this.shroud.ready) this.drawFog(s);
   }
 
   /** Rebuilds the game's objects and heroes from a state update. Calls run one after another. */
@@ -987,7 +657,7 @@ export class MapView {
   }
 
   private async doUpdate(s: AdventureState) {
-    this.fogArt ??= await Promise.all([defCanvases("tshrc"), defCanvases("tshre"), defCanvases("edg")]).then(([full, edge, border]) => ({ full, edge, border }));
+    await this.shroud.load();
     this.drawFog(s);
     // (The whole terrain shown by expert View Earth: what lies on unexplored ground stays hidden.)
     const bits = this.objectsOf >= 0 ? s.players[this.objectsOf]?.revealed : undefined;
@@ -1016,6 +686,9 @@ export class MapView {
         }
         const boat = o.type === 8 && o.dir !== undefined ? await boatSheet(o.subid).catch(() => null) : null;
         const frames = boat ?? (await loadDefFlagged(def, o.owner).catch(() => (def === o.def ? null : loadDefFlagged(o.def, o.owner).catch(() => null))));
+        // An object the map can't show as itself (a random one left unresolved, art that won't load) files a note of its own,
+        // as a crash does (2026-11-07: a dwelling stood as the editor's placeholder).
+        if (isRandomPlaceholder(o.type) || !frames) reportError("client", `map object shown wrong: ${!frames ? "no art" : "random placeholder"} ${o.type}/${o.subid} ${def} at ${o.x},${o.y},${o.z} on ${s.mapFile}`);
         const sp = frames && (boat ? placeBoat(boat, o.dir!, o.x, o.y) : placeObject(frames, o.x + monsterShift(o, frames), o.y));
         if (!sp) return;
         sp.zIndex = MapView.z(o.flat, o.x, o.y, o.id);
@@ -1062,191 +735,43 @@ export class MapView {
     this.reorder();
   }
 
-  private pathGen = 0;
-  /** The route's tiles (hero first) and what's drawn on each, for the walk to eat up. */
-  private pathTiles: { x: number; y: number; drawn: Container[] }[] = [];
-
   /**
-   * Planned route with the original ADAG arrows: each tile's arrow follows the
-   * way in and the way out, the goal gets a cross; frames 25+ are the red
-   * "not today" variants; HotA's own arrows (the HotA Crew's, in the mod's data patch) add a darker
-   * red at 50+, the later days alternating red and dark red so each day's stretch shows (`days`:
-   * each tile's day, 0 today). `tiles[0]` is the hero. The step at `fight` (into a monster's guard zone: a
-   * battle) and the rest of the way (the monster's cross) are red whatever the day (EXTRAS guardedRoute): green
-   * after a red step read as a mistake (2026-10-26); the sword is the mouse cursor's alone.
+   * A hero with no picture yet (standing where the land is still covered, inside a town, or hired a moment ago) who is
+   * about to walk where we see: its picture, set on (x, y), for the walk to move (the computer's heroes came out of the
+   * dark or out of their town unseen, their walk never played).
    */
-  async showPath(tiles: { x: number; y: number }[], today: number, endLabel?: Text, fight = -1, days?: number[], battle = false) {
-    const gen = ++this.pathGen;
-    const arrows = await loadDef(HOTA_ARROWS).catch(() => loadDef("adag.def"));
-    // (The attack cursor's crossed swords, for a touch screen's route that ends in a battle: walk.ts planTo.)
-    const swords = battle && screenSize.touch ? ((await loadDef("cradvntr.def").catch(() => null))?.get(0)?.[5] ?? null) : null;
-    const frames = arrows.get(0) ?? [];
-    if (gen !== this.pathGen) return;
-    this.pathLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
-    this.pathTiles = tiles.map((t) => ({ x: t.x, y: t.y, drawn: [] }));
-    tiles.forEach((t, i) => {
-      if (i === 0) return;
-      const from = tiles[i - 1];
-      const to = tiles[i + 1];
-      let index = 0;
-      if (to) {
-        const enter = t.x - from.x + 1 + 3 * (t.y - from.y + 1);
-        const leave = to.x - t.x + 1 + 3 * (to.y - t.y + 1);
-        index = ARROWS[enter]?.[leave] ?? 0;
-      }
-      const day = days?.[i] ?? (i > today ? 1 : 0);
-      const f = frames[index + (fight >= 0 && i >= fight ? 25 : day === 0 && i <= today ? 0 : frames.length >= 75 && day > 0 && day % 2 === 0 ? 50 : 25)];
-      if (!f) return;
-      const sp = new Sprite(f.texture);
-      sp.position.set(t.x * TILE + f.x, t.y * TILE + f.y);
-      this.pathLayer.addChild(sp);
-      this.pathTiles[i].drawn.push(sp);
-      if (i === tiles.length - 1 && (endLabel || swords)) {
-        const l = screenSize.touch ? this.touchPathLabel(endLabel ?? NONE, i <= today, t, swords?.texture) : label(endLabel!, "tiny", i <= today ? WHITE : YELLOW, "center", TILE);
-        if (!screenSize.touch) l.position.set(t.x * TILE, t.y * TILE + TILE - 12);
-        this.pathLayer.addChild(l);
-        this.pathTiles[i].drawn.push(l);
-      }
-    });
+  async heroEntering(s: AdventureState, h: Hero, x: number, y: number): Promise<HeroSprite | undefined> {
+    if (h.removed || this.heroSprites.has(h.id)) return this.heroSprites.get(h.id);
+    const hs = new HeroSprite();
+    this.heroSprites.set(h.id, hs);
+    this.scenery.addChild(hs);
+    await hs.load(h, h.boat !== undefined ? s.objects[h.boat]?.subid : undefined);
+    if (hs.destroyed) return undefined;
+    hs.dir = h.dir;
+    hs.placeAt(x, y);
+    hs.tileY = y;
+    this.reorder();
+    return hs;
   }
 
-  /** The route's end label on a touch screen, and the tile under it (kept the same size on screen as the map zooms). */
-  private pathLabel: { box: Container; x: number; y: number } | null = null;
-  /**
-   * On a touch screen the tiny font under the cross was a few pixels high: there the label is the
-   * HUD's medium font at 1.5x whatever the zoom, on a dark plate, just under the cross.
-   */
-  private touchPathLabel(text: Text, today: boolean, t: { x: number; y: number }, swords?: Texture): Container {
-    const box = new Container();
-    box.label = swords ? "route end label: ends in a battle" : "route end label";
-    const l = label(text, "medfont", today ? WHITE : YELLOW);
-    // A battle at the end: the attack cursor's crossed swords before the number, as tall as the text (no pointer to
-    // turn into swords on a touch screen; The owner 2026-11-02 12:17, EXTRAS routeFightSword).
-    const sh = Math.max(16, Math.ceil(l.height));
-    const sw = swords ? new Sprite(swords) : null;
-    if (sw) sw.scale.set(sh / Math.max(1, swords!.height));
-    const gap = sw && text ? 3 : 0;
-    const inner = (sw ? Math.ceil(sw.width) + gap : 0) + Math.ceil(l.width);
-    const w = inner + 8;
-    const h = Math.max(Math.ceil(l.height), sw ? sh : 0) + 2;
-    box.addChild(new Graphics().roundRect(-w / 2, 0, w, h, 4).fill({ color: 0x000000, alpha: 0.6 }));
-    if (sw) {
-      sw.position.set(-Math.round(inner / 2), 1);
-      box.addChild(sw);
-    }
-    l.position.set(-Math.round(inner / 2) + (sw ? Math.ceil(sw.width) + gap : 0), 1 + Math.round((h - 2 - l.height) / 2));
-    box.addChild(l);
-    this.pathLabel = { box, x: t.x, y: t.y };
-    this.fitPathLabel();
-    return box;
-  }
-
-  private fitPathLabel() {
-    const p = this.pathLabel;
-    if (!p || p.box.destroyed) return void (this.pathLabel = null);
-    const k = 1.5 / (this.root.scale.x || 1);
-    p.box.scale.set(k);
-    p.box.position.set((p.x + 0.5) * TILE, (p.y + 1) * TILE - 6);
-  }
-
-  /**
-   * A battle fought on a tile, as a picture: a flash and the crossed swords (the adventure cursor's) swelling and
-   * shaking over the tile, green rim for a battle our side won, red for one it lost. Used by the replay of the others' turns.
-   */
-  async battleMark(x: number, y: number, won: boolean, ms = 1500) {
-    const tex = (await loadDef("cradvntr.def").catch(() => null))?.get(0)?.[5];
-    const mark = new Container();
-    const cx = (x + 0.5) * TILE;
-    const cy = (y + 0.5) * TILE;
-    const ring = new Graphics();
-    mark.addChild(ring);
-    const sword = tex ? new Sprite(tex) : null;
-    if (sword) (sword.anchor.set(0.5), mark.addChild(sword));
-    mark.position.set(cx, cy);
-    this.root.addChildAt(mark, this.root.getChildIndex(this.fog));
-    void playSound("BATTLE");
-    const start = performance.now();
-    await new Promise<void>((done) => {
-      const step = () => {
-        const t = Math.min(1, (performance.now() - start) / ms);
-        const pulse = 1 + 0.25 * Math.sin(t * Math.PI * 7);
-        ring.clear().circle(0, 0, TILE * (0.5 + 2.2 * t)).stroke({ width: 3, color: won ? 0x66ff66 : 0xff5544, alpha: 1 - t });
-        if (sword) (sword.scale.set(3.6 * pulse), (sword.rotation = 0.12 * Math.sin(t * Math.PI * 11)), (sword.alpha = t > 0.8 ? (1 - t) / 0.2 : 1));
-        if (t < 1) requestAnimationFrame(step);
-        else done();
-      };
-      step();
-    });
-    mark.destroy({ children: true });
-  }
-
-  /**
-   * Where a portal leads (EXTRAS portalLinks): from its entrance, a line to each exit or entrance found on this level,
-   * a ring round each pulsing, the next exit in turn gold with an arrow over it. Until the returned function clears it.
-   */
-  portalLinks(from: { x: number; y: number }, to: { x: number; y: number; next?: boolean; back?: boolean }[]): () => void {
-    const layer = new Container();
-    const lines = new Graphics();
-    const rings = new Graphics();
-    layer.addChild(lines, rings);
-    this.root.addChildAt(layer, this.root.getChildIndex(this.fog) + 1);
-    const c = (p: { x: number; y: number }) => ({ x: (p.x + 0.5) * TILE, y: (p.y + 0.5) * TILE });
-    const a = c(from);
-    const start = performance.now();
-    let alive = true;
-    const step = () => {
-      if (!alive) return;
-      const t = (performance.now() - start) / 1000;
-      // The lines draw out from the portal over a fifth of a second, then the rings breathe.
-      const grow = Math.min(1, t / 0.2);
-      lines.clear();
-      rings.clear();
-      for (const p of to) {
-        const b = c(p);
-        const colour = p.next ? 0xffd700 : p.back ? 0x9fd0ff : 0xffffff;
-        const len = Math.hypot(b.x - a.x, b.y - a.y);
-        // Dashes marching from the portal to the exit (from the entrance to the exit when it leads here).
-        const dash = 14, gap = 10, phase = ((t * 40) % (dash + gap)) * (p.back ? -1 : 1);
-        for (let d = phase - (dash + gap); d < len * grow; d += dash + gap) {
-          const s0 = Math.max(0, d), s1 = Math.min(len * grow, d + dash);
-          if (s1 <= s0) continue;
-          lines.moveTo(a.x + ((b.x - a.x) * s0) / len, a.y + ((b.y - a.y) * s0) / len).lineTo(a.x + ((b.x - a.x) * s1) / len, a.y + ((b.y - a.y) * s1) / len);
-        }
-        lines.stroke({ width: p.next ? 5 : 3, color: colour, alpha: 0.85 });
-        if (grow < 1) continue;
-        const pulse = 0.5 + 0.5 * Math.sin(t * 5);
-        rings.circle(b.x, b.y, TILE * (0.9 + 0.25 * pulse)).stroke({ width: p.next ? 5 : 3, color: colour, alpha: 0.6 + 0.4 * pulse });
-        if (p.next) rings.poly([b.x - 12, b.y - TILE * 1.6 - 10 * pulse, b.x + 12, b.y - TILE * 1.6 - 10 * pulse, b.x, b.y - TILE * 1.1 - 10 * pulse]).fill({ color: colour });
-      }
-      rings.circle(a.x, a.y, TILE * 0.9).stroke({ width: 3, color: 0xffd700, alpha: 0.9 });
-      requestAnimationFrame(step);
-    };
-    step();
-    return () => {
-      alive = false;
-      layer.destroy({ children: true });
-    };
+  /** The planned route (routeMarks.ts): `tiles[0]` is the hero; `endCursor`: the adventure cursor its end shows on a touch screen. */
+  showPath(tiles: { x: number; y: number }[], today: number, endLabel?: Text, fight = -1, days?: number[], endCursor = -1) {
+    return this.route.show(tiles, today, endLabel, fight, days, endCursor);
   }
 
   /** The hero walking the route reached (x, y): the arrows up to there go, as in the original. */
   passPath(x: number, y: number) {
-    const at = this.pathTiles.findIndex((t) => t.x === x && t.y === y);
-    if (at < 0) return;
-    for (const t of this.pathTiles.splice(0, at + 1)) for (const d of t.drawn) d.destroy({ children: true });
+    this.route.pass(x, y);
+  }
+
+  /** A battle fought on a tile, as a picture (the replay of the others' turns). */
+  battleMark(x: number, y: number, won: boolean, ms = 1500) {
+    return battleMark(this.root, this.shroud.layer, x, y, won, ms);
+  }
+
+  /** Where a portal leads (EXTRAS portalLinks), until the returned function clears it. */
+  portalLinks(from: { x: number; y: number }, to: { x: number; y: number; next?: boolean; back?: boolean }[]): () => void {
+    return portalLinks(this.root, this.shroud.layer, from, to);
   }
 }
-
-// ADAG.DEF frame by [direction we came from][direction we leave to], each as dx+1 + 3*(dy+1)
-// with "came from" measured back towards the previous tile (table from VCMI's MapRenderer).
-const ARROWS = [
-  [16, 17, 18, 7, 0, 19, 6, 5, 12],
-  [8, 9, 18, 7, 0, 19, 6, 13, 20],
-  [8, 1, 10, 7, 0, 19, 14, 21, 20],
-  [24, 17, 18, 15, 0, 11, 6, 5, 4],
-  [0, 0, 0, 0, 0, 0, 0, 0, 0],
-  [8, 1, 2, 15, 0, 11, 22, 21, 20],
-  [24, 17, 10, 23, 0, 3, 14, 5, 4],
-  [24, 9, 2, 23, 0, 3, 22, 13, 4],
-  [16, 1, 2, 23, 0, 3, 22, 21, 12],
-];
 

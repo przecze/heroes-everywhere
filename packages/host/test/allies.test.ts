@@ -40,7 +40,7 @@ function manualTime() {
 }
 
 let codes = 0;
-async function friends(opts: { deadline?: number; ally?: boolean } = {}) {
+async function friends(opts: { deadline?: number; ally?: boolean; map?: string; teams?: Record<number, number> } = {}) {
   const time = manualTime();
   const notes: { key: string; title: string; body: string }[] = [];
   const rooms = new Rooms({ data, loadMap, code: () => `A${++codes}`, time, seed: () => 7, rate: null, notify: (key, n) => notes.push({ key, ...n }) });
@@ -51,7 +51,7 @@ async function friends(opts: { deadline?: number; ally?: boolean } = {}) {
   };
   const ann = as("k-ann", "Ann");
   const bob = as("k-bob", "Bob");
-  await rooms.message(ann.c, { t: "mpCreate", name: "Ann", map: MAP });
+  await rooms.message(ann.c, { t: "mpCreate", name: "Ann", map: opts.map ?? MAP });
   const id = ann.c.room!.info.id;
   await rooms.message(bob.c, { t: "mpJoin", room: id, name: "Bob" });
   await rooms.message(ann.c, { t: "mpMode", turnMode: "simultaneous", async: true, allied: true, ...(opts.deadline ? { deadline: opts.deadline } : {}) });
@@ -60,6 +60,7 @@ async function friends(opts: { deadline?: number; ally?: boolean } = {}) {
     const free = room.info.slots!.find((x) => !room.info.players.some((p) => p.seat === x.seat))!.seat;
     await rooms.message(ann.c, { t: "mpAlly", seat: free, ally: true });
   }
+  for (const [seat, team] of Object.entries(opts.teams ?? {})) await rooms.message(ann.c, { t: "mpTeam", seat: Number(seat), team });
   await rooms.message(ann.c, { t: "mpStart" });
   return { rooms, time, notes, as, ann, bob, id, room, s: room.server!.state! };
 }
@@ -84,6 +85,16 @@ test("an allied computer colour: on the friends' team, and a friend joining late
   const dan = t.as("k-dan", "Dan");
   await t.rooms.message(dan.c, { t: "mpJoin", room: t.id, name: "Dan" });
   assert.match(dan.errors().at(-1) ?? "", /already started/);
+});
+
+test("friends allied and the host's teams for the others: three teams or more (a player's note 2026-11-06)", async () => {
+  // Five colours, two friends: the three computers split by the host into two teams.
+  const t = await friends({ map: "random:72:5:2:1:5", teams: { 2: 0, 3: 1, 4: 1 } });
+  const team = (i: number) => t.s.players[i].team;
+  assert.equal(team(0), team(1), "the friends together");
+  assert.equal(team(3), team(4), "the host's team of two computers");
+  assert.notEqual(team(2), team(3));
+  assert.ok(![team(2), team(3)].includes(team(0)), "the friends' team is no computer's");
 });
 
 test("an ally's colour only before the start, by the host, and never a friend's", async () => {

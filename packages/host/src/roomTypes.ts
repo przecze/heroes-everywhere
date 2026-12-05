@@ -69,6 +69,11 @@ export interface Room {
   turnAt?: Record<number, number>;
   /** Cancels the wait for the next soft deadline. */
   coverWait?: () => void;
+  /** A way back (roomBack.ts): the game before the move that brought the last battle of a player's, and as this day began. */
+  beforeBattle?: { day: number; json: string; n?: number };
+  dayStart?: { day: number; json: string; n?: number };
+  /** The host's ask to take the game back, while the others here answer. */
+  backAsk?: { from: string; to: "battle" | "day"; waiting: Set<string>; stop: () => void };
 }
 
 /** The longest soft turn deadline (hours) and vacation (ms) a room takes. */
@@ -104,7 +109,9 @@ export const realTime: HostTime = {
 export const CHAT_KEPT = 100;
 
 /** What a player in a room may send to its game: their own moves (never a new game in its place). */
-export const PLAYABLE = new Set<ClientMessage["t"]>(["advAct", "advAiTurn", "act", "control", "battleUndo", "battleUndoAnswer"]);
+// battleRestart: HotA's Restart after a quick combat (the game server keeps the battle's start only while nobody else
+// has moved; without it here a room refused it and the battle stayed lost: a player's note 2026-11-06 12:42).
+export const PLAYABLE = new Set<ClientMessage["t"]>(["advAct", "advAiTurn", "act", "control", "battleUndo", "battleUndoAnswer", "battleRestart"]);
 
 /** What the parts need of the host (rooms.ts Rooms): its settings, its rooms and its few shared acts. */
 export interface RoomsHost {

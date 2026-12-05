@@ -40,8 +40,10 @@ export function visitedMark(o: AdvObject, c: VisitedContext): string {
   // Obelisks and Keymaster's Tents: whether this player has been there, hero or not.
   if (o.type === 57) return mark(!!c.player?.obelisks?.includes(o.id));
   if (o.type === 10) return mark(!!c.player?.keys?.includes(o.subid));
-  // A creature bank (Dragon Utopia, Crypt...) once plundered, by anyone (VCMI's CBank::getHoverText): only then marked.
-  if (o.bank?.cleared) return words.visited;
+  // A creature bank (Dragon Utopia, Crypt...) once plundered: marked for the players who have been there (AdvObject
+  // scouted), who plundered it or found it empty. Not for the others: the mark told that a rival had got to a bank the
+  // player never went near (2026-11-20: "reveals in the tooltip it was visited by other player").
+  if (o.bank?.cleared) return o.scouted?.includes(c.playerId) ? words.visited : "";
   // (2026-10-28: "I can't see whether I've visited a Windmill this week".)
   // (2026-10-31: one who found it emptied by someone else this week knows too.)
   if (WEEKLY.has(o.type) && c.day !== undefined) return mark(o.visitedWeek === weekIndex(c.day) && (o.weekVisitor === c.playerId || !!o.weekSeen?.includes(c.playerId)));

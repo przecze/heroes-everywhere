@@ -10,6 +10,8 @@ import { type AdventureState, type AdvObject, type Hero, Obj } from "../types.ts
 import { Terrain, type World, isRevealed, teleportExits, visitTile } from "../world.ts";
 import { objectWorth } from "../aiWorth.ts";
 import { env, note } from "./mind.ts";
+import { perGame } from "./memo.ts";
+import { strongestFoe, townPrize } from "./rivals.ts";
 
 /** The share of what lies beyond that counts (it is further, and partly unknown). */
 const OPEN = Number(env("FR_OPEN") ?? 0.5);
@@ -29,8 +31,12 @@ const DEEP = env("FR_DEEP") === "1" || env("FR_DEEP") === "2";
 /** FR_DEEP=2: a black area counts even when today's routes touch it too (the shroud hides whether they lead in). */
 const DEEP_ALL = env("FR_DEEP") === "2";
 
-const cache = new Map<string, number>();
-let cacheDay = -1;
+/** The day's worths of ways through and sails, per game (memo.ts). */
+function dayCache(s: AdventureState, w: World): Map<string, number> {
+  const memo = perGame(w, "opens", () => ({ cache: new Map<string, number>(), day: -1 }));
+  if (memo.day !== s.day) (memo.cache.clear(), (memo.day = s.day));
+  return memo.cache;
+}
 
 /**
  * What opening these tiles (a guard's, a gate's) adds to the hero's reach, in gold. `routes` are today's routes (the
@@ -38,7 +44,7 @@ let cacheDay = -1;
  */
 /** `area`: a break into a new area (a garrison): the black land its routes touch counts too, tile by tile. */
 export function opens(s: AdventureState, w: World, h: Hero, routes: Map<number, PathNode>, through: (i: number) => boolean, opening: () => Set<number>, what: string, area = false): number {
-  if (cacheDay !== s.day) (cache.clear(), (cacheDay = s.day));
+  const cache = dayCache(s, w);
   const key = `${h.id}|${what}`;
   const known = cache.get(key);
   if (known !== undefined) return known;
@@ -68,8 +74,10 @@ export function opens(s: AdventureState, w: World, h: Hero, routes: Map<number, 
 }
 
 /** The player's unexplored areas (8-neighbour, per level), labelled once a day: label per tile (0 explored), sizes. */
-let dark: { day: number; player: number; label: Int32Array; size: number[] } | undefined;
-function darkAreas(s: AdventureState, w: World, player: number) {
+type Dark = { day: number; player: number; label: Int32Array; size: number[] };
+function darkAreas(s: AdventureState, w: World, player: number): Dark {
+  const memo = perGame(w, "dark", () => ({ dark: undefined as Dark | undefined }));
+  const dark = memo.dark;
   if (dark && dark.day === s.day && dark.player === player) return dark;
   const n = w.levels * w.size * w.size;
   const label = new Int32Array(n);
@@ -87,7 +95,7 @@ function darkAreas(s: AdventureState, w: World, player: number) {
       for (const k of around(w, j)) if (!label[k] && !isRevealed(s, player, k)) (label[k] = id), stack.push(k);
     }
   }
-  return (dark = { day: s.day, player, label, size });
+  return (memo.dark = { day: s.day, player, label, size });
 }
 function around(w: World, i: number): number[] {
   const x = i % w.size;
@@ -166,7 +174,7 @@ export function gateTiles(s: AdventureState, w: World, colour: number): Set<numb
  * way, by the same measure as above.
  */
 export function sails(s: AdventureState, w: World, h: Hero, routes: Map<number, PathNode>, at: number): number {
-  if (cacheDay !== s.day) (cache.clear(), (cacheDay = s.day));
+  const cache = dayCache(s, w);
   const key = `${h.id}|s${at}`;
   const known = cache.get(key);
   if (known !== undefined) return known;
@@ -200,4 +208,66 @@ export function sails(s: AdventureState, w: World, h: Hero, routes: Map<number, 
   v *= OPEN;
   cache.set(key, v);
   return v;
+}
+
+/**
+ * What an unexplored tile is worth as a place a rival's town may stand (FR_HIDDEN, the town's flag): one town for each
+ * rival none of whose towns we have seen, spread over all the black land. Deluge, seed 2, 2026-11-04: Red's main hero,
+ * 131,000 strong, had seen a third of the map and none of its rivals' towns; the fog was worth 10 a tile, its own mines
+ * 10,000, and it stood at home from day 38 to the end.
+ */
+const HIDDEN = Number(env("FR_HIDDEN") ?? 40000);
+// (Ten a tile, the old fog, against a town's 150,000 spread over 1,700 black tiles: the hero still kept to its mines.)
+/** FR_ABLE: the main army's strength over the strongest it may meet at which unseen towns start to count (all at 2). */
+const ABLE = Number(env("FR_ABLE") ?? 0.5);
+export function hiddenTowns(s: AdventureState, w: World, player: number, main: number): number {
+  if (!HIDDEN) return 0;
+  // (Found, a town is worth its prize only to an army that can take it: none at half the strongest army it may meet,
+  // all of it at twice. Priced in full from day 1, the fog drew the main hero off its mines and guards: 1v1 S 39-53; from
+  // par, three main armies at par on Darwin's Prize saw no rival town by day 99; from half: 1v1 54-35, Darwin a player out.)
+  const foe = strongestFoe(s, w, player);
+  const able = foe > 0 ? Math.min(1, Math.max(0, (main / foe - ABLE) / (2 - ABLE))) : 1;
+  if (!able) return 0;
+  const seen = new Set<number>();
+  for (const o of s.objects) if (o.type === Obj.TOWN && !o.removed && o.owner >= 0 && isRevealed(s, player, visitTile(w, o))) seen.add(o.owner);
+  const hidden = s.players.filter((p) => p.alive && p.color !== player && !allied(s, p.color, player) && !seen.has(p.color)).length;
+  if (!hidden) return 0;
+  // (A town unseen is worth what one of ours makes, its flag and its weeks of income and troops: rivals.ts townPrize.)
+  const ours = s.objects.filter((o) => o.town && !o.removed && o.owner === player);
+  const each = ours.length ? ours.reduce((a, o) => a + townPrize(s, w, player, o, HIDDEN), 0) / ours.length : HIDDEN;
+  const d = darkAreas(s, w, player);
+  let black = 0;
+  for (let k = 1; k < d.size.length; k++) black += d.size[k];
+  return black ? (able * hidden * each) / black : 0;
+}
+
+/**
+ * FR_ASHORE (on by default; 0: off): a hero at sea sees what lies inland. Its routes end where it comes ashore (landing
+ * takes the rest of the day); from the nearest ASHORE landings the walk goes on on foot, from the next day, and those
+ * tiles join the routes (their way back runs through the landing, which `landings` names: the walk goes there first).
+ * Drop test, Arrogance seed 2, 2026-11-05: the main hero of 31,270 sailed 7 tiles off its town while an enemy as strong
+ * walked at it; its routes held only the shore, home was no target, the classic picker stepped about the boat, and the
+ * town fell to a garrison fight and stayed lost five days.
+ */
+const ASHORE = Number(env("FR_ASHORE") ?? 12);
+export function ashore(s: AdventureState, w: World, h: Hero, paths: Map<number, PathNode>, through?: (i: number) => boolean): { paths: Map<number, PathNode>; landings?: Set<number> } {
+  if (!ASHORE || h.boat === undefined || h.airship) return { paths };
+  const day = Math.max(1, h.maxMovement);
+  const land = [...paths].filter(([i, n]) => n.cost > 0 && !n.passOnly && w.map.tiles[i].terrain !== Terrain.WATER).sort((a, b) => a[1].cost - b[1].cost);
+  if (!land.length) return { paths };
+  const out = new Map(paths);
+  // (Every land tile of the sea routes is a landing: a walk from one landing's search may run through another.)
+  const landings = new Set(land.map(([i]) => i));
+  for (const [at, node] of land.slice(0, ASHORE)) {
+    // (Ashore at the end of the day it lands: on foot from the next.)
+    const offset = node.cost <= h.movement ? h.movement : h.movement + Math.ceil((node.cost - h.movement) / day) * day;
+    const foot: Hero = { ...h, x: at % w.size, y: Math.floor(at / w.size) % w.size, z: Math.floor(at / (w.size * w.size)), boat: undefined, movement: h.pools?.land ?? h.maxMovement };
+    for (const [j, n] of findPaths(w, s, foot, false, through, true)) {
+      if (j === at || paths.has(j)) continue;
+      const cost = offset + n.cost;
+      const known = out.get(j);
+      if (!known || cost < known.cost) out.set(j, { ...n, cost });
+    }
+  }
+  return { paths: out, landings };
 }

@@ -4,13 +4,15 @@
 // the armies (all to one side, swap; its TRADE3 art) with Split, the two paper dolls side by side, OK.
 // Upright top to bottom; sideways the armies at the thumb's side (one-handed: that side; else the right), the dolls
 // beside them.
-import { FRAME_PAD as P, SPLIT, fitUpright, placeSideways, sidewaysScale, splitLine } from "./blocks/phoneWindow.ts";
+import { SPLIT, fitUpright, placeSideways, sidewaysScale, splitLine } from "./blocks/phoneWindow.ts";
+import { FRAME_PAD as P } from "./blocks/phoneFrames.ts";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { heroPortrait } from "../assets.ts";
 import { DefButton } from "./kit.ts";
 import { type Modals } from "./modals.ts";
 import { setPopupPlayer } from "./creatureInfo.ts";
-import { type ExchangeOptions, exchangeClicks } from "./exchange.ts";
+import { type ExchangeOptions, QUICK, exchangeModel } from "./exchangeModel.ts";
+import { exchangeClicks } from "./exchangeClicks.ts";
 import { DOLL, HEAD, heroArmy, heroDoll, heroHead } from "./blocks/heroBlocks.ts";
 import { EX_HEAD, HERO_PRIMARIES, armyQuickUpright, exchangeHead, exchangePrimaries, exchangeSkills, hasExchangeParts, heroPrimaries } from "./blocks/exchangeBlocks.ts";
 import { TRADE3, part } from "./blocks/windowParts.ts";
@@ -30,8 +32,8 @@ export async function mobileExchange(modals: Modals, player: number, o: Exchange
   let unlisten = () => {};
   const shell = await openPage(modals, { bare: true, draw: () => redraw(), onClose: () => unlisten() });
   const done = () => shell.close();
-  const ids = () => [o.heroes()[0].id, o.heroes()[1].id] as [number, number];
-  const { hand, army } = exchangeClicks(modals, player, o, () => redraw());
+  const m = exchangeModel(o);
+  const { hand, army } = exchangeClicks(modals, player, o, m, () => redraw());
   const bagScroll = [0, 0];
   // (Without HotA's files, TRADE3 isn't there: our own drawn buttons in its places, drawnButtons' quickPanel.)
   const drawn = async (rows: ("army" | "artifact")[], upright = false) => Object.assign(new Sprite(await quickPanel(rows, upright)), { label: "picture: quick buttons (drawn)" });
@@ -51,13 +53,8 @@ export async function mobileExchange(modals: Modals, player: number, o: Exchange
     c.label = "panel: quick exchange";
     const art = rows.length === 1 && rows[0] === "army" ? armyUpright : rows.length === 1 ? artRow : quickArt;
     c.addChild(art);
-    const all = (kind: "army" | "artifact", from: 0 | 1 | "swap") => o.send({ type: "exchangeAll", heroes: ids(), kind, from });
-    const what: Record<"army" | "artifact", [0 | 1 | "swap", string][]> = {
-      army: [[0, "Move the whole army to the right (one of the weakest stays)"], ["swap", "Swap the armies"], [1, "Move the whole army to the left (one of the weakest stays)"]],
-      artifact: [[0, "Move all artifacts to the right"], ["swap", "Swap the artifacts"], [1, "Move all artifacts to the left"]],
-    };
     rows.forEach((kind, r) =>
-      what[kind].forEach(([from, text], i) => {
+      QUICK[kind].forEach(([from, text], i) => {
         const g = new Graphics().rect(0, 0, 48, 32).fill({ color: 0, alpha: 0.001 });
         g.position.set(50 * i, 36 * r);
         g.eventMode = "static";
@@ -65,7 +62,7 @@ export async function mobileExchange(modals: Modals, player: number, o: Exchange
         g.label = `button: ${tr(text)}`;
         g.on("pointertap", () => {
           void playSound("button");
-          all(kind, from);
+          m.all(kind, from);
         });
         c.addChild(g);
       }),

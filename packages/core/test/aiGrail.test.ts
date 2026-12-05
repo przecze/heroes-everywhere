@@ -27,6 +27,11 @@ test("AI: every obelisk seen, a hero walks to the Grail, waits there and digs it
   s.current = 0;
   s.ended[0] = false;
   h.movement = h.maxMovement;
+  // (Red's other heroes off the map and no gold to hire one: a fight of theirs, which the test doesn't play, would hold
+  // the turn before this hero's day.)
+  for (const x of s.heroes) if (x !== h && x.owner === 0) x.removed = true;
+  s.players[0].resources[6] = 0;
+  w.refresh(s);
   adventureAiTurn(s, w, 0);
   assert.ok(s.grail.found, "dug up");
   assert.ok([...(h.equipped ?? []), ...(h.backpack ?? [])].includes(2), "the hero carries it");

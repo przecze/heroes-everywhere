@@ -1,5 +1,6 @@
 import { extra } from "./settings.ts";
 import { tr } from "./i18n/index.ts";
+import { keepText, keptText } from "./kept.ts";
 
 // "Install the game": Chrome / Edge / Android offer an install event we catch and answer with our own
 // card; an iPhone or iPad has no such event (Safari: Share, then Add to Home Screen), so there the
@@ -27,19 +28,12 @@ export function isIos(): boolean {
 const canInstall = () => !isInstalled() && (!!deferred || isIos());
 
 function remembered(): "never" | number | null {
-  try {
-    const v = localStorage.getItem(KEY);
-    return v === "never" ? "never" : v ? Number(v) : null;
-  } catch {
-    return null;
-  }
+  const v = keptText(KEY);
+  return v === "never" ? "never" : v ? Number(v) : null;
 }
 function remember(v: "never" | number) {
-  try {
-    localStorage.setItem(KEY, String(v));
-  } catch {
-    // no storage: asked again next visit
-  }
+  // (No storage: asked again next visit.)
+  keepText(KEY, String(v));
 }
 
 function hideCard() {

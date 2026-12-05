@@ -11,12 +11,23 @@
 //   roles  fix, and each hero has a role: one main hero kept while no other is
 //          KEEP_MAIN times stronger, whose experience counts MAIN_XP times; feeders as in fix.
 import { aiEnv } from "./aiValues.ts";
+import { ruleOn } from "./gameRules.ts";
 import { power } from "./aiThreat.ts";
+import { heroesOf } from "./rules.ts";
 import type { World } from "./world.ts";
 import type { AdventureState, AdvObject, Hero } from "./types.ts";
 
-export type Engine = "base" | "search" | "tuned" | "fix" | "roles" | "fresh";
-export const engineOf = (s: AdventureState, player: number): Engine => s.players[player]?.aiEngine ?? (s.players[player]?.personality === "fresh" ? "fresh" : undefined) ?? ((aiEnv("AI_ENGINE") as Engine | undefined) ?? "fix");
+export type Engine = "base" | "search" | "tuned" | "fix" | "roles" | "fresh" | "plan";
+/**
+ * The engine the New AI's seat (personality "fresh", the New AI setting) plays: the plan engine since 2026-11-06
+ * (docs/ai/journal.md: 192 small 1v1 against the earlier New AI won 102-48; stage 1 1.13-1.19 of the people's strength
+ * against 1.06-1.09; encounter cases 85% each). AI_NEW=fresh puts the earlier New AI back; it stays the benches' baseline.
+ */
+const NEW_AI: Engine = (aiEnv("AI_NEW") as Engine | undefined) ?? "plan";
+// (The plan engine is the one AI since 2026-11-06 (the owner: "we don't have to support multiple ones"), whatever the seat's
+// personality; the classic computer stays a baseline (AI_ENGINE=fix, Player.aiEngine) and the game rule newAi's "off".)
+export const engineOf = (s: AdventureState, player: number): Engine =>
+  s.players[player]?.aiEngine ?? (s.players[player]?.personality === "fresh" ? NEW_AI : undefined) ?? ((aiEnv("AI_ENGINE") as Engine | undefined) ?? (ruleOn(s.rules, "newAi") ? NEW_AI : "fix"));
 
 /** Whether the player plays with the shuttle fixes (the fix and roles engines). */
 export const fixes = (s: AdventureState, player: number): boolean => {
@@ -61,3 +72,12 @@ export function keptMain(s: AdventureState, w: World, player: number, best: Hero
   p.aiMain = main?.id;
   return main;
 }
+
+/** The player's strongest hero: the one the others feed troops to (the roles engine keeps one main hero). */
+export function mainHero(s: AdventureState, w: World, player: number): Hero | undefined {
+  const best = heroesOf(s, player).sort((a, b) => power(w, b) - power(w, a))[0];
+  return engineOf(s, player) === "roles" ? keptMain(s, w, player, best) : best;
+}
+
+
+/** Does `main` have room for at least one of `other`'s stacks? */

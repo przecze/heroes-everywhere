@@ -146,3 +146,42 @@ test("battle AI: Automatons ignite once among the enemy with no friend beside th
   runAi(s);
   assert.ok(a.ignited);
 });
+
+test("Olgoi-Khorkhoi keep the strikes a fallen target leaves for their next attack (heroes.thelazy.net Olgoi-Khorkhoi)", () => {
+  const s = battle([[WORM, 10]], [[PIKE, 1], [PIKE, 100]]);
+  const [w, weak, strong] = s.units;
+  w.bonusStrikes = 3;
+  w.pos = hexAt(7, 5);
+  weak.pos = hexAt(8, 5);
+  strong.pos = hexAt(12, 9);
+  s.active = w.id;
+  applyAction(s, { type: "attack", unit: w.id, target: weak.id, from: w.pos });
+  assert.ok(!alive(weak), "the first blow kills it");
+  assert.equal(w.bonusStrikes, 3, "no strike spent on the fallen");
+  // The next attack spends them one by one.
+  strong.pos = hexAt(8, 5);
+  s.active = w.id;
+  const ev = applyAction(s, { type: "attack", unit: w.id, target: strong.id, from: w.pos });
+  assert.equal(ev.filter((e) => e.e === "attack" && e.unit === w.id && !e.retaliation).length, 4);
+  assert.equal(w.bonusStrikes ?? 0, 0);
+});
+
+test("Burrowers walk on a boat and on Magic Clouds (heroes.thelazy.net Sandworm, Burrowing)", async () => {
+  const { canFly } = await import("../src/battle/reach.ts");
+  TABLE[BURROWER].abilities.push({ type: "BURROWING" });
+  try {
+    const s = battle([[BURROWER, 1]], [[PIKE, 1]]);
+    assert.ok(canFly(s, s.units[0]), "on land they dig under everything");
+    for (const field of ["ship", "ship_to_ship", "magic_clouds"]) {
+      s.field = field;
+      assert.ok(!canFly(s, s.units[0]), field);
+    }
+    s.field = "ship";
+    assert.equal(speedOf(s, s.units[0]), 9, "no speed lost");
+    // Devils (teleporting, not burrowing) still teleport on a boat.
+    TABLE[BURROWER].abilities.pop();
+    assert.ok(canFly(s, s.units[0]));
+  } finally {
+    TABLE[BURROWER].abilities = TABLE[BURROWER].abilities.filter((a) => a.type !== "BURROWING");
+  }
+});

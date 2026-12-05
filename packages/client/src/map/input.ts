@@ -2,17 +2,18 @@
 // it, drags and the wheel move the view, the right button (a finger held) shows what's there, hovering
 // names it in the status bar with the original's cursor; the original's hotkeys, the message line
 // (Tab), and a console controller's context.
-import { type AdvObject, type AdventureState, type Hero, groundPatch, findPaths, portalLinks, thievesGuild, tavernLevel, visitTile, ownTowns } from "@heroes/core";
+import { type AdvObject, type AdventureState, type Hero, groundPatch, findPaths, portalLinks, thievesGuild, tavernLevel, visitTile, ownTowns, unitAt, reachable } from "@heroes/core";
 import type { Container } from "pixi.js";
 import { extra, extra as extraOn, settings } from "../settings.ts";
 import { ownGarrisons } from "./walk.ts";
-import { tr, said, fallback } from "../i18n/index.ts";
+import { tr, said, fallback, rulesText, type Text } from "../i18n/index.ts";
 import { track } from "../usage.ts";
 import { messageBox as dialog } from "../ui/dialogs.ts";
 import { screenSize, toGame, touchLayoutWanted } from "../ui/screen.ts";
 import { spellOfHotkey } from "../ui/spellHotkeys.ts";
 import { thievesGuildWindow } from "../ui/thievesGuild.ts";
-import { AdvCursor, adventureCursor, defaultCursor } from "../cursors.ts";
+import { AdvCursor, CombatCursor, adventureCursor, defaultCursor, scrollCursor } from "../cursors.ts";
+import { hexAtPoint } from "../battle/layout.ts";
 import { consumeLongPress, isTouchLongPress } from "../touch.ts";
 import { onPageEnd } from "../pages.ts";
 import { browsersKey, undoKey } from "../chrome/browserKeys.ts";
@@ -20,8 +21,12 @@ import { describeTile, groundText, seenBy } from "./describe.ts";
 import { textFramePopup, tilePopup } from "./popups.ts";
 import { HoldPopup, heroPanel } from "./holdPopup.ts";
 import { mapCursor as mapCursorKind } from "./mapCursor.ts";
+import { type Aim, aimAt } from "./targetPicker.ts";
+import { resolveText } from "../ui/gameText.ts";
 import { MessageLine } from "./messageLine.ts";
 import { setMapPadHooks } from "./padKeys.ts";
+import { viewport } from "./viewport.ts";
+import { steadyTick } from "../ui/frameRate.ts";
 import type { MapSession } from "./session.ts";
 
 /** The map's own Ctrl combinations (VCMI's keyBindingsConfig): the first hero, the first town, scrolling the map. */
@@ -59,7 +64,7 @@ export class MapInput {
     );
   }
 
-  screenToTile = (e: PointerEvent) => this.s.camera.tileAt(e.clientX, e.clientY);
+  screenToTile = (e: { clientX: number; clientY: number }) => this.s.camera.tileAt(e.clientX, e.clientY);
   /** Is the pointer over the map viewport (not the frame or side panel)? */
   private inViewport(e: { clientX: number; clientY: number }) {
     return this.s.camera.inViewport(e.clientX, e.clientY);
@@ -95,7 +100,12 @@ export class MapInput {
     const st = this.s.state;
     const w = this.s.world;
     if (!st || !w || this.s.worldView.active) return adventureCursor(AdvCursor.Pointer);
-    const door = this.bodyDoor(x, y);
+    // Aiming a spell: the target picker's verdict for the tile (unexplored ground too), as VCMI's: the spell's cursor
+    // where it works, crossed swords where a monster would attack on landing (HotA 1.3.4), the plain arrow elsewhere.
+    const aim = this.aimHere(x, y);
+    if (aim) return adventureCursor(!aim.ok ? AdvCursor.Pointer : aim.fight ? AdvCursor.Attack : this.s.aiming?.spell === 1 ? AdvCursor.Scuttle : AdvCursor.Teleport);
+    // (Our own town's body is the town itself, not its gate: mapCursor's castle.)
+    const door = at?.object?.town && at.object.owner === this.s.me() ? undefined : this.bodyDoor(x, y);
     if (door) return this.mapCursor(door.x, door.y, this.thingsAt(door.x, door.y));
     const h = st.heroes[this.s.selected];
     const paths = () => {
@@ -107,7 +117,25 @@ export class MapInput {
       return this.routes.paths;
     };
     const { kind, days } = mapCursorKind({ w, s: st, me: this.s.me(), hero: h, at, x, y, z: this.s.view.currentLevel, myTurn: this.s.myTurn(), aimingSpell: this.s.aiming?.spell, paths });
+    this.kindNow = kind;
     return adventureCursor(kind, days);
+  }
+  /** The kind of the cursor mapCursor gave last (a controller's hint says what ✕ does there). */
+  private kindNow: number = AdvCursor.Pointer;
+  /** While a spell is aimed: what a cast at this tile would do (targetPicker.ts aimAt), else null. */
+  private aimHere(x: number, y: number): Aim | null {
+    const { aiming, state, world, view } = this.s;
+    const h = aiming && state?.heroes[aiming.hero];
+    const spell = aiming && this.s.data.spells?.[aiming.spell];
+    const i = world ? world.index(x, y, view.currentLevel) : -1;
+    return h && spell && state && world && i >= 0 ? aimAt(state, world, h, spell, i) : null;
+  }
+  /** The status line's words for an aimed spell's tile: the spell's name where it works, else why not (the original's line when there is one). */
+  private async aimWords(a: Aim): Promise<Text> {
+    const name = this.s.aiming ? this.s.data.spells?.[this.s.aiming.spell]?.name : undefined;
+    if (a.ok) return a.fight ? tr("%1: the monsters here will attack.", name ?? "") : said(name ?? "");
+    if (!a.why) return a.wrongGround === "land" ? tr("From a boat the spell fails over land.") : tr("The spell fails over water.");
+    return (a.why.ref ? await resolveText(a.why.ref) : null) ?? rulesText(a.why.text, "cast");
   }
   /** Bare ground's words (VCMI's getTerrainDescr): the terrain, "(digging ok)" where a hero could dig; unexplored, "Uncharted Territory". */
   private groundAt(x: number, y: number, popup: boolean) {
@@ -175,7 +203,9 @@ export class MapInput {
   /** Over a panel of the HUD that lies on the map (the phone's hero chip and panel, lists): not the map's. */
   private overHud(e: PointerEvent) {
     const g = toGame(e.clientX, e.clientY);
-    for (let n: Container | null = this.s.app.renderer.events.rootBoundary.hitTest(g.x, g.y); n; n = n.parent) if (n === this.s.hud.root) return true;
+    const boundary = this.s.app.renderer.events.rootBoundary;
+    if (!boundary.rootTarget) return false;
+    for (let n: Container | null = boundary.hitTest(g.x, g.y); n; n = n.parent) if (n === this.s.hud.root) return true;
     return false;
   }
 
@@ -244,15 +274,24 @@ export class MapInput {
       if (e.pointerType === "touch" && s.state && s.world) s.hud.setStatus(said(this.tileStatus(t.x, t.y)));
       this.clickTile(t);
     });
+    // A window opening under a still pointer: the plain pointer at once, not the map's (a ship's wheel stayed over a
+    // dialog until the mouse moved: the owner's note 2026-11-07).
+    s.modals.changed.add(() => {
+      if (s.modals.open && !s.battle && !s.town.open) app.canvas.style.cursor = defaultCursor();
+    });
     window.addEventListener("pointermove", (e) => {
       const drag = this.drag;
+      // At the screen's edge, the map moving: the original's scroll arrow.
+      const edge = !drag ? s.camera.scrolling : null;
+      this.mouse = e.pointerType === "mouse" && e.target === app.canvas ? { clientX: e.clientX, clientY: e.clientY } : null;
+      if (edge) app.canvas.style.cursor = scrollCursor(edge.x, edge.y);
       // Hovering the map names what's under the pointer in the status bar.
-      if (!drag && !s.battle && !s.town.open && !s.modals.open && s.state && s.world && e.target === app.canvas && this.inViewport(e)) {
+      else if (!drag && this.hoverCursor(e)) {
         const t = this.screenToTile(e);
-        const at = this.thingsAt(t.x, t.y);
-        s.hud.setStatus(said(this.tileStatus(t.x, t.y)));
-        app.canvas.style.cursor = this.mapCursor(t.x, t.y, at);
-      } else if (!s.battle && !s.town.open && e.target === app.canvas) app.canvas.style.cursor = s.modals.open ? defaultCursor() : adventureCursor(AdvCursor.Pointer);
+        const aim = this.aimHere(t.x, t.y);
+        if (aim) void this.aimWords(aim).then((words) => s.aiming && s.hud.setStatus(words));
+        else s.hud.setStatus(said(this.tileStatus(t.x, t.y)));
+      }
       if (!drag || s.battle || drag.id !== e.pointerId) return;
       // A finger wobbles more than a mouse: past 14 pixels a touch is a drag, not a tap.
       if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > (e.pointerType === "touch" ? 14 : 4)) drag.moved = true;
@@ -260,6 +299,20 @@ export class MapInput {
       camera.dragBy(e.clientX - drag.x, e.clientY - drag.y);
       drag.x = e.clientX;
       drag.y = e.clientY;
+    });
+    // The cursor follows what a click would do even when the pointer stands still and the map changes under it: the view
+    // scrolled (following the hero's walk, the arrow keys), a step taken, a turn begun, a window closed, another hero
+    // picked (2026-11-24 13:21: a guarded neutral garrison came under a still pointer as the view followed
+    // the walk, and the horse of the empty ground it had been over stayed: the click began a fight the cursor never told).
+    let last: { key: string; state: AdventureState | null } = { key: "", state: null };
+    steadyTick(app, () => {
+      const m = this.mouse;
+      if (!m || this.drag || s.battle || s.town.open || camera.scrolling) return void (last = { key: "", state: null });
+      const t = s.camera.tileAt(m.clientX, m.clientY);
+      const key = `${t.x},${t.y},${s.view.currentLevel},${s.selected},${s.myTurn()},${s.modals.open},${s.aiming?.spell ?? -1},${s.worldView.active},${!!s.walk.walking}`;
+      if (key === last.key && s.state === last.state) return;
+      last = { key, state: s.state };
+      this.hoverCursor({ clientX: m.clientX, clientY: m.clientY, target: app.canvas });
     });
     camera.listenPinch(
       () => !s.battle && !s.town.open && !s.modals.open,
@@ -270,10 +323,28 @@ export class MapInput {
       (e) => {
         if (s.battle || !this.inViewport(e)) return;
         e.preventDefault();
-        if (!s.worldView.active) camera.wheel(e);
+        // (Not under a window or the town: the wheel is theirs, and a controller's stick at a list's end sends one, the owner
+        // 2026-11-22 "when a dialog is opened ... the zoom in the background".)
+        if (!s.worldView.active && !s.modals.open && !s.town.open) camera.wheel(e);
       },
       { passive: false },
     );
+  }
+
+  /** The mouse's last place over the map's canvas (null: elsewhere, or a finger). */
+  private mouse: { clientX: number; clientY: number } | null = null;
+  /** Sets the canvas's cursor for the pointer at this spot: the map's own over the map (true), else the plain arrow. */
+  private hoverCursor(e: { clientX: number; clientY: number; target: EventTarget | null }): boolean {
+    const s = this.s;
+    const canvas = s.app.canvas;
+    if (s.battle || s.town.open || e.target !== canvas) return false;
+    if (!s.modals.open && s.state && s.world && this.inViewport(e)) {
+      const t = this.screenToTile(e);
+      canvas.style.cursor = this.mapCursor(t.x, t.y, this.thingsAt(t.x, t.y));
+      return true;
+    }
+    canvas.style.cursor = s.modals.open ? defaultCursor() : adventureCursor(AdvCursor.Pointer);
+    return false;
   }
 
   clickTile = ({ x, y }: { x: number; y: number }) => {
@@ -292,6 +363,14 @@ export class MapInput {
     const z = s.view.currentLevel;
     if (s.aiming) {
       const a = s.aiming;
+      const aim = this.aimHere(x, y);
+      // A tile the spell can't take: why, and the aim stays (VCMI's onTileLeftClicked; the right button or Escape calls
+      // it off); on a touch screen, which has neither, the tap calls it off too.
+      if (aim && !aim.ok) {
+        void this.aimWords(aim).then((words) => s.notice(words));
+        if (screenSize.touch) s.aiming = null;
+        return;
+      }
       s.aiming = null;
       s.sendAct({ type: "castSpell", hero: a.hero, spell: a.spell, target: world.index(x, y, z) });
       return;
@@ -311,9 +390,10 @@ export class MapInput {
     if (obj?.town && obj.owner === s.me()) {
       const gate = visitTile(world, obj);
       if (!h || h.removed || gate < 0 || world.index(h.x, h.y, h.z) === gate) return obj.id === s.selectedTown || (h && !h.removed) ? s.openTown(obj.id) : s.selectTown(obj.id, false);
-      // A finger has no cursor to tell the walk from the visit (2026-10-26: a tap on the town didn't open it): on a
-      // touch screen a tap on the town's body opens it, its gate is where the hero walks.
-      if (screenSize.touch && at !== gate) return s.openTown(obj.id);
+      // The town's body opens it, its gate is where the hero walks: by finger (2026-10-26: a tap on the town didn't
+      // open it) and by mouse alike, the mouse under the town's own cursor there (2026-11-20: "hit box for the move
+      // only around the entrance (compare vcmi), click on town itself should open town, cursor shape different").
+      if (at !== gate) return s.openTown(obj.id);
       target = gate;
       // The selected hero can't get there: the town is selected instead (a second click opens it).
       if (!walk.planned || walk.planned.target !== gate) {
@@ -345,6 +425,9 @@ export class MapInput {
     this.clickTile({ x, y });
   };
 
+  /** The battle's stack whose go it is ("round:unit") and the hexes it may stand on this go (a controller's attack side). */
+  private reachTurn = "";
+  private reach: Set<number> | null = null;
   /** A console's controller (map/padKeys.ts): where the player is, and the right stick moving the map's view. */
   listenPad() {
     const s = this.s;
@@ -354,6 +437,77 @@ export class MapInput {
         if (s.battle || s.town.open || s.modals.open || s.worldView.active) return false;
         s.camera.dragBy(-x * 1100 * dt, -y * 1100 * dt);
         return true;
+      },
+      // The left stick slides the view under an aim fixed at its middle (Songs of Conquest's map, the owner 2026-11-16).
+      steer: (x, y, dt) => {
+        if (s.battle || s.town.open || s.modals.open || s.worldView.active) return null;
+        if (x || y) s.camera.dragBy(-x * 1100 * dt, -y * 1100 * dt);
+        return { x: viewport.x + viewport.w / 2, y: viewport.y + viewport.h / 2 };
+      },
+      zoom: (d) => s.camera.zoomKey(d),
+      openHero: () => void (s.selected >= 0 && s.panel.openHeroScreen(s.selected)),
+      town: () => (s.town.open ? s.town.root : null),
+      townTab: (d) => s.town.tab(d),
+      townTabs: () => (s.town.open ? s.town.tabs() : null),
+      back: () => {
+        if (s.walk.walking) return s.walk.stop();
+        if (s.aiming) return void ((s.aiming = null), s.status(said("")));
+        if (s.walk.planned) s.walk.dropRoute();
+      },
+      cycleHero: () => {
+        const all = s.mapHeroes();
+        if (!all.length) return;
+        s.selectHero(all[(all.findIndex((h) => h.id === s.selected) + 1) % all.length]);
+      },
+      heroNow: () => s.selected,
+      nextTown: () => {
+        if (!s.state) return -1;
+        const towns = ownTowns(s.state, s.me());
+        if (!towns.length) return -1;
+        if (s.town.open) return towns.length > 1 ? towns[(towns.findIndex((t) => t.id === s.town.objectId) + 1) % towns.length].id : -1;
+        return s.panel.nextTownId();
+      },
+      openNextTown: () => {
+        const towns = s.state ? ownTowns(s.state, s.me()) : [];
+        if (!s.town.open || towns.length < 2) return;
+        s.openTown(towns[(towns.findIndex((t) => t.id === s.town.objectId) + 1) % towns.length].id);
+      },
+      worthInfo: (x, y) => {
+        if (!s.state || s.aiming || this.popups.open) return false;
+        const t = s.camera.tileAt(x, y);
+        const at = this.thingsAt(t.x, t.y);
+        if (at?.hero) return at.hero.owner !== s.me();
+        return !!at?.object && (at.object.type === 54 || (!!at.object.town && at.object.owner !== s.me()));
+      },
+      mapAim: (cx, cy) => {
+        const { state, world } = s;
+        if (!state || !world || s.aiming || !s.myTurn() || s.walk.walking) return null;
+        const t = s.camera.tileAt(cx, cy);
+        const at = this.thingsAt(t.x, t.y);
+        this.mapCursor(t.x, t.y, at);
+        const obj = at?.object;
+        const h = state.heroes[s.selected];
+        const gate = obj?.town && obj.owner === s.me() && h && !h.removed ? visitTile(world, obj) : -1;
+        const town = obj && gate >= 0 && world.index(h.x, h.y, h.z) !== gate ? { walkIn: () => this.clickTile({ x: gate % world.size, y: Math.floor(gate / world.size) % world.size }), open: () => s.openTown(obj.id) } : null;
+        return { kind: this.kindNow, info: !!(at?.hero || obj), town };
+      },
+      battleAim: () => {
+        const b = s.battle;
+        if (!b?.state || !b.myActive()) return null;
+        const c = b.aim.cursorNow;
+        const does = c === CombatCursor.Move || c === CombatCursor.Fly ? "move" : (c >= CombatCursor.SwordNE && c <= CombatCursor.SwordS) || c === CombatCursor.Catapult ? "attack" : c === CombatCursor.Shoot || c === CombatCursor.ShootPenalty ? "shoot" : c === CombatCursor.Spell || c === CombatCursor.Teleport || c === CombatCursor.Sacrifice ? "cast" : c === CombatCursor.Heal ? "heal" : null;
+        const hex = hexAtPoint(b.pointer.x, b.pointer.y);
+        return { does, stack: hex >= 0 && !!unitAt(b.state, hex) };
+      },
+      battle: () => {
+        const b = s.battle;
+        if (!b) return null;
+        const u = b.myTactics() ? undefined : b.myActive();
+        const turn = u && b.state ? `${b.state.round}:${u.id}` : "";
+        // (Where the stack may stand this go, once per go: the attack's side is leaned only toward one of those.)
+        if (turn !== this.reachTurn) (this.reachTurn = turn), (this.reach = u && b.state ? new Set([u.pos, ...reachable(b.state, u).keys()]) : null);
+        const reach = this.reach;
+        return { root: b.root, turn, hex: u ? u.pos : -1, standOn: (hex: number) => !reach || reach.has(hex) };
       },
     });
     onPageEnd(() => setMapPadHooks(null));
@@ -373,7 +527,7 @@ export class MapInput {
     // Nor under a page of its own (the touch save / load list): S there opened one more.
     if (document.querySelector(".scenarioPage")) return;
     // Ctrl+Z (Cmd+Z) in a battle: Undo (EXTRAS battleUndo).
-    if (battle && !modals.open && !battle.modals.open && undoKey(e) && battle.undo()) return void e.preventDefault();
+    if (battle && !modals.open && !battle.modals.open && undoKey(e) && battle.undoing.take()) return void e.preventDefault();
     // Nor the browser's own shortcuts (reload, new tab, copy...): only the map's Ctrl+H, Ctrl+T and Ctrl+arrows are ours.
     if (browsersKey(e, MAP_COMBOS)) return;
     if (!e.repeat && !messageLine.open) track(`key:${battle ? "battle " : town.open ? "town " : modals.open ? "window " : ""}${e.key}`);
@@ -487,7 +641,8 @@ export class MapInput {
       const scrolls = key.startsWith("Arrow") && extraOn("arrowsScroll") && !e.shiftKey;
       if (scrolls || e.ctrlKey || e.metaKey || !h || h.removed || !s.world || !s.myTurn()) return s.camera.step(step[0], step[1]);
       const to = s.world.index(h.x + step[0], h.y + step[1], h.z);
-      if (to >= 0) s.sendAct({ type: "move", hero: h.id, to, cyclicPortals: extra("cyclicPortals"), throughGarrisons: extra("throughGarrisons") });
+      // (Into scenery the step does nothing, as in the original: no "no path" refusal; note 2026-11-23T08-34-34.)
+      if (to >= 0 && !s.world.blocked(to)) s.sendAct({ type: "move", hero: h.id, to, cyclicPortals: extra("cyclicPortals"), throughGarrisons: extra("throughGarrisons") });
       return;
     }
     // Enter: the selected hero's screen; Ctrl+H: the first hero.

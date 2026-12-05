@@ -2,6 +2,7 @@
 // shapes (kept per layout and hand: `key`), and the hero widget's army one row or two (one for every layout).
 // Each is a localStorage entry; a private window, or an entry that doesn't parse, keeps nothing.
 
+import { keep, keepText, kept, keptText } from "../../kept.ts";
 /** The floating pieces, each its own widget (2026-10-27: "split into separate floating widgets"). */
 export type MoveKey = "list" | "chip" | "buttons" | "bar" | "zoom" | "mini";
 /** The shapes the player gave the panels: the list one or two columns (heroes | towns) and at most `listRows` high, the button block across or up the side. */
@@ -24,20 +25,7 @@ export const ARMY_SHAPES = ["row", "rows", "pairs", "column"] as const;
 export type ArmyShape = (typeof ARMY_SHAPES)[number];
 
 /** One entry: a table of layouts, each its own record. */
-function table<T>(name: string): Record<string, T> {
-  try {
-    return JSON.parse(localStorage.getItem(name) ?? "{}") ?? {};
-  } catch {
-    return {};
-  }
-}
-function keep(name: string, all: Record<string, unknown>) {
-  try {
-    localStorage.setItem(name, JSON.stringify(all));
-  } catch {
-    // not kept
-  }
-}
+const table = <T>(name: string) => kept<Record<string, T>>(name, {});
 
 export class HudStore {
   /** `key`: the layout the moves are kept for (upright or sideways, and the hand). */
@@ -83,18 +71,10 @@ export class HudStore {
 
   /** The hero widget's shape (`otherwise`: before the player picked); the old two-way switch's "folded" is two rows. */
   armyShape(otherwise: ArmyShape): ArmyShape {
-    try {
-      const v = localStorage.getItem(ARMY_KEY);
-      return v === "folded" ? "rows" : v && (ARMY_SHAPES as readonly string[]).includes(v) ? (v as ArmyShape) : otherwise;
-    } catch {
-      return otherwise;
-    }
+    const v = keptText(ARMY_KEY);
+    return v === "folded" ? "rows" : v && (ARMY_SHAPES as readonly string[]).includes(v) ? (v as ArmyShape) : otherwise;
   }
   setArmyShape(shape: ArmyShape) {
-    try {
-      localStorage.setItem(ARMY_KEY, shape);
-    } catch {
-      /* (private window) */
-    }
+    keepText(ARMY_KEY, shape);
   }
 }

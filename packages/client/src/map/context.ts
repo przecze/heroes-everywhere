@@ -18,6 +18,8 @@ export interface AdvContext {
   say: (text: string) => void;
   /** A hero's screen over the window showing (a portrait held, EXTRAS portraitHold). */
   openHero?: (id: number) => void;
+  /** Points a tile out on the minimap (a town picked in a list over the map); null: none. */
+  markMinimap?: (at: { x: number; y: number; z: number } | null) => void;
 }
 
 /** The colour windows are drawn in (red while nobody is at the screen). */

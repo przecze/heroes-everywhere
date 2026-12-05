@@ -1,15 +1,17 @@
 // The Black Market and Artifact Merchants (TPMRKABS: artifacts for any resource), the Freelancer's Guild
 // (TPMRKCRS: creatures for any resource), with the original market backgrounds.
+import { OFF_ALPHA } from "./blocks/standing.ts";
 import { artifactHold } from "./artifactHold.ts";
 import { artifactText } from "./artifactText.ts";
 import { type CreatureStats, type Hero } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { creaturePortrait, loadDef } from "../assets.ts";
 import { WHITE, YELLOW } from "../text.ts";
-import { SLOT_POS } from "./heroScreen.ts";
-import { DefButton, loadImagePlayer } from "./kit.ts";
+import { SLOT_POS } from "./heroModel.ts";
+import { DefButton } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
-import { messageBox } from "./dialogs.ts";
+import { messageBox, explain } from "./dialogs.ts";
 import { Slider } from "./blocks/slider.ts";
 import { RESOURCE_SHOWCASE, RESOURCE_SLOT, centredText, fill, frameSprite, marketTexts, resourcePanel, selectionFrame, showcase, traderText } from "./marketKit.ts";
 import { mobileFreelancer } from "./mobileFreelancer.ts";
@@ -122,7 +124,7 @@ export async function blackMarketWindow(modals: Modals, player: number, o: Black
       layer.addChild(showcase(118, 473, frameSprite(icons[pay], 19, 8), said(String(price)), [38, 56]), showcase(411, 470, frameSprite(arts[art], 13, 0), said("1"), [35, 59]));
     }
     trade.disabled = !both || have(pay) < price;
-    trade.explain(modals, player, () => (both ? tr("Not enough resources.") : tr("Pick what to trade first.")));
+    explain(trade, modals, player, () => (both ? tr("Not enough resources.") : tr("Pick what to trade first.")));
   };
   draw();
   const unlisten = o.listen(() => {
@@ -251,8 +253,8 @@ export async function freelancerWindow(modals: Modals, player: number, o: Freela
     slider.block(!lot);
     maxB.disabled = !lot || !max;
     trade.disabled = !lot || slider.value <= 0;
-    maxB.explain(modals, player, () => (lot ? tr("Not enough creatures.") : tr("Pick what to trade first.")));
-    trade.explain(modals, player, () => (lot ? tr("Move the slider to pick how many.") : tr("Pick what to trade first.")));
+    explain(maxB, modals, player, () => (lot ? tr("Not enough creatures.") : tr("Pick what to trade first.")));
+    explain(trade, modals, player, () => (lot ? tr("Move the slider to pick how many.") : tr("Pick what to trade first.")));
     showAmounts();
   };
   slider.onChange = () => {
@@ -363,7 +365,7 @@ export async function junkmanWindow(modals: Modals, player: number, o: JunkmanOp
     const place = (id: number, x: number, y: number) => {
       if (id < 0 || !arts[id]) return;
       const sp = Object.assign(new Sprite(arts[id].texture), { x, y });
-      sp.alpha = o.price(id) ? 1 : 0.45;
+      sp.alpha = o.price(id) ? 1 : OFF_ALPHA;
       sp.eventMode = "static";
       sp.cursor = "pointer";
       sp.on("pointertap", () => {
@@ -385,7 +387,7 @@ export async function junkmanWindow(modals: Modals, player: number, o: JunkmanOp
     if (chosen >= 0) layer.addChild(showcase(123, 470, frameSprite(arts[chosen], 13, 0), said("1"), [35, 57]));
     if (both) layer.addChild(showcase(409, 473, frameSprite(icons[take], RESOURCE_SLOT.image[0], RESOURCE_SLOT.image[1]), said(String(get)), [35, 56]));
     trade.disabled = !both || get <= 0;
-    trade.explain(modals, player, () => (both ? null : tr("Pick what to trade first.")));
+    explain(trade, modals, player, () => (both ? null : tr("Pick what to trade first.")));
   };
   draw();
   const unlisten = o.listen(() => {

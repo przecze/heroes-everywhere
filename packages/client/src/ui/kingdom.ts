@@ -3,11 +3,12 @@
 import { artifactHold } from "./artifactHold.ts";
 import { heroPortraitHold } from "./heroPortraitHold.ts";
 import { gameTexts } from "./highScores.ts";
-import { hallLevel, fortLevel, upperArmy, type AdventureState, type AdvObject, dailyIncome, type World, visitingHero, weeklyGrowth, type CreatureStats, type Hero, TOWNS, dwellingId, effectivePrimary, experienceForLevel, maxMana, townIncome, dateParts } from "@heroes/core";
+import { hallLevel, fortLevel, upperArmy, type AdvObject, dailyIncome, visitingHero, weeklyGrowth, type Hero, TOWNS, effectivePrimary, experienceForLevel, maxMana, townIncome, dateParts } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { heroPortrait, loadDef, specialtyIcon, townIcon, townPortraitFrame } from "../assets.ts";
 import { WHITE, YELLOW } from "../text.ts";
-import { DefButton, label, loadImagePlayer } from "./kit.ts";
+import { DefButton, label } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { infoArea } from "./dialogs.ts";
 import { StackGrid } from "./blocks/stackGrid.ts";
@@ -16,44 +17,18 @@ import { objectName } from "../map/describe.ts";
 import { phoneSized } from "./screen.ts";
 import { resolveText } from "./gameText.ts";
 import { mobileKingdom } from "./mobileKingdom.ts";
+import { type KingdomOptions, kingdomHeroes, kingdomTowns, minesOwned, ownedObjects, townDwellings } from "./kingdomModel.ts";
 import { skillInfo } from "./skillHelp.ts";
 import { tr, said, fallback, fmt, type Text } from "../i18n/index.ts";
 import { showPopup } from "./creatureInfo.ts";
 import { townQuickView } from "./quickView.ts";
 import { townName } from "../i18n/towns.ts";
+import { ListView, wheelSteps } from "./blocks/listView.ts";
 
 const DWELLS = 7;
 const ROWS = 4;
 const ROW_H = 116;
 const FOOTER = ROWS * ROW_H;
-
-export interface KingdomOptions {
-  state: () => AdventureState;
-  player: number;
-  creatures: CreatureStats[];
-  artifacts: { name: string; description?: string }[];
-  openHero: (id: number) => void;
-  openTown: (id: number) => void;
-  /** The world: the towns' weekly growth, the visiting heroes, the income. */
-  world: () => World;
-  /** Morale and luck as the battle would count them. */
-  moraleLuck: (h: Hero) => { morale: number; luck: number };
-}
-
-/** The owned-objects column (VCMI's generateObjectsList): FLAGPORT frame, how many, and the name. Dwellings by creature, then
- * the garrisons (anti-magic too), the lighthouse and the harbour. */
-export function ownedObjects(s: AdventureState, player: number, creatures: CreatureStats[], artifacts: KingdomOptions["artifacts"]): [number, { n: number; name: string }][] {
-  const owned = new Map<number, { n: number; name: string }>();
-  const add = (key: number, name: string) => owned.set(key, { n: (owned.get(key)?.n ?? 0) + 1, name: owned.get(key)?.name ?? name });
-  for (const t of s.objects) {
-    if (t.removed || t.owner !== player) continue;
-    if (t.type === 17) add(t.subid, objectName(t, creatures, artifacts));
-    else if (t.type === 33 || t.type === 219) add(t.subid === 1 ? 84 : 83, objectName(t, creatures, artifacts));
-    else if (t.type === 42) add(82, objectName(t, creatures, artifacts));
-    else if (t.type === 87) add(87, objectName(t, creatures, artifacts));
-  }
-  return [...owned].sort((a, b) => a[0] - b[0]);
-}
 
 export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promise<void> {
   // Phones get a page of their own: big rows a finger scrolls.
@@ -71,7 +46,10 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
   tab.position.set(4, 4);
   win.addChild(tab);
   let showing: "heroes" | "towns" = "heroes";
-  let scroll = 0;
+  // (The rows shown: blocks/listView.ts, as the other lists; scrolled only, no row picked.)
+  let shown = 0;
+  const rowsView = new ListView(ROWS, () => shown, -1);
+  const wheel = wheelSteps();
 
   // The armies are the shared stack row, only to look at: a long press opens a stack's card.
   const army = async (c: Container, slots: ({ creature: number; count: number } | null)[], x: number, y: number, at?: (i: number) => readonly [number, number]) => {
@@ -158,12 +136,12 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
       row.addChild(left, right);
       bag.slice(from, from + 8).forEach((a, i) => {
         const f = a >= 0 ? arts.get(0)?.[a] : undefined;
-        if (f) artifactHold(row.addChild(Object.assign(new Sprite(f.texture), { x: 294 + i * 48 + f.x, y: 66 + f.y })), o.player, o, a, h);
+        if (f) artifactHold(row.addChild(Object.assign(new Sprite(f.texture), { x: 294 + i * 48 + f.x, y: 66 + f.y })), o.player, o, a, h, { backpack: from + i });
       });
     } else {
       (h.equipped ?? []).slice(page * 9, page * 9 + 9).forEach((a, i) => {
         const f = a >= 0 ? arts.get(0)?.[a] : undefined;
-        if (f) artifactHold(row.addChild(Object.assign(new Sprite(f.texture), { x: 269 + i * 48 + f.x, y: 66 + f.y })), o.player, o, a, h);
+        if (f) artifactHold(row.addChild(Object.assign(new Sprite(f.texture), { x: 269 + i * 48 + f.x, y: 66 + f.y })), o.player, o, a, h, { slot: page * 9 + i });
       });
     }
     const artsText = label(overview[2] || fallback("Artifacts"), "smalfont", WHITE).centreOn(320, 55);
@@ -228,12 +206,7 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
     }
     // Creatures ready to recruit in each dwelling, then the week's growth (VCMI's CCreaInfo, compact: the portrait 8 in,
     // its number in the corner; ready from 48, growth from 401): the shared stack row, a long press the creature's card.
-    const info = TOWNS[t.subid];
-    const levels = Array.from({ length: 7 }, (_, lvl) => {
-      const pair = info?.creatures[lvl];
-      if (!pair || !town.built.includes(dwellingId(lvl))) return null;
-      return town.built.includes(dwellingId(lvl, true)) ? pair[1] : pair[0];
-    });
+    const levels = townDwellings(t);
     const at = (i: number) => [8 + 37 * i, 0] as const;
     await army(row, levels.map((c, lvl) => (c === null ? null : { creature: c, count: town.available[lvl] ?? 0 })), 48, 78, at);
     await army(row, levels.map((c, lvl) => {
@@ -257,13 +230,14 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
       const l = label(said(String(t)), "medfont", WHITE).centreOn(Number(x), 10);
       tab.addChild(l);
     }
-    const items = showing === "heroes" ? s.heroes.filter((h) => !h.removed && h.owner === o.player).map((h) => h.id) : s.objects.filter((t) => t.town && !t.removed && t.owner === o.player).map((t) => t.id);
-    scroll = Math.max(0, Math.min(scroll, items.length - ROWS));
+    const items = showing === "heroes" ? kingdomHeroes(s, o.player) : kingdomTowns(s, o.player);
+    shown = items.length;
+    rowsView.clamp();
     for (let i = 0; i < ROWS; i++) {
       const row = new Container();
       row.position.set(19, 21 + i * ROW_H);
       tab.addChild(row);
-      const id = items[scroll + i];
+      const id = items[rowsView.top + i];
       if (id === undefined) {
         row.addChild(new Sprite(frame(ovslot, i % 4)));
         continue;
@@ -293,8 +267,7 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
   const drawFooter = () => {
     footer.removeChildren().forEach((c) => c.destroy({ children: true }));
     const s = o.state();
-    const mines = [0, 0, 0, 0, 0, 0, 0];
-    for (const t of s.objects) if (!t.removed && t.owner === o.player && t.type === 53 && t.subid < 7) mines[t.subid]++;
+    const mines = minesOwned(s, o.player);
     // Everything that makes gold a day: mines, towns, the heroes' skills, specialties and artifacts (VCMI's total).
     const income = dailyIncome(s, o.world(), o.player)[6];
     mines.forEach((n, i) => {
@@ -320,7 +293,7 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
     footer.addChild(date);
     // Owned dwellings down the right side, then the special objects VCMI lists (garrisons, the lighthouse, the
     // harbour), each a picture with its count and its name on hover (generateObjectsList); the arrows scroll.
-    const list = ownedObjects(s, o.player, o.creatures, o.artifacts);
+    const list = ownedObjects(s, o.player, (t) => objectName(t, o.creatures, o.artifacts));
     dwellScroll = Math.max(0, Math.min(dwellScroll, list.length - DWELLS));
     list.slice(dwellScroll, dwellScroll + DWELLS).forEach(([key, d], i) => {
       const t = frame(flagport, key);
@@ -358,13 +331,13 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
     const heroes = new DefButton("ovbutn1.def", 748, 28 + FOOTER, p);
     heroes.onClick = () => {
       showing = "heroes";
-      scroll = 0;
+      rowsView.top = 0;
       void drawTab();
     };
     const towns = new DefButton("ovbutn6.def", 748, 64 + FOOTER, p);
     towns.onClick = () => {
       showing = "towns";
-      scroll = 0;
+      rowsView.top = 0;
       void drawTab();
     };
     const exit = new DefButton("ovbutn1.def", 748, 99 + FOOTER, p, [3, 4, 5, 6]);
@@ -388,17 +361,13 @@ export async function kingdomOverview(modals: Modals, o: KingdomOptions): Promis
     towns.help = said(overview[7]);
     for (const b of [heroes, towns, exit]) b.onHint = (t) => (status.value = t);
     win.eventMode = "static";
-    win.on("wheel", (e) => {
-      scroll += e.deltaY > 0 ? 1 : -1;
-      void drawTab();
-    });
+    win.on("wheel", (e) => rowsView.scrollBy(wheel(e)) && void drawTab());
     close = modals.show(win, {
       x: 0,
       y: 0,
       onKey: (k) => {
         if (k === "Escape" || k === "Enter") done();
-        else if (k === "ArrowDown") (scroll++, void drawTab());
-        else if (k === "ArrowUp") (scroll--, void drawTab());
+        else if (k === "ArrowDown" || k === "ArrowUp") rowsView.scrollBy(k === "ArrowDown" ? 1 : -1) && void drawTab();
         // VCMI's kingdomHeroesTab / kingdomTownsTab.
         else if (k === "h") heroes.onClick();
         else if (k === "t") towns.onClick();

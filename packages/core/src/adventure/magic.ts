@@ -1,12 +1,12 @@
 // Spellbooks, mana and mage guilds on the adventure map.
 import { spellAllowed } from "./bans.ts";
 import { skillFactor } from "../specialty.ts";
-import { SPECIAL, hasSpecial } from "./townSpecials.ts";
+import { SPECIAL, hasSpecial } from "./buildings.ts";
 import { randInt } from "../rng.ts";
 import { INTELLIGENCE, MYSTICISM, skillLevel } from "../skills.ts";
 import { SPELL, type SpellInfo } from "../spells.ts";
 import { TOWNS } from "../townData.ts";
-import { B } from "./town.ts";
+import { B } from "./buildings.ts";
 import type { AdventureState, AdvObject, Hero } from "./types.ts";
 import type { World } from "./world.ts";
 import { bonus, effectivePrimary } from "./artifacts.ts";

@@ -1,13 +1,9 @@
 // Fast mode for agents (and impatient players): no animation waits. On with "?agent=1" in the
 // address, or localStorage "heroes.fast" = "1". Quick combat turns it on (and the sounds off) for
 // the rest of one battle.
+import { keptText } from "./kept.ts";
 const fromUrl = new URLSearchParams(location.search).has("agent");
-let stored = false;
-try {
-  stored = localStorage.getItem("heroes.fast") === "1";
-} catch {
-  // storage unavailable
-}
+const stored = keptText("heroes.fast") === "1";
 const base = fromUrl || stored;
 
 export let fast = base;

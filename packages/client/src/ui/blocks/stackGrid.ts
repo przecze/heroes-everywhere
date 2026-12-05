@@ -9,7 +9,7 @@ import { type FontName, WHITE, formatMetric } from "../../text.ts";
 import { armyWord } from "../../map/describe.ts";
 import type { ArmyClicks, StackRef } from "../armyClicks.ts";
 import { type CreatureInfo, creatureOnRightClick } from "../creatureInfo.ts";
-import { armySelection, dragSource, label, slotAt } from "../kit.ts";
+import { armySelection, dragSource, label, labelOnPicture, slotAt } from "../kit.ts";
 import { HEROSCR4, type WindowPicture, partTexture, tiledPart } from "./windowParts.ts";
 import { block } from "./block.ts";
 import { said, type Text } from "../../i18n/index.ts";
@@ -68,7 +68,7 @@ export interface StackGridOptions {
    * Desktop's drag and drop between the places of `grids` (this one among them), its ghost drawn on `layer`; a drop
    * on another place moves there as the clicks would.
    */
-  drag?: { layer: Container; grids: () => StackGrid[]; move: (from: StackRef, to: StackRef) => void };
+  drag?: { layer: Container; grids: () => StackGrid[] };
 }
 
 export class StackGrid extends Container {
@@ -126,13 +126,18 @@ export class StackGrid extends Container {
             ? dragSource(slot, drag.layer, (gx, gy) => {
                 const to = slotAt(drag.grids().flatMap((g) => g.places), gx, gy);
                 clicks.selected = null;
-                if (to && (to.who !== who || to.slot !== i)) drag.move(ref, to);
+                // (Through the clicks: a hero's last stack keeps one, a last stack merged asks how many, as a click.)
+                if (to) clicks.drop(ref, to);
                 this.o.changed?.();
               })
             : () => false;
         if (clicks) {
           slot.eventMode = "static";
           slot.cursor = "pointer";
+          // (A controller's hint row on it: pad/, hotaPad's focusActs.)
+          (slot as Container & { padActs?: () => unknown }).padActs = () => clicks.padActs(ref, () => this.o.changed?.());
+          // (Grabbed: its copy floats at the controller's highlight, pad/ carried.)
+          (slot as Container & { padLifted?: () => boolean }).padLifted = () => clicks.isSelected(ref);
           slot.on("pointertap", (e) => {
             // (Not what the panel around it opens on a tap.)
             e.stopPropagation();
@@ -151,10 +156,11 @@ export class StackGrid extends Container {
           slot.on("pointerover", () => hover(i));
           slot.on("pointerout", () => hover(null));
         }
-        const card = clicks ? () => clicks.details(ref) : this.o.card ? () => this.o.card!(i) : undefined;
+        // (The pick it may have had is dropped: drawn again without its frame.)
+        const card = clicks ? () => (clicks.details(ref), this.o.changed?.()) : this.o.card ? () => this.o.card!(i) : undefined;
         const c = a ? creatures[a.creature] : undefined;
         // (Someone else's stack shows no exact number: no popup that would tell it.)
-        if (a && c && (l.numbers ?? "exact") === "exact") creatureOnRightClick(slot, () => ({ c, info: this.o.info?.(i, a.count) ?? { count: a.count } }), card);
+        if (a && c && (l.numbers ?? "exact") === "exact") creatureOnRightClick(slot, () => ({ c, info: clicks?.info(ref) ?? this.o.info?.(i, a.count) ?? { count: a.count } }), card);
         if (!a) return slot;
         const tex = await creaturePortrait(c ?? { id: a.creature }, l.size);
         if (tex) slot.addChild(Object.assign(new Sprite(tex), { width: p.w, height: p.h }));
@@ -173,7 +179,7 @@ export class StackGrid extends Container {
           n.position.set(p.w + 3, Math.round((p.h - n.height) / 2));
           slot.addChild(n);
         } else {
-          const n = label(text, font, WHITE);
+          const n = labelOnPicture(text, font, WHITE);
           n.position.set(p.w - 2 - n.width, p.h - n.height - 1);
           slot.addChild(n);
         }

@@ -1,7 +1,7 @@
 // Phones: where the town's picture and its blocks go on each layout (upright, sideways, one-handed; the frame or the
 // floating arrangement), as numbers only. Read by the town screen (the picture's place and zoom) and its phone parts.
 import { extra } from "../settings.ts";
-import { cutoutTop, fingerPx, navBarRight, oneHand, screenSize } from "../ui/screen.ts";
+import { cutoutSpan, cutoutTop, fingerPx, navBarRight, oneHand, screenSize, uprightTop } from "../ui/screen.ts";
 import { ResourceBar } from "../ui/blocks/resourceBar.ts";
 import { advRim } from "../ui/blocks/advFrame.ts";
 
@@ -24,14 +24,22 @@ export function uprightBar() {
 /** The armies' room: two rows of a hero's place and seven stacks (TWCRPORT 58 x 64, 4 apart), with a margin. */
 export const ARMIES_W = 8 * 62 - 4 + 12;
 export const ARMIES_H = 2 * 68 - 4 + 12;
-/** The frame's armies, sideways: two rows of the hero, the trade or swap button and seven stacks; in the panel's inset. */
-export const ARMIES_SIDE_W = 58 + 4 + 44 + 4 + 7 * 62 - 4 + 2 * 14;
+/**
+ * The frame's armies, sideways: two rows of the hero, the trade or swap button (a place's size: a thumb's, 2026-11-05)
+ * and seven stacks, split at the rows' end, as the original's split button right of its armies; in the panel's inset.
+ */
+export const ARMIES_SIDE_W = 58 + 2 + 60 + 2 + 7 * 62 - 4 + 2 + 60 + 2 * 14;
 export const ARMIES_SIDE_H = 2 * 64 + 6 + 2 * 14;
+/** Upright: a hero's line, as tall as its buttons need to be a thumb's target (2026-11-05: 32 was 27 CSS pixels). */
+export const UP_LINE = 60;
 /** Upright: the garrison hero's line (portrait, name, trade and swap), its seven, the visiting hero's seven, its line (split). */
 export const ARMIES_UP_W = 7 * 62 - 4;
-export const ARMIES_UP_H = 2 * 32 + 2 * 64 + 3 * 6;
+export const ARMIES_UP_H = 2 * UP_LINE + 2 * 64 + 3 * 6;
 /** Upright in the frame: the creatures' band (a row of 84-high tiles at up to 1.7x, in the panel's 30 a side) and the armies' (as wide as the screen). */
 export const UP_ROSTER_H = Math.ceil(84 * 1.7 + 2 * 30);
+
+/** Upright: the least room beside a camera that takes the town's name (its plate with the arrows), canvas pixels. */
+export const NAME_BESIDE_W = 220;
 
 export type PhoneLayout = ReturnType<typeof phoneLayout>;
 
@@ -44,9 +52,11 @@ export function phoneLayout() {
   if (upright) {
     // Upright: the resources under the page's own buttons, the picture across the whole width under them, the rest
     // by the thumb at the foot.
-    // (Under a camera's band, the name a line below it: the punch hole sat over it, the owner 2026-11-03.)
+    // (Under a camera's band, the name a line below it: the punch hole sat over it, the owner 2026-11-03; beside the camera
+    // when the band has room for it there, the owner's note 2026-11-04 19:11: the screen starts right under the band.)
     const cut = cutoutTop();
-    const top = -screenSize.oy + Math.max(Math.ceil(44 / css), cut + Math.ceil(20 / css));
+    const beside = cut ? cutoutSpan(NAME_BESIDE_W) : null;
+    const top = -screenSize.oy + (beside ? Math.max(Math.ceil(44 / css), uprightTop()) : Math.max(Math.ceil(44 / css), cut + Math.ceil(20 / css)));
     // (The frame shows all seven resources in two rows, the floating one gold and one more.)
     const picY = top + Math.ceil((floating ? ResourceBar.H : 2 * ResourceBar.H + 2) * (floating ? barK : Math.min(barK, (800 - 16) / (4 * 84 + 4)))) + 8;
     const barY = bottom - Math.ceil(6 / css) - uprightBar();
@@ -65,26 +75,29 @@ export function phoneLayout() {
     const upArmiesK = Math.max(1.2, Math.min(fullK, room / ARMIES_UP_H));
     const upArmiesH = Math.ceil(ARMIES_UP_H * upArmiesK + 2 * 30);
     const framedY = top + 4 + UP_ROSTER_H + upArmiesH + R + 2;
-    return { upright, floating, barK, safeRight: 800 - 8, left: 8, k, picX: R, picY: floating ? picY : framedY, barY, top, bottom, armiesK: (800 - 16) / ARMIES_W, col: 0, upArmiesK, upArmiesH };
+    return { upright, floating, barK, safeRight: 800 - 8, left: 8, k, picX: R, picY: floating ? picY : framedY, barY, top, bottom, beside, armiesK: (800 - 16) / ARMIES_W, col: 0, upArmiesK, upArmiesH };
   }
   const safeRight = 800 + screenSize.ox - navBarRight();
   const left = -screenSize.ox + 8;
   const top = -screenSize.oy + 4;
   // The armies a finger's width a place (38 CSS pixels).
   // (44 since 2026-10-30: the frame's band is the armies' alone now, the creatures in the column; The owner's 22:11 note.)
-  const want = Math.max(0.75, 44 / (58 * css));
+  // (47: a place, and the trade, swap and split beside it, 44 CSS pixels and more after rounding; 2026-11-05.)
+  const want = Math.max(0.75, 47 / (58 * css));
   if (floating) {
     // The bar along the foot, the armies and the creatures in a band along the top, the picture whole between them.
     const barY = 600 + screenSize.oy - phoneBar();
     const band = Math.ceil(ARMIES_H * want) + 8;
     const k = Math.max(0.5, Math.min((safeRight - left) / 800, (barY - top - band - 4) / 374));
     const picX = Math.round(left + (safeRight - left - 800 * k) / 2);
-    return { upright, floating, barK, safeRight, left, k, picX, picY: Math.round(top + band + (barY - top - band - 374 * k) / 2), barY, top, bottom, armiesK: want, col: 0, upArmiesK: 0, upArmiesH: 0 };
+    return { upright, floating, barK, safeRight, left, k, picX, picY: Math.round(top + band + (barY - top - band - 374 * k) / 2), barY, top, bottom, beside: null, armiesK: want, col: 0, upArmiesK: 0, upArmiesH: 0 };
   }
   // The frame (as the adventure screen's): a column at the thumb's side (the town's name, the resources, the town's
   // buttons, Leave), the picture in its rim over the band of the armies and the creatures to recruit, as big as fits.
   const R = advRim.WIDTH;
-  const band = Math.ceil(ARMIES_SIDE_H * want);
+  // (The armies at `want` inside the band's panel, its inset of 30 a side: the band was ARMIES_SIDE_H * want, which
+  // left the places 38 CSS pixels; 2026-11-05.)
+  const band = Math.ceil((ARMIES_SIDE_H - 28) * want + 2 * 30);
   const thumbRight = oneHand() === "right";
   const y0 = -screenSize.oy + R + 2;
   const barY = 600 + screenSize.oy - band;
@@ -94,7 +107,7 @@ export function phoneLayout() {
   const k = Math.max(0.5, Math.min((safeRight - left - least - 2 * R) / 800, (barY - 2 * R - 4 - y0) / 374));
   const col = Math.floor(safeRight - left - 800 * k - 2 * R);
   const picX = Math.round(thumbRight ? left + R : safeRight - R - 800 * k);
-  return { upright, floating, barK, safeRight, left, k, picX, picY: y0, barY, top, bottom, armiesK: want, col, upArmiesK: 0, upArmiesH: 0 };
+  return { upright, floating, barK, safeRight, left, k, picX, picY: y0, barY, top, bottom, beside: null, armiesK: want, col, upArmiesK: 0, upArmiesH: 0 };
 }
 
 /**

@@ -1,13 +1,15 @@
 // Town building rules that need no game files: what can be built, and what a building yields.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { B, SPECIAL, TOWNS, build, buildingCost, canPay, offers, pay, townService, buildableButForCost, cannotBuild, hallChoice, missingBuildings, SHORT_OF_RESOURCES, manaVortexRefusal, recruit, recruitOffers, townIncome, townLevelCreature, useManaVortex, visitTownSpecials, weeklyGrowth, weeklyTownGrowth, swapGarrisonHero, type AdventureState, type AdvObject, type World } from "../src/index.ts";
+import { B, SPECIAL, TOWNS, build, buildingCost, canPay, offers, pay, townService, buildableButForCost, cannotBuild, neverBuilt, FORBIDDEN_HERE, hallChoice, missingBuildings, SHORT_OF_RESOURCES, manaVortexRefusal, recruit, recruitOffers, townIncome, townLevelCreature, useManaVortex, visitTownSpecials, weeklyGrowth, weeklyTownGrowth, swapGarrisonHero, swapGarrisonRefusal, townTakes, type AdventureState, type AdvObject, type World } from "../src/index.ts";
 
 const sub = (faction: string) => TOWNS.findIndex((t) => t.faction === faction);
 const town = (faction: string, built: number[]) => ({ id: 0, owner: 0, subid: sub(faction), town: { built, builtToday: false, available: [], garrison: [] } }) as unknown as AdvObject;
 const rich = (o: AdvObject) => ({ players: [{ resources: [99, 99, 99, 99, 99, 99, 99999] }], objects: [o], heroes: [], log: [] }) as unknown as AdventureState;
 const w = { data: {} } as unknown as World;
 const base = [B.VILLAGE_HALL, B.TAVERN, B.MARKETPLACE];
+/** The Fort, the Mage Guild, the Blacksmith and every dwelling: what a high dwelling needs on the way (deep requirements). */
+const CHAIN = [B.FORT, B.MAGE_GUILD_1, B.BLACKSMITH, ...Array.from({ length: 7 }, (_, i) => B.DWELLING + i)];
 
 test("towns: the Grail building and the ship can't be bought in the hall", () => {
   for (const f of ["castle", "cove", "bulwark"]) {
@@ -15,6 +17,14 @@ test("towns: the Grail building and the ship can't be bought in the hall", () =>
     assert.ok(cannotBuild(rich(o), w, o, B.GRAIL), `${f}: no Grail building for gold`);
     if (TOWNS[o.subid].buildings[20]?.key === "ship") assert.ok(cannotBuild(rich(o), w, o, 20), `${f}: no ship building`);
   }
+});
+
+test("towns: a second Capitol is refused as such, before today's build and its missing Castle (the hall greys it)", () => {
+  const capitol = town("castle", [...base, B.CAPITOL]);
+  const other = { ...town("castle", base), id: 1 } as AdvObject;
+  other.town!.builtToday = true;
+  const s = { ...rich(other), objects: [capitol, other] } as AdventureState;
+  assert.equal(cannotBuild(s, w, other, B.CAPITOL), "You already have a Capitol.");
 });
 
 test("towns: the Factory's fifth guild level needs the fourth", () => {
@@ -32,7 +42,7 @@ test("towns: the HotA towns' Resource Silo yields what the mod says", () => {
 });
 
 test("towns: the upgraded horde building comes by itself, never bought", () => {
-  const o = town("castle", [...base, B.DWELLING + 2, B.HORDE_1]);
+  const o = town("castle", [...base, ...CHAIN, B.HORDE_1]);
   assert.ok(cannotBuild(rich(o), w, o, B.HORDE_1_UPG), "not for sale");
   assert.equal(hallChoice(o, [B.HORDE_1, B.HORDE_1_UPG]), B.HORDE_1, "the hall shows the horde building as built");
   build(rich(o), w, o, B.DWELLING_UPG + 2);
@@ -40,7 +50,7 @@ test("towns: the upgraded horde building comes by itself, never bought", () => {
 });
 
 test("towns: the Conflux's Vault of Ashes (HotA) for 5000 gold and 5 mercury adds a Firebird a week", () => {
-  const o = town("conflux", [...base, B.DWELLING + 6]);
+  const o = town("conflux", [...base, ...CHAIN]);
   const s = rich(o);
   const ww = { data: {}, creatures: { 130: { id: 130, growth: 1, hordeGrowth: 0 } } } as unknown as World;
   assert.equal(cannotBuild(s, ww, o, B.HORDE_2), null);
@@ -74,7 +84,7 @@ test("towns: the Castle doubles the base growth, not the horde building's (Gobli
 test("towns: HotA's changes to the classic towns (Tower's cheaper dwellings, new requirements)", () => {
   const costs = Array.from({ length: 9 }, () => Array.from({ length: 44 }, () => [5, 0, 5, 0, 0, 0, 1000]));
   const ww = { data: { townTexts: { costs, names: [], descriptions: [] } } } as unknown as World;
-  const tower = town("tower", [...base, B.DWELLING + 1, B.DWELLING + 2]);
+  const tower = town("tower", [...base, B.FORT, B.DWELLING, B.DWELLING + 1, B.DWELLING + 2]);
   assert.deepEqual(buildingCost(ww, tower, B.DWELLING + 2), [5, 0, 5, 0, 0, 0, 1500], "Golem Factory 1500 gold");
   assert.equal(cannotBuild(rich(tower), ww, tower, B.DWELLING + 4), null, "Mage Tower after the Parapet and the Golem Factory");
   const stronghold = town("stronghold", base);
@@ -210,6 +220,46 @@ test("towns: a hero going into the garrison joins its own stacks of one kind whe
   const o2 = { ...town("inferno", base), id: 0, x: 5, y: 5, z: 0 } as AdvObject;
   o2.town!.garrison = [one(9, 1), null, null, null, null, null, null];
   const s2 = { players: [{}], objects: [o2], heroes: [full], log: [] } as unknown as AdventureState;
+  // (What the interface asks first, to grey its button: the same answer, nothing changed.)
+  assert.equal(swapGarrisonRefusal(s2, world, o2), "The garrison's troops don't fit in the hero's army.");
   assert.throws(() => swapGarrisonHero(s2, world, o2));
   assert.deepEqual(full.army.map((x) => x.count), [1, 1, 1, 1, 1, 1, 1]);
+});
+
+test("towns: the recruit windows know when the army has no room (Recruit all into a full garrison, 2026-11-02)", () => {
+  const o = town("necropolis", [...base]);
+  const s = rich(o);
+  const ww = { data: {} } as unknown as World;
+  o.town!.garrison = [1, 2, 3, 4, 5, 6, 7].map((creature) => ({ creature, count: 1 }));
+  assert.ok(townTakes(s, ww, o, [1, 7]), "a stack of their kind takes them");
+  assert.ok(!townTakes(s, ww, o, [8]), "a new kind has no slot");
+  assert.ok(!townTakes(s, ww, o, [1, 8]), "the whole purchase must fit");
+  o.town!.garrison[6] = null;
+  assert.ok(townTakes(s, ww, o, [8, 8, 1]), "one free slot, one new kind");
+  assert.ok(!townTakes(s, ww, o, [8, 9]), "one free slot, two new kinds");
+  assert.deepEqual(o.town!.garrison[6], null, "asking changes nothing");
+});
+
+test("towns: what can never be built (the hall greys it) against what waits on gold, a day or other buildings (red)", () => {
+  const o = town("castle", [...base]);
+  o.town!.forbidden = [B.FORT];
+  const s = rich(o);
+  assert.equal(neverBuilt(s, w, o, B.FORT), FORBIDDEN_HERE, "forbidden by the map");
+  assert.equal(neverBuilt(s, w, o, B.CITADEL), FORBIDDEN_HERE, "needs the forbidden Fort");
+  assert.equal(neverBuilt(s, w, o, B.CASTLE), FORBIDDEN_HERE, "two steps away from it");
+  assert.equal(neverBuilt(s, w, o, B.CITY_HALL), null, "waits on the Town Hall only");
+  o.town!.builtToday = true;
+  assert.equal(neverBuilt(s, w, o, B.TOWN_HALL), null, "built today: tomorrow then");
+  const poor = { ...s, players: [{ resources: [0, 0, 0, 0, 0, 0, 0] }] } as unknown as AdventureState;
+  o.town!.builtToday = false;
+  assert.equal(neverBuilt(poor, w, o, B.TOWN_HALL), null, "short of gold: later");
+});
+
+test("towns: a dwelling waits for the Fort even when the map built the one below it (VCMI's deep requirements)", () => {
+  // A player's campaign town: Upg. Centaur Stables stood without a Fort, and the Dwarf Cottage was offered.
+  const o = town("rampart", [B.MAGE_GUILD_1, B.VILLAGE_HALL, B.DWELLING]);
+  assert.equal(cannotBuild(rich(o), w, o, B.DWELLING + 1), "Requirements not met.");
+  assert.ok(missingBuildings(w, o, B.DWELLING + 1).length === 1, "the Fort is what it still needs");
+  const fort = town("rampart", [B.MAGE_GUILD_1, B.VILLAGE_HALL, B.DWELLING, B.FORT]);
+  assert.equal(cannotBuild(rich(fort), w, fort, B.DWELLING + 1), null);
 });

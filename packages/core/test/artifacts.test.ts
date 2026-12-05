@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { test } from "node:test";
 import { ResourceStore } from "@heroes/formats/node";
-import { COMBOS, LOCKED, SLOT, assemble, bonus, buildGameData, giveArtifact, initEquipment, moveArtifact, takeArtifact, wornArtifacts } from "../src/index.ts";
+import { COMBOS, LOCKED, SLOT, assemble, bonus, buildGameData, giveArtifact, giveScroll, initEquipment, moveArtifact, scrollSpell, takeArtifact, wornArtifacts } from "../src/index.ts";
 import type { Hero } from "../src/index.ts";
 import { questPay } from "../src/adventure/quests.ts";
 
@@ -21,7 +21,7 @@ put([S.TORSO], 30, 31);
 put([S.FEET], 32);
 put([S.NECK], 33);
 put(RINGS, 94, 95);
-put(MISC, 96, 131);
+put(MISC, 1, 96, 131);
 
 const hero = (id = 0): Hero => {
   const h = { id, equipped: undefined, backpack: [] } as unknown as Hero;
@@ -262,4 +262,31 @@ test("the backpack: an artifact goes in at the place picked, and moves within it
   moveArtifact(artifacts, h, { backpack: 0 }, h, { slot: S.FEET });
   moveArtifact(artifacts, h, { slot: S.FEET }, h, {});
   assert.deepEqual(h.backpack, [12, 33, 94, 32]);
+});
+
+test("a Spell Scroll keeps its spell wherever it goes: worn, packed, swapped, handed over, sold", () => {
+  const a = hero(0);
+  const b = hero(1);
+  // Five worn (the misc slots), the sixth in the backpack: each knows its spell.
+  for (const spell of [10, 11, 12, 13, 14, 15]) giveScroll(a, artifacts, spell);
+  assert.deepEqual(MISC.map((slot) => scrollSpell(a, { slot })), [10, 11, 12, 13, 14]);
+  assert.equal(scrollSpell(a, { backpack: 0 }), 15);
+  // The third worn one into the backpack's front: the pack reads 12, 15.
+  moveArtifact(artifacts, a, { slot: S.MISC3 }, a, { backpack: 0 });
+  assert.deepEqual([scrollSpell(a, { backpack: 0 }), scrollSpell(a, { backpack: 1 })], [12, 15]);
+  assert.deepEqual(a.scrolls, [10, 11, 13, 14, 12, 15]);
+  // The packed 15 onto the worn 10: they change places (10 to the pack's end).
+  moveArtifact(artifacts, a, { backpack: 1 }, a, { slot: S.MISC1 });
+  assert.equal(scrollSpell(a, { slot: S.MISC1 }), 15);
+  assert.deepEqual((a.backpack ?? []).map((_, backpack) => scrollSpell(a, { backpack })), [12, 10]);
+  // One to the other hero, worn there; a scroll picked up later lists after it.
+  moveArtifact(artifacts, a, { slot: S.MISC2 }, b, { slot: S.MISC4 });
+  giveScroll(b, artifacts, 20);
+  assert.equal(scrollSpell(b, { slot: S.MISC4 }), 11);
+  assert.equal(scrollSpell(b, { slot: S.MISC1 }), 20);
+  assert.deepEqual(b.scrolls, [20, 11]);
+  // Sold (the backpack's first goes first): its spell goes with it.
+  takeArtifact(a, 1);
+  assert.deepEqual(a.scrolls, [15, 13, 14, 10]);
+  assert.deepEqual([S.MISC1, S.MISC4, S.MISC5].map((slot) => scrollSpell(a, { slot })), [15, 13, 14]);
 });

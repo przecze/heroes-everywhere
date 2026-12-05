@@ -52,6 +52,8 @@ const RIM_GOLD = 0xffe784;
 
 /** A creature on the battlefield: animated DEF sprite plus its stack-size box. */
 export class UnitSprite extends Container {
+  /** The creature it draws (a stack can become another: Pit Lords raise Demons from a fallen stack). */
+  creature = -1;
   readonly body = new Sprite();
   readonly countBox = new Container();
   private readonly countText = new GameText("tiny", WHITE, "center", 28);
@@ -85,7 +87,7 @@ export class UnitSprite extends Container {
     this.countRim.tint = RIM_GOLD;
     this.countBox.addChild(this.countRim);
     this.countText.position.set(1, 0);
-    this.countBox.addChild(this.countText);
+    this.countBox.addChild(this.countText, this.health);
     this.play(Anim.Stand, true);
   }
 
@@ -122,9 +124,28 @@ export class UnitSprite extends Container {
     this.countRim.tint = colour;
   }
 
-  setCount(n: number) {
+  /** `health`: the top creature's hit points left, 0 to 1 (HotA's and VCMI's bar along the box's foot); kept when not given. */
+  setCount(n: number, health?: number) {
     this.countText.value = said(formatMetric(n));
     this.countBox.visible = n > 0;
+    if (health !== undefined) this.setHealth(health);
+  }
+
+  /**
+   * The thin line under the count box (HotA's, VCMI's): the top creature's health in muted green, ochre or dull red,
+   * on a dark brown edge, so it never covers the number nor outshines it.
+   */
+  private readonly health = new Graphics();
+  private setHealth(f: number) {
+    f = Math.max(0, Math.min(1, f));
+    const { width: w, height: h } = this.countBg.texture;
+    const colour = f > 0.66 ? 0x4f9a3c : f > 0.33 ? 0xb08a2e : 0x9c3326;
+    this.health
+      .clear()
+      .rect(0, h, w, 3)
+      .fill(0x22180e)
+      .rect(1, h, Math.max(1, Math.round((w - 2) * f)), 2)
+      .fill(colour);
   }
 
   /**
@@ -368,6 +389,48 @@ const HEX_POINTS = [19, 0, 26, 0, 45, 10, 45, 42, 26, 52, 19, 52, 0, 42, 0, 10];
 /** Outlined hex, readable on top of other shading (enemy ranges). */
 export function hexRing(color: number): Graphics {
   return new Graphics().poly(HEX_POINTS).fill({ color, alpha: 0.12 }).stroke({ color, alpha: 0.9, width: 2, alignment: 1 });
+}
+
+/**
+ * A stack's movement range as one region: a soft tint over its hexes and a thin line round its outside only (not a
+ * thick ring round every hex: the owner's note 2026-11-07 21:56, "basic colours and thick borders"). `origin` places a hex.
+ */
+export function rangeRegion(hexes: Set<number>, color: number, origin: (hex: number) => { x: number; y: number }): Graphics {
+  const g = new Graphics();
+  const at = new Map<string, number>();
+  for (const h of hexes) {
+    const o = origin(h);
+    at.set(`${o.x},${o.y}`, h);
+  }
+  const has = (x: number, y: number, dx: number, dy: number) => at.has(`${x + dx},${y + dy}`);
+  for (const h of hexes) {
+    const o = origin(h);
+    g.poly(HEX_POINTS.map((v, i) => v + (i % 2 ? o.y : o.x))).fill({ color, alpha: 0.16 });
+  }
+  // Each side of a hex with no hex of the range beyond it (the neighbours: 44 to the side, 22 and 42 diagonally);
+  // the short flats at the top and bottom only where both diagonal neighbours are missing.
+  const P = (k: number) => [HEX_POINTS[2 * k], HEX_POINTS[2 * k + 1]] as const;
+  const SIDES: [number, number, [number, number][]][] = [
+    [0, 1, [[-22, -42], [22, -42]]],
+    [1, 2, [[22, -42]]],
+    [2, 3, [[44, 0]]],
+    [3, 4, [[22, 42]]],
+    [4, 5, [[-22, 42], [22, 42]]],
+    [5, 6, [[-22, 42]]],
+    [6, 7, [[-44, 0]]],
+    [7, 0, [[-22, -42]]],
+  ];
+  for (const h of hexes) {
+    const o = origin(h);
+    for (const [a, b, beyond] of SIDES) {
+      if (beyond.some(([dx, dy]) => has(o.x, o.y, dx, dy))) continue;
+      const [ax, ay] = P(a);
+      const [bx, by] = P(b);
+      g.moveTo(o.x + ax, o.y + ay).lineTo(o.x + bx, o.y + by);
+    }
+  }
+  g.stroke({ color, alpha: 0.9, width: 1.5, cap: "round" });
+  return g;
 }
 
 /** Translucent hex used for movement range and hover. */

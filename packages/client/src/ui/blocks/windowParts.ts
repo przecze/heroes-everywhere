@@ -7,8 +7,11 @@
 // The list of windows still to cut: ROADMAP, "Every original window as named boxes".
 import { Container, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
 import { loadDef, loadImage, textureCanvas } from "../../assets.ts";
-import { loadImagePlayer } from "../kit.ts";
+import { loadImagePlayer } from "../../playerImage.ts";
 import { block } from "./block.ts";
+
+// The town's windows (recruit, tavern, Build, Blacksmith, Mage Guild, fort) are cut in townWindowParts.ts, part of this one place.
+export * from "./townWindowParts.ts";
 
 export interface Cut {
   x: number;
@@ -23,6 +26,8 @@ export interface WindowPicture<N extends string = string> {
   frame?: number;
   /** Never in a player's colours (the menus' blue pictures): loaded as they are. */
   plain?: boolean;
+  /** A plain picture whose black is see-through (the quest log's torn edges). */
+  keyed?: boolean;
   w: number;
   h: number;
   parts: Record<N, Cut>;
@@ -42,6 +47,8 @@ export const HEROSCR4 = {
     skills: { x: 14, y: 86, w: 292, h: 384 },
     // The paper doll and the backpack's row under it.
     doll: { x: 309, y: 14, w: 284, h: 396 },
+    // One empty place of the backpack's row (the first of its five): under each artifact of the backpack window.
+    bagPlace: { x: 338, y: 357, w: 44, h: 44 },
     // The army's band right of its seventh place: the player's colour, plain enough to tile.
     armyBand: { x: 474, y: 482, w: 124, h: 70 },
     // The column of heroes: its head (the flag's place) and one bordered slot.
@@ -123,12 +130,27 @@ export const OVSLOT_HERO = {
   },
 } as const satisfies WindowPicture;
 
-/** TPMRKRES.PCX, the marketplace (600 x 593): one resource's card (the picture over its caption strip). */
+/**
+ * One of a window's sunken boxes (a part with a 1-px bevel, as TPRCRT's) over `w` x `h`, drawn at `k` times the
+ * original's pixels so the bevel shows at a phone's size. Null without the picture.
+ */
+export async function sunkenBox<N extends string>(pic: WindowPicture<N>, name: N, player: number, w: number, h: number, k = 2): Promise<Container | null> {
+  const t = await partTexture(pic, name, player);
+  if (!t) return null;
+  const box = slicedBox(t, Math.round(w / k), Math.round(h / k), 1, `part: ${name}`);
+  box.scale.set(k);
+  return box;
+}
+
+/**
+ * TPMRKRES.PCX, the marketplace (600 x 593): one resource's card (the picture over its caption strip); the deal's band
+ * along the foot in the player's colour (a plain piece, to tile) and the box its slider lies in.
+ */
 export const TPMRKRES = {
   file: "tpmrkres.pcx",
   w: 600,
   h: 593,
-  parts: { card: { x: 38, y: 181, w: 71, h: 67 } },
+  parts: { card: { x: 38, y: 181, w: 71, h: 67 }, dealColour: { x: 20, y: 442, w: 96, h: 105 }, sliderBox: { x: 228, y: 486, w: 143, h: 21 } },
 } as const satisfies WindowPicture;
 
 /** TPMRKPTS.PCX, the marketplace's "to a player" page: one player's card (the flag's place over a strip). */
@@ -137,6 +159,34 @@ export const TPMRKPTS = {
   w: 600,
   h: 593,
   parts: { flag: { x: 332, y: 82, w: 62, h: 89 } },
+} as const satisfies WindowPicture;
+
+/**
+ * QUESTLOG.PCX, the quest log's parchment (389 x 535, never in a player's colours, its torn edges see-through): the
+ * head (the scroll's ornament, the title's box, the scroll bar's upper arrow), a stretch of the page between the two
+ * red lines (plain enough to repeat down), and the foot (the bar's knob and lower arrow, the line under the page, the
+ * box the counts stand in, the check mark). The three one under the other are the picture; ui/questLog.ts's
+ * questScroll draws it as tall as a layout wants.
+ */
+export const QUESTLOG = {
+  file: "questlog.pcx",
+  plain: true,
+  keyed: true,
+  w: 389,
+  h: 535,
+  parts: { head: { x: 0, y: 0, w: 389, h: 130 }, page: { x: 0, y: 130, w: 389, h: 200 }, foot: { x: 0, y: 330, w: 389, h: 205 } },
+} as const satisfies WindowPicture;
+
+/**
+ * UNIVERS2.PCX, the University's "learn it?" window (465 x 388): the skill's name box and its level's box, the wide box
+ * the question stands in and the price's plate. The phone's University (ui/mobileUniversity.ts) stands each skill's
+ * card, name, level and price on them.
+ */
+export const UNIVERS2 = {
+  file: "univers2.pcx",
+  w: 465,
+  h: 388,
+  parts: { name: { x: 178, y: 26, w: 105, h: 21 }, level: { x: 178, y: 96, w: 105, h: 21 }, text: { x: 22, y: 127, w: 417, h: 74 }, price: { x: 195, y: 258, w: 71, h: 19 } },
 } as const satisfies WindowPicture;
 
 /** SPELBACK.PCX, the spellbook (in the player's colours, as the desktop's). */
@@ -317,7 +367,7 @@ export function cut(t: Texture, c: Cut): Texture {
 export async function partTexture<N extends string>(pic: WindowPicture<N>, name: N, player: number): Promise<Texture | null> {
   const t = pic.file.endsWith(".def")
     ? ((await loadDef(pic.file).catch(() => null))?.get(0)?.[pic.frame ?? 0]?.texture ?? null)
-    : await (pic.plain ? loadImage(pic.file) : loadImagePlayer(pic.file, Math.max(0, player))).catch(() => null);
+    : await (pic.plain ? loadImage(pic.file, !!pic.keyed) : loadImagePlayer(pic.file, Math.max(0, player))).catch(() => null);
   if (!t || t.width < pic.w || t.height < pic.h) return null;
   return cut(t, pic.parts[name]);
 }

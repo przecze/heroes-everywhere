@@ -1,5 +1,6 @@
 // New Game's scenario list, shared by the main menu (which shows it over itself, the music going
 // on, as HotA does) and the map page (its page bar's New game, and "#map?new" links).
+import { keptText, canKeep } from "../kept.ts";
 import { hotaContentThere } from "../hotaContent.ts";
 import { ADVANCED_STARTS, type RandomMapOptions, randomMapName, rmgKey, rmgTemplatesFor, rmgTitle } from "@heroes/core";
 import { loadData } from "../gameData.ts";
@@ -47,11 +48,7 @@ export async function pickNewGame(modals: Modals, current: string | undefined, m
 
 /** Has a game been opened on this device (map/page.ts keeps its map as "heroes.map")? Unreadable storage: say yes. */
 function playedHere(): boolean {
-  try {
-    return localStorage.getItem("heroes.map") !== null;
-  } catch {
-    return true;
-  }
+  return !canKeep() || keptText("heroes.map") !== null;
 }
 
 /** A new player's guided first game (map/firstSteps.ts): small, for two, weak monsters, Peasants by the town. */

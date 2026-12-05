@@ -3,6 +3,9 @@
 // aiming), bar.ts (the bar and its buttons, the tactics bar), animate.ts (every event's animation), texts.ts (the
 // console's lines in the game files' words), info.ts (popups and the stack panel), heroes.ts (the commanding heroes).
 // New battle behaviour goes in its part, never back into this file.
+import { AIM } from "../ui/blocks/palette.ts";
+import { CBAR, consoleBox, cut } from "../ui/blocks/windowParts.ts";
+import { sideName } from "./sideName.ts";
 import { BattleInput } from "./input.ts";
 import { BattleAim } from "./aim.ts";
 import { BattleBar } from "./bar.ts";
@@ -14,32 +17,31 @@ import { preloadResultVideos } from "./result.ts";
 import { logPlay } from "../feedback/recent.ts";
 import { extra, battleSpeed, onSettings, setAutoCombat, setSetting, settings } from "../settings.ts";
 import { spellOfHotkey } from "../ui/spellHotkeys.ts";
-import { BATTLEFIELDS, COMBAT_SPELLS, isPositive, SPELL, type SpellInfo, castable, affectsNoOne, HOTA_ARTIFACTS, mastery, spellCost, spellEstimate, obstacleType, hexRow, type BattleAction, type BattleEvent, type BattleState, type Unit, activeUnit, alive, effectOf, stats, unitAt, unitHexes, upcoming, controlSide, tacticsSpot, needsAim, creatureSpellAt, surrenderCost, HIT_AND_RUN, fleeBlock, actsByItself, skillLevel, WAR_MACHINES, seesHazard, autoAction } from "@heroes/core";
-import { onLayout, relayout, phoneSized, screenSize } from "../ui/screen.ts";
-import { AnimatedSprite, type Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
+import { BATTLEFIELDS, COMBAT_SPELLS, isPositive, SPELL, type SpellInfo, castable, affectsNoOne, HOTA_ARTIFACTS, mastery, battleSchoolLevel, spellCost, spellEstimate, type BattleAction, type BattleEvent, type BattleState, type Unit, activeUnit, alive, effectOf, stats, unitAt, unitHexes, upcoming, controlSide, needsAim, creatureSpellAt, surrenderCost, HIT_AND_RUN, fleeBlock, actsByItself, autoAction } from "@heroes/core";
+import { onLayout, padBand, relayout, phoneSized, screenSize } from "../ui/screen.ts";
+import { type Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
 import { GameText, WHITE, loadFonts } from "../text.ts";
 import { packLines, resolveText, englishLine } from "../ui/gameText.ts";
 import { gameTexts } from "../ui/highScores.ts";
 import { Modals } from "../ui/modals.ts";
 import { YES_NO, messageBox } from "../ui/dialogs.ts";
-import { textButton } from "../ui/kit.ts";
-import { undoWords } from "./undoWords.ts";
-import { menuPicture, undoPicture } from "./touchLayout.ts";
+import { BattleUndo } from "./undo.ts";
 import { battleLogWindow } from "./logWindow.ts";
 import type { UndoMove } from "@heroes/server";
 import { spellbookWindow } from "../ui/spellbook.ts";
 import { BattleClock } from "./anim/clock.ts";
-import * as pace from "./anim/pace.ts";
 import { creaturePortrait, loadDef, loadImage, loadPng, opaqueBox } from "../assets.ts";
-import { playMusicAfter, preloadSounds } from "../audio.ts";
-import { actionOf } from "./intent.ts";
+import { playMusicAfter } from "../audio.ts";
+import { actionOf, tacticsHead } from "./intent.ts";
 import { BAR_Y, CREATURE_ANCHOR, SCREEN_W, cellOrigin, hexAtPoint, hexCenter, CROP_X, CROP_W, cropForSiege, depthOf } from "./layout.ts";
 import { SiegeView } from "./siegeView.ts";
 import { attackTime, walkTime } from "./walkTimes.ts";
 import { drawCreatureInfo } from "./creatureInfo.ts";
+import { drawHazardArt, obstacleSprites, preloadBattleSounds } from "./fieldArt.ts";
 import { BattleFx } from "./fx.ts";
 import { groupBlows } from "./blows.ts";
-import { BattleTouch, type Blow, type TurnCard, uprightFieldTop } from "./touchLayout.ts";
+import { BattleTouch, type Blow, type TurnCard } from "./touchLayout.ts";
+import { uprightFieldTop } from "./touchUpright.ts";
 import { queueCell } from "./queueCell.ts";
 import { battleOptionsWindow } from "./options.ts";
 import { fast, setQuick } from "../speed.ts";
@@ -47,6 +49,7 @@ import { loadData } from "../gameData.ts";
 import { Anim, UnitSprite } from "./unitSprite.ts";
 import { loadCursors } from "../cursors.ts";
 import { has, lang, tr, said, fallback, fmt, NONE, type Text } from "../i18n/index.ts";
+import { localizeCreatures } from "../i18n/creatures.ts";
 import { steadyTick, wake } from "../ui/frameRate.ts";
 import { PLAYER_RGB as FLAG_RGB } from "../map/minimap.ts";
 
@@ -56,8 +59,8 @@ const BACKGROUNDS = ["cmbkgrmt.pcx", "cmbkgrtr.pcx", "cmbkdrmt.pcx", "cmbksnmt.p
 const STUCK_MS = 15000;
 
 /** Draws a battle and turns pointer input into actions. Pure view: the server owns the state. */
-/** Set once a player has been told about Undo (tellUndo). */
-const UNDO_TOLD = "heroes.undoTold";
+/** How far forward the left First Aid Tent stands upright (anchorFor). */
+const TENT_FORWARD = 20;
 
 export class BattleView {
   readonly input = new BattleInput(this);
@@ -67,6 +70,8 @@ export class BattleView {
   readonly texts = new BattleTexts(this);
   readonly info = new BattleInfo(this);
   readonly heroes = new BattleHeroes(this);
+  /** Undo (an addition: EXTRAS battleUndo): the decision to take back, asking first, the word about it. */
+  readonly undoing = new BattleUndo(this);
 
   readonly root = new Container();
   /**
@@ -102,7 +107,7 @@ export class BattleView {
   /** The stacks' count boxes, above every creature (never covered, as in the original). */
   private readonly counts = new Container();
   /** A gold arrow over the stack waiting for orders (touch screens: the outline alone didn't say whose turn it is). */
-  readonly turnArrow = new Graphics().poly([-11, 0, 11, 0, 0, 15]).fill(0xffd34a).stroke({ color: 0x000000, width: 2 });
+  readonly turnArrow = new Graphics().poly([-11, 0, 11, 0, 0, 15]).fill(AIM).stroke({ color: 0x000000, width: 2 });
   arrowOf: number | null = null;
   readonly siege = new SiegeView(this.obstaclesBack, this.unitsLayer, this.clock);
   /** The tower archers' creature (DEF and missile) in a siege. */
@@ -177,6 +182,10 @@ export class BattleView {
     if (import.meta.env.DEV) (window as unknown as { __battle: BattleView }).__battle = this;
     // The heroes over the grid and the shades, under the stacks (VCMI's BattleRenderer: they stand on the field with
     // the stacks, not on its picture; the grid ran over a hero on horseback, the owner 2026-10-26).
+    // The shade as one picture: each shaded hex is a sprite of its own, and the renderer rounds every sprite to the
+    // screen's pixels by itself (roundPixels), so on a field scaled a little off a whole number neighbouring rows parted
+    // or overlapped by a pixel (2026-11-09 23:09). One picture is rounded once.
+    this.shade.cacheAsTexture({ antialias: false });
     this.field.addChild(this.bg, this.obstaclesBack, this.hazardsLayer, this.grid, this.shade, this.aim.spellShade, this.hover, this.queueMark, this.heroes.layer, this.corpses, this.unitsLayer, this.counts, this.turnArrow, this.queueLayer);
     this.root.addChild(this.field, this.barLayer, this.touch.layer, this.info.stackPanel, this.clip);
     this.root.mask = this.clip;
@@ -203,7 +212,10 @@ export class BattleView {
       // A narrow sideways phone: the field right of a wider left-hand column, smaller to clear the
       // navigation bar; one-handed, under the page's buttons (touchLayout.ts fieldScale).
       const top = up ? 0 : this.touch.fieldTop();
-      this.root.position.set(up ? -CROP_X * k : this.touch.fieldX(), up ? uprightFieldTop() : screenSize.oy + top);
+      // (A controller's band: the battle from the top, the band a strip under its bar, padStrip.)
+      const band = up || screenSize.touch ? 0 : padBand();
+      this.root.position.set(up ? -CROP_X * k : this.touch.fieldX(), up ? uprightFieldTop() : band ? 0 : screenSize.oy + top);
+      this.padStrip(band ? screenSize.h - 600 : 0);
       // Upright the page's own buttons are in the battle's row and Menu (touchLayout.ts layoutUpright).
       this.bar.ownButtons();
       this.touch.layer.scale.set(1 / k);
@@ -211,6 +223,8 @@ export class BattleView {
       this.touch.layer.position.set(up ? CROP_X : 0, -top / k);
       this.touch.fieldK = k;
       this.placeGround();
+      // (The left tent's spot depends on the layout: anchorFor.)
+      for (const u of this.state?.units ?? []) if (u.machine === "tent") this.sprites.get(u.id)?.position.copyFrom(this.anchorFor(u));
     });
     // The touchpad tutorial's demo: the field as it stands, without the touch layer, cropped as on the screen.
     this.touch.fieldShot = () => {
@@ -335,6 +349,31 @@ export class BattleView {
    * Under the battle's root, at the stage (the root's mask keeps its own pieces to the field and the rooms).
    */
   readonly ground = new TilingSprite({ texture: Texture.EMPTY, width: 1, height: 1 });
+  /**
+   * A controller's strip under the bar (2026-11-17, room for the glyphs, pad/): a console box as wide as the battle; the glyphs sit in it under what they press (map/padKeys.ts "battle: strip ...").
+   */
+  private strip: Container | null = null;
+  private padStrip(band: number) {
+    if (!band) return void (this.strip && (this.strip.visible = false));
+    // (Laid out before the root is on the stage: again once it is.)
+    if (!this.root.parent) return void requestAnimationFrame(() => !this.root.destroyed && this.padStrip(band));
+    if (!this.strip) {
+      const s = (this.strip = new Container());
+      s.label = "panel: controller strip";
+      // (Beside the root, not in it: the root's mask keeps its pieces to the field and the bar.)
+      this.root.parent?.addChild(s);
+      this.root.on("destroyed", () => s.destroy({ children: true }));
+      // (The console's box, as every room round the field: windowParts' consoleBox, the windows' leather inside.)
+      void Promise.all([loadImage("cbar.pcx"), loadImage("diboxbck.pcx").catch(() => null)]).then(([bar, ground]) => {
+        if (!s.destroyed) s.addChild(consoleBox(cut(bar, CBAR.parts.console), SCREEN_W, band, ground));
+      });
+    }
+    this.strip.visible = true;
+    if (!this.strip.parent && this.root.parent) this.root.parent.addChild(this.strip);
+    this.strip.scale.set(this.root.scale.x);
+    this.strip.position.set(this.root.x, this.root.y + 600 * this.root.scale.y);
+  }
+
   placeGround() {
     const parent = this.root.parent;
     const g = this.ground;
@@ -414,6 +453,8 @@ export class BattleView {
   onResultClosed: (() => void) | null = null;
   /** HotA's Restart in a quick combat's results window (single player): the battle again, by hand. */
   onRestart: (() => void) | null = null;
+  /** The game server keeps this battle's start, so HotA's Restart can be offered after a quick combat. */
+  canRestart = false;
   /** This battle went to quick combat. */
   foughtQuick = false;
   /** Called once the view has caught up with a server update (after its animations). */
@@ -441,11 +482,12 @@ export class BattleView {
    * `undo`: the server has a decision to take back (EXTRAS battleUndo); `rewound`: the battle went back to before
    * one (an undo), drawn afresh from the state, as a battle opening (stacks back to life, walls standing again...).
    */
-  update(state: BattleState, events: BattleEvent[], o: { undo?: UndoMove; rewound?: boolean } = {}) {
-    this.undoMove = o.undo ?? null;
+  update(state: BattleState, events: BattleEvent[], o: { undo?: UndoMove; rewound?: boolean; canRestart?: boolean } = {}) {
+    this.undoing.move = o.undo ?? null;
+    if (o.canRestart !== undefined) this.canRestart = o.canRestart;
     if (o.rewound && this.state) {
       this.reset();
-      this.undone = true;
+      this.undoing.rewound();
     }
     this.sentAt = null;
     // Auto combat on our side: the animations may run faster (settings' fastAuto).
@@ -456,15 +498,7 @@ export class BattleView {
 
   /** Background and obstacles come from the battle state. */
   private async setupField(s: BattleState) {
-    // Fetch every creature sound up front so blows aren't silent while they load.
-    // (Only what each has: no sound prefix, no sounds; a shot only for shooters; the war machines
-    // never step, strike or defend, and the game has only their wince, death and shot.)
-    const machines = new Set(Object.values(WAR_MACHINES).map((m) => m.creature));
-    preloadSounds(
-      Object.entries(s.creatures).flatMap(([id, c]) =>
-        c.sound ? [...(machines.has(+id) ? ["WNCE", "KILL"] : ["ATTK", "MOVE", "WNCE", "KILL", "DFND"]), ...(c.shots > 0 ? ["SHOT"] : [])].map((k) => c.sound + k) : [],
-      ),
-    );
+    preloadBattleSounds(s);
     // A stack's popup (held finger, right button) loads its frame, morale / luck pictures and each
     // side's backdrop the first time: drawn once off screen a little later, so the first hold shows at once
     // (on a phone it took seconds, the finger already lifted).
@@ -497,45 +531,7 @@ export class BattleView {
   /** The field's obstacles (big cliffs, rocks, trees...), and no grid where they stand. */
   private async drawObstacles(s: BattleState) {
     this.obstaclesDrawn = JSON.stringify(s.obstacles ?? []);
-    const picture = (name: string, key = false) => (name.endsWith(".png") ? loadPng(name, key) : loadImage(name));
-    const back: Sprite[] = [];
-    const front: Sprite[] = [];
-    // (A foreground obstacle stands in its row, as VCMI's BattleRenderer draws it: over the creatures of its own row
-    // and those behind, under the ones in front, not over every creature: the owner 2026-10-27, bones over a Wight below.)
-    const rowOf = new Map<Sprite, number>();
-    for (const p of s.obstacles ?? []) {
-      const o = obstacleType(p.type);
-      if (!o) continue;
-      try {
-        if (o.absolute) {
-          // Big cliffs: one image placed at fixed screen coordinates (stored in width/height).
-          const img = new Sprite(await picture(o.art, true));
-          img.position.set(o.width, o.height);
-          back.push(img);
-          continue;
-        }
-        const frames = (await loadDef(o.art)).get(0) ?? [];
-        const f = frames[0];
-        if (!f) continue;
-        const cell = cellOrigin(p.pos);
-        let offset = f.fullHeight % 42;
-        if (o.blocked[0] < 0 || offset > 37) offset -= 42;
-        const [x, y] = [cell.x, cell.y + 42 - f.fullHeight + offset];
-        // Animated as the original (fiery fields, clover, pools...): 20 frames a second (VCMI's getObstaclesSpeed).
-        const img = new AnimatedSprite(frames.map((fr) => fr.texture));
-        const place = (i: number) => img.position.set(x + frames[i].x, y + frames[i].y);
-        place(0);
-        if (frames.length > 1) {
-          img.onFrameChange = place;
-          img.animationSpeed = pace.OBSTACLE_FPS / 60;
-          img.play();
-        }
-        (o.foreground ? front : back).push(img);
-        rowOf.set(img, hexRow(p.pos));
-      } catch {
-        // Missing obstacle art shouldn't stop the battle.
-      }
-    }
+    const { back, front, rowOf } = await obstacleSprites(s);
     if (this.root.destroyed) return;
     this.fieldObstacles.removeChildren().forEach((c) => c.destroy());
     for (const c of this.unitsLayer.children.filter((c) => c.label === "obstacle: foreground")) c.destroy();
@@ -585,12 +581,17 @@ export class BattleView {
       }
       const fresh = !this.state;
       this.state = structuredClone(state);
+      // The creatures' names in the page's language, whatever the game server named them in (a game begun in another
+      // language, the language switched since: English names in a Polish battle, the owner's note 2026-11-07).
+      localizeCreatures(this.state.creatures, lang());
       if (fresh && cropForSiege(!!state.siege)) relayout();
       // A new battle appears whole: field, heroes and every stack ready before it's shown.
       if (fresh) this.root.visible = false;
       if (fresh) preloadResultVideos();
       // A town's defenders get their own films (held, lost).
       if (fresh && state.siege && this.mine(1)) preloadResultVideos(["defendall", "defendloop", "losecstl", "losecslp"]);
+      // The computer's Tactics: its moved stacks first drawn where they stood, then walked over (showComputerTactics).
+      if (fresh && !this.quickStart) this.tacticsWalks = this.holdComputerTactics(this.state);
       if (fresh) await this.setupField(this.state);
       else if (JSON.stringify(this.state.obstacles ?? []) !== this.obstaclesDrawn) await this.drawObstacles(this.state);
       await this.syncSprites();
@@ -602,9 +603,13 @@ export class BattleView {
       }
       // The opening jingle plays out before the first move (not in a quick combat).
       if (fresh && !this.quickStart) await this.opening;
+      if (fresh && !this.quickStart) await this.showComputerTactics();
       if (gen !== this.generation) return;
       // System Options' Quick Combat: the computer fights it from the first state on.
       if (fresh && this.quickStart) (this.quickStart = false), this.quickCombat();
+      // A battle first seen already over (a game reloaded after the last blow, before its results: a player's note
+      // 2026-11-06 13:09, the screen stood still with nobody left on the other side): its ending and results now.
+      if (fresh && state.winner !== null) await this.anim.animate({ e: "end", winner: state.winner }, this.state, []);
       await this.drawHazards(this.state);
       if (gen !== this.generation) return;
       await this.refreshQueue();
@@ -612,14 +617,42 @@ export class BattleView {
     }
     this.animating = false;
     this.refreshQueue();
-    if (this.undone && this.state) (this.undone = false), this.setHint(tr("The last move is undone"));
-    // The first battle with Undo there: a word about it, once (2026-11-02: players coming back wouldn't know).
-    if (this.awaitingMe && this.undoOffered()) void this.tellUndo();
+    this.undoing.drawn();
     // A finger's look at a stack lasts until the battle moves on: then whose turn it is again.
     if (this.input.peek) (this.input.peek = false), (this.pointer = { x: -1, y: -1 });
     this.aim.refreshShade();
     this.aim.refreshHover();
     this.autoPlay();
+  }
+
+  /**
+   * The computer's Tactics, seen: each stack it moved starts where it stood and walks (or flies) over to its place,
+   * one after another, as a player's own arranging would look (the rules placed them already; `tacticsFrom`).
+   */
+  private tacticsWalks: { unit: number; from: number; to: number }[] = [];
+  private tacticsShown: BattleState["id"] | null = null;
+
+  /** The stacks the computer's Tactics moved, put back where they stood (the battle's first picture), to walk over. */
+  private holdComputerTactics(s: BattleState): { unit: number; from: number; to: number }[] {
+    // (Once a battle: an undo back into the first round draws it afresh, already arranged.)
+    if (s.round > 1 || this.tacticsShown === s.id) return [];
+    this.tacticsShown = s.id;
+    const moved = s.units.filter((u) => u.tacticsFrom !== undefined && u.tacticsFrom !== u.pos && u.pos >= 0 && u.count > 0 && !u.acted);
+    for (const u of moved) [u.pos, u.tacticsFrom] = [u.tacticsFrom!, u.pos];
+    return moved.map((u) => ({ unit: u.id, from: u.pos, to: u.tacticsFrom! }));
+  }
+
+  private async showComputerTactics() {
+    const s = this.state;
+    const walks = this.tacticsWalks;
+    this.tacticsWalks = [];
+    if (!s || !walks.length) return;
+    for (const w of walks) {
+      await this.anim.animate({ e: "move", unit: w.unit, path: [w.from, w.to], fly: true }, s);
+      // Where the rules put it (held back for the walk above).
+      Object.assign(s.units[w.unit], { pos: w.to, tacticsFrom: w.from });
+    }
+    this.anim.faceHome();
   }
 
   reset() {
@@ -664,6 +697,11 @@ export class BattleView {
     return !!this.myActive() || this.myTactics();
   }
 
+  /** The colour of the player on our side (the windows' frames; the attacker's when watching). */
+  myOwner(): number {
+    return this.state?.sides[[0, 1].find((x) => this.mine(x)) ?? 0]?.owner ?? 0;
+  }
+
   myActive(): Unit | undefined {
     if (!this.state || this.animating) return undefined;
     if (this.sentAt && this.sentAt.key === this.turnKey() && performance.now() - this.sentAt.at < 3000) return undefined;
@@ -685,21 +723,34 @@ export class BattleView {
     }
     const hexes = unitHexes(this.state, u, head);
     // Wide creatures are drawn from their rear hex, which swaps when they turn around.
-    return hexCenter(turned ? hexes[0] : hexes[hexes.length - 1]);
+    const at = hexCenter(turned ? hexes[0] : hexes[hexes.length - 1]);
+    // Upright the cut field's left edge halved the left First Aid Tent: it stands a little forward, over the next hex's
+    // edge (2026-11-07).
+    return screenSize.portrait && u.machine === "tent" && u.side === 0 ? { x: at.x + TENT_FORWARD, y: at.y } : at;
   }
 
   async syncSprites() {
     const s = this.state!;
     const defOf = (u: Unit) => (u.machine === "tower" && this.towerArt ? this.towerArt.def : stats(s, u).def);
     // All the art at once (not one stack after another).
-    const [countBg] = await Promise.all([loadImage("cmnumwin.pcx"), ...s.units.filter((u) => !this.sprites.has(u.id)).map((u) => loadDef(defOf(u)).catch(() => null))]);
+    const [countBg] = await Promise.all([loadImage("cmnumwin.pcx"), ...s.units.filter((u) => this.sprites.get(u.id)?.creature !== u.creature).map((u) => loadDef(defOf(u)).catch(() => null))]);
     for (const u of s.units) {
       if (this.state !== s) return; // reset while loading art
       let sp = this.sprites.get(u.id);
+      // A stack that became another creature (Pit Lords' Demons rise from a fallen stack of theirs): its old picture goes
+      // and the new creature's comes, standing. (2026-11-19T19-20-49: the raise was cast, and the corpse stayed
+      // a dead Pit Lord on the screen, so it looked as if no Demons came.)
+      if (sp && sp.creature !== u.creature) {
+        sp.countBox.destroy();
+        sp.destroy({ children: true });
+        this.sprites.delete(u.id);
+        sp = undefined;
+      }
       if (!sp) {
         const frames = await loadDef(defOf(u));
         if (this.state !== s) return;
         sp = new UnitSprite(frames, u.side === 1, new Sprite(countBg));
+        sp.creature = u.creature;
         sp.label = `stack: ${u.id} ${s.creatures[u.creature]?.name ?? u.creature} (${u.side ? "right" : "left"})`;
         sp.clock = this.clock;
         this.sprites.set(u.id, sp);
@@ -717,7 +768,7 @@ export class BattleView {
       // (A stack turned to face a blow stays where it stands until it turns home: faceHome.)
       const p = this.anchorFor(u, u.pos, !u.machine && sp.facingLeft !== (u.side === 1));
       sp.position.set(p.x, p.y);
-      sp.setCount(u.count);
+      sp.setCount(u.count, u.firstHp / Math.max(1, stats(s, u).hp));
       if (u.machine) sp.countBox.visible = false;
       // Sacrificed: gone without a corpse.
       if (u.sacrificed) {
@@ -796,53 +847,24 @@ export class BattleView {
    * C15SPE0...), as VCMI's obstacle "appearAnimation"; every frame sits at its own offset on the DEF's canvas.
    */
   private async drawHazards(s: BattleState) {
-    this.hazardsLayer.removeChildren().forEach((c) => c.destroy());
+    // (Drawn aside and put on the field whole, the last asked for winning: a drawing still loading its pictures when
+    // the next one began used to add them after it, a mine already gone among them.)
+    const gen = ++this.hazardsGen;
     const mySide = [0, 1].find((side) => this.mine(side));
-    const before = this.hazardsShown;
     const shown = new Set<string>();
+    const drawn = new Container();
+    await drawHazardArt(drawn, s, mySide, this.hazardsShown, shown);
+    if (gen !== this.hazardsGen || this.hazardsLayer.destroyed) return drawn.destroy({ children: true });
     this.hazardsShown = shown;
-    for (const z of s.hazards ?? []) {
-      // (Hidden from the enemy until stepped on; the Lodestar shows them to a side with Cove creatures.)
-      if (!seesHazard(s, mySide, z)) continue;
-      const key = `${z.kind}:${z.hexes.join(",")}`;
-      shown.add(key);
-      const big = z.hexes.length > 2;
-      // [loop, appear]: the force field's four shapes (/ \ > <) by side and size; "\" has no appearing DEF of its own.
-      const [def, appearDef] =
-        z.kind === "quicksand" ? ["c17spe1", "c17spe0"] : z.kind === "mine" ? ["c09spf1", "c09spf0"] : z.kind === "fireWall" ? ["c07spf61", "c07spf60"] : z.side === 0 ? (big ? ["c15spe10", "c15spe9"] : ["c15spe1", "c15spe0"]) : big ? ["c15spe7", "c15spe6"] : ["c15spe4", undefined];
-      const frames = (await loadDef(`${def}.def`).catch(() => null))?.get(0) ?? [];
-      if (!frames.length) continue;
-      const fresh = !!before && !before.has(key) && appearDef ? ((await loadDef(`${appearDef}.def`).catch(() => null))?.get(0) ?? []) : [];
-      // A force field is one picture standing on its lowest hex; the others repeat on every hex.
-      const hexes = z.kind === "forceField" ? [z.hexes[0]] : z.hexes;
-      for (const h of hexes) {
-        const o = cellOrigin(h);
-        // The DEF's canvas stands on the hex's bottom edge (quicksand half a hex higher, on the hex's middle).
-        const top = o.y + 42 - frames[0].fullHeight + (z.kind === "quicksand" ? -42 + 21 : 0);
-        const play = (list: typeof frames, loop: boolean) => {
-          const sp = new AnimatedSprite(list.map((f) => f.texture));
-          const place = (i: number) => sp.position.set(o.x + list[i].x, top + list[i].y);
-          place(0);
-          sp.onFrameChange = place;
-          // Obstacles' 20 frames a second whatever the speed (VCMI's getObstaclesSpeed); they ran at 9.
-          sp.animationSpeed = pace.OBSTACLE_FPS / 60;
-          sp.loop = loop;
-          sp.play();
-          this.hazardsLayer.addChild(sp);
-          return sp;
-        };
-        if (!fresh.length) play(frames, true);
-        else {
-          const appear = play(fresh, false);
-          // Then the loop, unless the field was redrawn meanwhile.
-          appear.onComplete = () => {
-            if (appear.destroyed) return;
-            appear.destroy();
-            play(frames, true);
-          };
-        }
-      }
-    }
+    this.hazardsLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    this.hazardsLayer.addChild(drawn);
+  }
+  private hazardsGen = 0;
+
+  /** A field spell's picture on `hex` taken off at once (a mine as it blows up; the next drawing has it gone anyway). */
+  hazardGone(kind: string, hex: number) {
+    const drawn = this.hazardsLayer.children[0];
+    for (const c of [...(drawn?.children ?? [])]) if (c.label === `hazard: ${kind} ${hex}`) c.destroy();
   }
 
   private async refreshQueue() {
@@ -852,8 +874,9 @@ export class BattleView {
     // Centred between the two heroes' corners.
     const shown = upcoming(s, 15);
     const textures = await Promise.all(shown.map(({ unit }) => creaturePortrait(stats(s, s.units[unit]), "small")));
-    // The phone's list: the next eight that act (the Ammo Cart and the First Aid Tent take up rows and act by themselves).
-    const listed = shown.map((x, i) => ({ ...x, tex: textures[i] })).slice(screenSize.portrait ? 0 : 1).filter(({ unit }) => s.units[unit].machine !== "cart" && s.units[unit].machine !== "tent");
+    // The phone's list: the next eight that act (not the Ammo Cart, which never takes a turn; the First Aid Tent does, and
+    // is ours to aim when its turn comes: the owner's note 2026-11-04 22:21, "put tent in the queue").
+    const listed = shown.map((x, i) => ({ ...x, tex: textures[i] })).slice(screenSize.portrait ? 0 : 1).filter(({ unit }) => s.units[unit].machine !== "cart");
     this.touch.setQueue((screenSize.portrait ? listed.slice(0, 15) : phoneSized() ? [] : listed.slice(0, 8)).map(({ unit, nextRound, tex }) => ({ unit: s.units[unit].id, creature: stats(s, s.units[unit]), count: s.units[unit].count, side: s.units[unit].side as 0 | 1, flag: this.flagOf(s, s.units[unit].side), nextRound, portrait: tex ?? null })));
     this.queueSlots = [];
     // Upright, the touch layer draws it in its own band; phones sideways: this strip, the first (the stack to move) a size up.
@@ -931,9 +954,8 @@ export class BattleView {
   async openLog() {
     const s = this.state;
     if (!s || this.modals.open) return;
-    const owner = s.sides[[0, 1].find((x) => this.mine(x)) ?? 0]?.owner ?? 0;
     const rows = s.log.map((e) => ({ text: this.texts.logLine(e), round: typeof e === "object" && e.t === 412 }));
-    await battleLogWindow(this.modals, rows, owner);
+    await battleLogWindow(this.modals, rows, this.myOwner());
   }
   private cardKey = "";
 
@@ -953,98 +975,9 @@ export class BattleView {
 
   /** The original's combat options window, coloured for the player on our side (with Undo: EXTRAS battleUndo). */
   openOptions() {
-    const side = [0, 1].find((x) => this.mine(x)) ?? 0;
-    const undo = this.undoOffered() ? { can: this.undoable(), run: () => void this.undo() } : undefined;
-    return battleOptionsWindow(this.modals, this.state?.sides[side]?.owner ?? 0, (text) => this.setHint(text), undo);
+    const undo = this.undoing.offered() ? { can: this.undoing.able(), run: () => void this.undoing.take() } : undefined;
+    return battleOptionsWindow(this.modals, this.myOwner(), (text) => this.setHint(text), undo);
   }
-
-  // ---- undo (an addition: EXTRAS battleUndo) ----------------------------------
-
-  /** The decision of this battle the server would take back (its last update said so), or none. */
-  undoMove: UndoMove | null = null;
-  /** Asks the server to take the last decision back (set by the screen that opened the battle; none when watching). */
-  onUndo: (() => void) | null = null;
-  /** The battle has just been taken back: said in the log once it is drawn again. */
-  private undone = false;
-
-  /** Is Undo offered here at all (the switch on, a game that can take it)? */
-  undoOffered(): boolean {
-    return extra("battleUndo") && !!this.onUndo;
-  }
-
-  /** Can the last decision be taken back now (one kept, the battle on)? */
-  undoable(): boolean {
-    return this.undoOffered() && !!this.undoMove && !!this.state && this.state.winner === null && !this.result;
-  }
-
-  /**
-   * The battle back to just before the last decision a player made (a misclick on a trackpad: the owner 2026-11-02). Two
-   * players in the battle: the other one is asked first. False when there is nothing to take back.
-   */
-  undo(): boolean {
-    if (!this.undoable()) return false;
-    if (this.casting) this.cancelCasting();
-    this.input.dropAiming();
-    void this.askUndo();
-    return true;
-  }
-
-  /** "Undo the last move? Pikemen attacked the Goblins": asked first (a second misclick shouldn't undo a good move). */
-  private async askUndo() {
-    const s = this.state!;
-    const move = this.undoMove!;
-    const owner = this.state?.sides[[0, 1].find((x) => this.mine(x)) ?? 0]?.owner ?? 0;
-    const a = await messageBox(this.modals, fmt`${tr("Undo the last move?")}\n\n${undoWords(s, move)}`, owner, { buttons: YES_NO });
-    // (The battle moved on while asking: that move is the one to take back now, asked again.)
-    if (a !== "yes" || this.undoMove !== move || !this.undoable()) return;
-    this.onUndo!();
-    // Two players at two screens: the other one agrees first.
-    const shared = this.viewer !== undefined && s.sides.every((x) => x.controller === "human" && x.owner !== undefined && x.owner >= 0);
-    this.setHint(shared ? tr("Asked the other player to agree to undo the last move") : tr("Undoing the last move..."));
-  }
-
-  /** Once on this device: what Undo is and where (the first battle where it's offered, at our first turn). */
-  private async tellUndo() {
-    if (BattleView.undoTold) return;
-    BattleView.undoTold = true;
-    // (After any window that's up, the touchpad's tips say: never two at once.)
-    while (this.modals.open && !this.root.destroyed) await new Promise((r) => setTimeout(r, 400));
-    if (this.root.destroyed) return;
-    try {
-      if (localStorage.getItem(UNDO_TOLD)) return;
-      localStorage.setItem(UNDO_TOLD, "1");
-    } catch {
-      return;
-    }
-    const owner = this.state?.sides[[0, 1].find((x) => this.mine(x)) ?? 0]?.owner ?? 0;
-    // Only where it is and what it looks like (2026-11-02 19:26: not the whole flow): the two buttons to press, pictured.
-    const menu = !!this.touch.menu?.visible && this.touch.layer.visible;
-    const tiles = menu ? await menuPicture() : null;
-    const tilesTexture = tiles ? this.app.renderer.generateTexture({ target: tiles, resolution: 2 }) : null;
-    tiles?.destroy({ children: true });
-    const options = tilesTexture ?? (await loadDef("icm003.def").catch(() => null))?.get(0)?.[0]?.texture;
-    const undo = menu ? await undoPicture() : await textButton(tr("Undo"), 80, 25, () => {}, "medfont");
-    // The way there as one picture (2026-11-03 10:27): the first button, the original's gold arrow, the second.
-    const path = new Container();
-    const first = options ? new Sprite(options) : null;
-    const arrowTexture = (await loadDef("adoprta.def").catch(() => null))?.get(0)?.[0]?.texture ?? null;
-    const arrow = arrowTexture ? new Sprite(arrowTexture) : null;
-    let x = 0;
-    for (const piece of [first, arrow, undo]) if (piece) (piece.x = x), (x += piece.width + 10), path.addChild(piece);
-    const h = Math.max(...path.children.map((c) => c.height));
-    for (const c of path.children) c.y = Math.round((h - c.height) / 2);
-    const undoTexture = this.app.renderer.generateTexture({ target: path, resolution: 2 });
-    path.destroy({ children: true });
-    const caption = options ? fmt`${menu ? tr("Menu") : tr("Combat Options")} > ${tr("Undo")}` : tr("Undo");
-    const components = [{ texture: undoTexture, caption }];
-    // The owner's tone (2026-11-03 10:27): a slip is normal, here is the way back.
-    const text = menu ? tr("Finger slipped? Don't worry: you can take back your last move any time with Undo.") : tr("Mouse slipped, or the touchpad had a hiccup? Don't worry: you can take back your last move any time with Undo (or Ctrl+Z).");
-    await messageBox(this.modals, fmt`{${tr("Mistake?")}}\n\n${text}`, owner, { components });
-    undoTexture.destroy(true);
-    tilesTexture?.destroy(true);
-  }
-  /** (Asked once a page: the storage can be read only once it's there.) */
-  private static undoTold = false;
 
   /** The original spellbook; picking a castable spell starts aiming. `pick`: a spell hotkey's spell, cast without the book. */
   openSpellbook(pick?: number) {
@@ -1078,7 +1011,7 @@ export class BattleView {
       isCombat: (sp) => sp.id >= 10,
       cost: (sp) => spellCost(s, u.side, sp),
       mastery: (sp) => mastery(s, u.side, sp),
-      schoolLevel: (_sp, sc) => skillLevel(hero.skills, `${sc}Magic`),
+      schoolLevel: (_sp, sc) => battleSchoolLevel(s, u.side, sc),
       wrongKind: (sp) => sp.id < 10,
       blocked: (sp) => (sp.id < 10 ? tr("That spell can only be cast on the adventure map.") : !COMBAT_SPELLS[sp.id] ? tr("That spell isn't in the game yet.") : ready.some((r) => r.id === sp.id) ? null : this.texts.blockedText(s, sp, hero.name) ?? (affectsNoOne(s, controlSide(u), sp) ? this.texts.line(185).trim() : null) ?? this.texts.line(206, spellCost(s, u.side, sp), hero.mana ?? 0).trim()),
       describe: (sp) => {
@@ -1120,7 +1053,7 @@ export class BattleView {
     }
     // The original's lines: the enemy hero names the price; retreating just asks.
     const cost = surrenderCost(s, side);
-    const enemy = s.sides[1 - side].hero?.name ?? s.sides[1 - side].name;
+    const enemy = sideName(s, (1 - side) as 0 | 1);
     let k = 0;
     const args = [enemy, cost];
     const text = surrender ? said((t[32] ?? englishLine("genrltxt", 32)).replace(/%[sd]/g, () => String(args[k++]))) : (t[28] ?? englishLine("genrltxt", 28));
@@ -1191,8 +1124,8 @@ export class BattleView {
       const s = this.state;
       const at = unitAt(s, hex);
       if (at && at.side === s.tactics!.side && !at.machine) this.tacticSel = at;
-      else if (this.tacticSel && tacticsSpot(s, this.tacticSel, hex)) {
-        this.sendAction({ type: "tacticMove", unit: this.tacticSel.id, to: hex });
+      else if (this.tacticSel && tacticsHead(s, this.tacticSel, hex) >= 0) {
+        this.sendAction({ type: "tacticMove", unit: this.tacticSel.id, to: tacticsHead(s, this.tacticSel, hex) });
         // The next stack is picked at once (VCMI's endAction: tacticNextStack(stack)).
         this.nextTacticUnit();
       }
@@ -1208,9 +1141,15 @@ export class BattleView {
     }
     const u = this.myActive();
     const i = this.aim.intent;
+    // A click on a stack there is nothing to do to (the question mark cursor) opens its window, which stays until the
+    // next click, as the original's (2026-11-17: the held right button's one "closes by itself", no time to read
+    // its morale). Not the click that has just closed one.
+    const looked = !i && !this.casting && !this.animating && !screenSize.touch ? this.aim.looked : null;
+    if (looked && alive(looked) && performance.now() - this.info.closedAt > 250) return void this.info.showInfo(looked);
     if (!u || !i) return void logPlay(`battle: a press did nothing (${!u ? this.input.whyIdle() || "none of ours is up" : `nothing to do at hex ${hex}`})`);
     this.aim.clearHover();
     this.shade.removeChildren().forEach((c) => c.destroy());
+    this.shade.updateCacheTexture();
     if (i.kind === "creatureCast") {
       // Jotunns' Teleport: the ally is chosen; now where it goes (as the hero's Teleport).
       const s = this.state!;

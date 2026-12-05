@@ -9,7 +9,8 @@ import type { H3Map, H3Save, SaveHero } from "@heroes/formats";
 import { type GameData, boatIfAtSea, createAdventure, isInteractive, makeHero, tavernOffer } from "./create.ts";
 import { MACHINE_SLOT, SLOT, SPELLBOOK_ARTIFACT, equipArtifact, initEquipment } from "./artifacts.ts";
 import { maxMovement } from "./movement.ts";
-import { initialTown, townInfo } from "./town.ts";
+import { initialTown } from "./town.ts";
+import { townInfo } from "./buildings.ts";
 import { type AdventureState, type Hero, Obj } from "./types.ts";
 import { type World, maskTiles, revealOwned } from "./world.ts";
 

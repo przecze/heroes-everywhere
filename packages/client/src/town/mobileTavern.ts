@@ -5,17 +5,20 @@
 // over Recruit (TPTAV01) between the Thieves' Guild (TPTAV02) and Cancel. A tap on Recruit when no hero can be hired
 // says why. Upright one of phoneWindow's sheets, top to bottom; sideways the film and the rumour at one side, the heroes
 // and the buy at the thumb's (one-handed: that side; else the right).
-import { FRAME_PAD as P, SHEET_IN, SHEET_NAME, SHEET_TEXT, SPLIT, fitSheet, placeSideways, sidewaysScale, splitLine } from "../ui/blocks/phoneWindow.ts";
+import { PICKED } from "../ui/blocks/palette.ts";
+import { SHEET_IN, SHEET_NAME, SHEET_TEXT, SPLIT, fitSheet, placeSideways, sidewaysScale, splitLine } from "../ui/blocks/phoneWindow.ts";
+import { FRAME_PAD as P } from "../ui/blocks/phoneFrames.ts";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { loadDef, heroPortrait } from "../assets.ts";
 import { DefButton, label } from "../ui/kit.ts";
 import { type Modals } from "../ui/modals.ts";
-import { messageBox } from "../ui/dialogs.ts";
+import { messageBox, explain } from "../ui/dialogs.ts";
 import { bigText, openPage } from "../ui/mobilePage.ts";
 import { oneHand, screenSize } from "../ui/screen.ts";
 import { videoSprite } from "../ui/video.ts";
 import { WHITE, YELLOW } from "../text.ts";
 import { said, type Text, reason } from "../i18n/index.ts";
+import { TPTAVERN, sunkenBox } from "../ui/blocks/windowParts.ts";
 
 const GAP = 8;
 /** The portraits (58 x 64) this much bigger: the size the words round them are read at. */
@@ -76,6 +79,8 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
     const pw = Math.round(58 * PK);
     const ph = Math.round(64 * PK);
     const cell = Math.floor(IN / 2);
+    // (The original window's own boxes, bigger: a hero's, the rumour's, the price's. None with stand-in art.)
+    const heroBoxes = await Promise.all(t.offer.map(() => sunkenBox(TPTAVERN, "hero", t.player, pw + 12, ph + 12)));
     const heroes = new Container();
     heroes.label = "panel: heroes for hire";
     const frames: Graphics[] = [];
@@ -90,8 +95,10 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
       c.position.set(slot * cell, 0);
       const px = Math.round((cell - pw) / 2);
       const tex = portraits[slot];
+      const under = heroBoxes[slot];
+      if (under) c.addChild(Object.assign(under, { x: px - 6, y: -3 }));
       if (tex) c.addChild(Object.assign(new Sprite(tex), { x: px, y: 3, width: pw, height: ph }));
-      const sel = new Graphics().rect(px - 3, 0, pw + 6, ph + 6).stroke({ color: 0xffff00, width: 3 });
+      const sel = new Graphics().rect(px - 3, 0, pw + 6, ph + 6).stroke({ color: PICKED, width: 3 });
       sel.visible = slot === chosen;
       frames.push(sel);
       c.addChild(sel);
@@ -121,6 +128,7 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
     const rumor = label(said(t.rumor), "medfont", WHITE, "center", Math.floor(IN / SHEET_TEXT));
     rumor.scale.set(SHEET_TEXT);
     rumor.label = "text: rumour";
+    const rumorBox = await sunkenBox(TPTAVERN, "rumour", t.player, IN, Math.round(rumor.height) + 16);
 
     // The price over Recruit: the gold's small picture and the amount.
     const price = new Container();
@@ -129,10 +137,12 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
     if (gold) price.addChild(Object.assign(new Sprite(gold), { y: Math.round((amount.height - gold.height) / 2) }));
     amount.position.set(gold ? gold.width + 6 : 0, 0);
     price.addChild(amount);
+    const priceBox = await sunkenBox(TPTAVERN, "price", t.player, Math.round(price.width) + 40, Math.round(price.height) + 10);
+    if (priceBox) price.addChildAt(Object.assign(priceBox, { x: -20, y: -5 }), 0);
     recruit.disabled = !!t.why || !t.offer.length;
     recruit.onClick = buy;
     // Greyed, a tap still says why (the shared button's explain).
-    recruit.explain(modals, t.player, () => t.why);
+    explain(recruit, modals, t.player, () => t.why);
     thieves.onClick = t.thieves;
     cancel.onClick = () => shell.close();
     // The three buttons along the foot, Recruit in the middle and the biggest.
@@ -140,8 +150,10 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
       const k = Math.min(1.6, (IN - 16) / (thieves.width + recruit.width + cancel.width));
       for (const b of [thieves, recruit, cancel]) b.scale.set(k);
       const h = Math.max(thieves.height, recruit.height, cancel.height);
-      price.position.set(Math.round(x0 + (IN - price.width) / 2), y);
-      const by = y + price.height + 6;
+      const priceW = priceBox ? price.width - 40 : price.width;
+      const priceH = priceBox ? price.height - 10 : price.height;
+      price.position.set(Math.round(x0 + (IN - priceW) / 2), y + (priceBox ? 5 : 0));
+      const by = y + priceH + (priceBox ? 18 : 6);
       thieves.position.set(x0, by + Math.round((h - thieves.height) / 2));
       recruit.position.set(Math.round(x0 + (IN - recruit.width) / 2), by + Math.round((h - recruit.height) / 2));
       cancel.position.set(x0 + IN - cancel.width, by + Math.round((h - cancel.height) / 2));
@@ -156,8 +168,9 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
       y += FILM.h + GAP;
       root.addChild(Object.assign(heroes, { x: P, y }));
       y += heroesH + GAP;
+      if (rumorBox) (root.addChild(Object.assign(rumorBox, { x: P, y })), (y += 8));
       root.addChild(Object.assign(rumor, { x: P + Math.round((IN - rumor.width) / 2), y }));
-      y += rumor.height + GAP + 4;
+      y += rumor.height + GAP + (rumorBox ? 12 : 4);
       y = foot(P, y);
       fitSheet(root, y + P);
     } else {
@@ -166,10 +179,11 @@ export async function mobileTavern(modals: Modals, t: TavernOffer): Promise<void
       const fx = thumbLeft ? P + IN + SPLIT : P;
       const hx = thumbLeft ? P : P + IN + SPLIT;
       root.addChild(Object.assign(film, { x: fx + Math.round((IN - FILM.w) / 2), y: P }));
-      root.addChild(Object.assign(rumor, { x: fx + Math.round((IN - rumor.width) / 2), y: P + FILM.h + GAP }));
+      if (rumorBox) root.addChild(Object.assign(rumorBox, { x: fx, y: P + FILM.h + GAP }));
+      root.addChild(Object.assign(rumor, { x: fx + Math.round((IN - rumor.width) / 2), y: P + FILM.h + GAP + (rumorBox ? 8 : 0) }));
       root.addChild(Object.assign(heroes, { x: hx, y: P }));
       const end = foot(hx, P + heroesH + GAP);
-      const h = Math.max(end, rumor.y + rumor.height) - P;
+      const h = Math.max(end, rumor.y + rumor.height + (rumorBox ? 8 : 0)) - P;
       splitLine(root, P + IN, P, h, true);
       const dw = 2 * IN + 2 * P + SPLIT;
       const dh = h + 2 * P;

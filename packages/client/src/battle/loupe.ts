@@ -2,6 +2,7 @@
 // While a finger drags over the field, or aims with the one-handed touchpad, a round, enlarged view
 // of the field around the aimed spot floats above the finger with a cross at its middle: the hex
 // under the cross is the one a lift acts on. Not the original's (settings.ts EXTRAS battleLoupe).
+import { AIM } from "../ui/blocks/palette.ts";
 import { type Application, Container, Graphics, Matrix, RenderTexture, Sprite, Texture, UPDATE_PRIORITY } from "pixi.js";
 import { screenSize } from "../ui/screen.ts";
 
@@ -112,8 +113,8 @@ export class Loupe {
       this.mask.clear().circle(0, 0, r).fill(0xffffff);
       const line = Math.max(2, Math.round(3 / css));
       const tick = Math.round(10 / css);
-      this.ring.clear().circle(0, 0, r).stroke({ color: 0x000000, width: line + 2 }).circle(0, 0, r).stroke({ color: 0xffd34a, width: line });
-      if (!cur) this.ring.moveTo(-tick, 0).lineTo(tick, 0).moveTo(0, -tick).lineTo(0, tick).stroke({ color: 0xffd34a, width: Math.max(1, Math.round(2 / css)) });
+      this.ring.clear().circle(0, 0, r).stroke({ color: 0x000000, width: line + 2 }).circle(0, 0, r).stroke({ color: AIM, width: line });
+      if (!cur) this.ring.moveTo(-tick, 0).lineTo(tick, 0).moveTo(0, -tick).lineTo(0, tick).stroke({ color: AIM, width: Math.max(1, Math.round(2 / css)) });
     }
     this.cursor.visible = !!cur;
     if (cur) {

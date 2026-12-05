@@ -7,8 +7,9 @@ import { COMBAT_SPELLS, SPELL, SUMMONED, type SpellInfo, isPositive } from "../s
 import { HEX_COUNT, hexAt, hexCol, hexDistance, hexRow, isPlayable, neighbours } from "./hex.ts";
 import { BATTLEFIELDS, blockedHexes, obstacleType } from "./fields.ts";
 import { damageWall, earthquakeHits, inMoat, insideWalls, wallBlocked } from "./siege.ts";
-import { cursedGround, expertGround } from "./ground.ts";
-import { type BattleEvent, alive, controlSide, effectOf, hasHeroBonus, heal, heroBonus, oblivion, onDeath, onNativeTerrain, stats } from "./rules.ts";
+import { cursedGround, expertGround, groundSchoolLevel, groundSpellCap } from "./ground.ts";
+import { type BattleEvent, heal, onDeath } from "./rules.ts";
+import { actsByItself, alive, controlSide, effectOf, hasHeroBonus, heroBonus, keepCounterstrike, oblivion, onNativeTerrain, stats } from "./units.ts";
 import { canOccupy, unitAt, unitHexes } from "./reach.ts";
 import { hpOf, isLiving, mindImmune, releaseBound, takeDamage, totalHp } from "./damage.ts";
 import type { BattleState, Side, Unit } from "./state.ts";
@@ -18,7 +19,7 @@ import { Refusal } from "../refusal.ts";
 const SCHOOL_SKILL = { earth: "earthMagic", water: "waterMagic", fire: "fireMagic", air: "airMagic" } as const;
 
 /** A creature casting instead of the hero: its mastery, spell power and how many rounds effects last. */
-interface CreatureCaster {
+export interface CreatureCaster {
   name: string;
   /** The casting creature (for the log). */
   cr?: number;
@@ -30,25 +31,20 @@ interface CreatureCaster {
   /** Faerie Dragons: they cast even in an Anti-magic Garrison's battle. */
   faerie?: boolean;
 }
-let creature: CreatureCaster | null = null;
-
-/** Runs `fn` with a creature as the caster (see creatureMagic.ts). */
-export function asCreature<T>(caster: CreatureCaster, fn: () => T): T {
-  creature = caster;
-  try {
-    return fn();
-  } finally {
-    creature = null;
-  }
-}
+// Every function below that a creature's spell reaches takes the caster: a creature (creatureMagic.ts), or null for
+// the side's hero.
 
 /** Mastery 0..3: the hero's best level among the spell's schools. */
-export function mastery(s: BattleState, side: Side, spell: SpellInfo): number {
+export function mastery(s: BattleState, side: Side, spell: SpellInfo, caster: CreatureCaster | null = null): number {
   // Magic Plains and the school grounds: expert, whoever casts.
   if (expertGround(s, spell)) return 3;
-  if (creature) return creature.mastery;
-  const skills = s.sides[side].hero?.skills;
-  return Math.max(0, ...spell.schools.map((sc) => skillLevel(skills, SCHOOL_SKILL[sc])));
+  if (caster) return caster.mastery;
+  return Math.max(0, ...spell.schools.map((sc) => battleSchoolLevel(s, side, sc)));
+}
+
+/** The side's hero's level in a school here: the skill, or the ground's expert (the book's frames and levels). */
+export function battleSchoolLevel(s: BattleState, side: Side, school: keyof typeof SCHOOL_SKILL): number {
+  return Math.max(skillLevel(s.sides[side].hero?.skills, SCHOOL_SKILL[school]), groundSchoolLevel(s.field, school));
 }
 
 /**
@@ -68,38 +64,47 @@ export function spellCost(s: BattleState, side: Side, spell: SpellInfo): number 
   return Math.max(1, spell.cost[mastery(s, side, spell)] + more - less);
 }
 
-/** Spell power: the hero's, less 10/20/30% for an enemy hero with Interference (HotA). */
-const power = (s: BattleState, side: Side) => {
-  if (creature) return creature.power;
+/**
+ * Spell power: the hero's, less 10/20/30% for an enemy hero with Interference (HotA), 5% more of that per level for
+ * Giselle, its specialist (heroes.thelazy.net Interference).
+ */
+const power = (s: BattleState, side: Side, caster: CreatureCaster | null) => {
+  if (caster) return caster.power;
   // (The other side's Charm of Eclipse and kin take from the caster's power.)
   const p = Math.max(1, (s.sides[side].hero?.primary[2] ?? 1) + (s.sides[1 - side].hero?.enemySpellPower ?? 0));
-  const interference = skillLevel(s.sides[1 - side].hero?.skills, "interference");
-  return Math.max(1, Math.floor(p * (1 - 0.1 * interference)));
+  const foe = s.sides[1 - side].hero;
+  // (In whole percents: 0.1 x 3 x 1.5 in floats is a hair over 0.45 and would floor 11 to 10.)
+  const percent = Math.min(100, 10 * skillLevel(foe?.skills, "interference") * skillFactor(foe, "interference"));
+  return Math.max(1, Math.floor((p * (100 - percent)) / 100));
 };
 
 /** Spells the side's hero can cast right now. */
 export function castable(s: BattleState, side: Side): SpellInfo[] {
   const hero = s.sides[side].hero;
   if (!hero?.spells || s.cast?.[side] || s.winner !== null) return [];
+  // (Not on the turn of the side's tower, ballista, cannon or catapult acting by itself, nor a berserk stack's: rules.ts "cast".)
+  const up = s.active === null ? undefined : s.units[s.active];
+  if (up && controlSide(up) === side && actsByItself(s, up)) return [];
   return hero.spells
     .map((id) => s.spells?.[id])
     .filter((sp): sp is SpellInfo => !!sp && !!COMBAT_SPELLS[sp.id] && spellCost(s, side, sp) <= (hero.mana ?? 0) && !magicBlocked(s, sp) && !affectsNoOne(s, side, sp));
 }
 
 /** Why a spell can't be cast here: Cursed Ground, or a hero's artifact on either side (the Orb of
- *  Inhibition: no magic; Recanter's Cloak: nothing above level 2; Cape of Silence: nothing up to level 3). */
+ *  Inhibition: no magic; Recanter's Cloak: nothing above level 2; Cape of Silence: no level 1 or 2 spells). */
 export type MagicBlock = { by: "cursedGround" } | { by: "garrison" } | { by: "artifact"; type: "BLOCK_ALL_MAGIC" | "BLOCK_MAGIC_ABOVE" | "BLOCK_MAGIC_BELOW"; artifact?: number };
 
-export function magicBlock(s: BattleState, sp: SpellInfo, faerie = !!creature?.faerie): MagicBlock | null {
+export function magicBlock(s: BattleState, sp: SpellInfo, faerie = false): MagicBlock | null {
   // An Anti-magic Garrison's battle: no spells at all, but the Faerie Dragons' (heroes.thelazy.net Garrison;
   // VCMI's BLOCK_ALL_MAGIC battle-wide). The artifacts' opening spells still go off (they aren't cast).
   if (s.noMagic && !faerie) return { by: "garrison" };
-  // Cursed Ground: nothing above level 1.
-  if (cursedGround(s) && sp.level > 1) return { by: "cursedGround" };
+  // Cursed Ground: nothing above level 1. (Faerie Dragons still cast there, to no effect but Magic Arrow's: spellDamage.)
+  if (sp.level > groundSpellCap(s.field) && !faerie) return { by: "cursedGround" };
   for (const side of [0, 1]) {
     for (const b of s.sides[side]?.hero?.bonuses ?? []) {
+      // (Faerie Dragons are unaffected by the Orb of Inhibition: heroes.thelazy.net Faerie Dragon.)
       const blocks =
-        b.type === "BLOCK_ALL_MAGIC" || (b.type === "BLOCK_MAGIC_ABOVE" && sp.level > (b.val ?? 0)) || (b.type === "BLOCK_MAGIC_BELOW" && sp.level < (b.val ?? 0));
+        (b.type === "BLOCK_ALL_MAGIC" && !faerie) || (b.type === "BLOCK_MAGIC_ABOVE" && sp.level > (b.val ?? 0)) || (b.type === "BLOCK_MAGIC_BELOW" && sp.level < (b.val ?? 0));
       if (blocks) return { by: "artifact", type: b.type as "BLOCK_ALL_MAGIC", artifact: b.artifact };
     }
   }
@@ -114,21 +119,45 @@ const isUndead = (s: BattleState, u: Unit) => hasAbility(stats(s, u), "UNDEAD");
 
 const OBLIVION_IMMUNE = new Set(["resurrection", "animateDead", "sacrifice"]);
 
+/**
+ * The spells that touch a war machine (heroes.thelazy.net/index.php/War_machine): these buffs and debuffs ("damage
+ * dealing related buffs are effective for Ballista and Cannon only"), and the damage spells (the wiki's Blind page: a
+ * Ballista destroyed "by magic (using spells like Meteor Shower)") but Implosion, Death Ripple and Destroy Undead (the
+ * War machine and Implosion pages list the machines as immune to those; VCMI's implosion targetCondition). Never the mind
+ * spells, Slow, Haste, Resurrection, Sacrifice or Clone; the rest (Weakness, Bloodlust, Disrupting Ray, Counterstrike,
+ * Teleport...) aren't on the wiki's list and stay off too. Frenzy only beside the Orb of Vulnerability (War machine).
+ */
+const MACHINE_SPELLS = new Set<number>([
+  SPELL.CURE, SPELL.ANTI_MAGIC, SPELL.DISPEL, SPELL.FORTUNE, SPELL.MISFORTUNE, SPELL.BLESS, SPELL.CURSE, SPELL.SLAYER, SPELL.PRAYER,
+  SPELL.PRECISION, SPELL.SHIELD, SPELL.STONE_SKIN, SPELL.AIR_SHIELD, SPELL.MAGIC_MIRROR, SPELL.PROT_AIR, SPELL.PROT_EARTH, SPELL.PROT_FIRE,
+  SPELL.PROT_WATER, SPELL.FIRE_SHIELD,
+]);
+const MACHINE_SPARED = new Set<number>([SPELL.IMPLOSION, SPELL.DEATH_RIPPLE, SPELL.DESTROY_UNDEAD]);
+
+/** Whether a war machine can take this spell (arrow towers are the walls': nothing touches them). */
+function machineTakes(s: BattleState, spell: SpellInfo, u: Unit): boolean {
+  if (u.machine === "tower") return false;
+  if (COMBAT_SPELLS[spell.id]?.damage) return !MACHINE_SPARED.has(spell.id);
+  return MACHINE_SPELLS.has(spell.id) || (spell.id === SPELL.FRENZY && orbOfVulnerability(s));
+}
+
 /** Can this spell affect this unit at all (immunities and target rules)? */
-export function affects(s: BattleState, spell: SpellInfo, u: Unit): boolean {
+export function affects(s: BattleState, spell: SpellInfo, u: Unit, caster: CreatureCaster | null = null): boolean {
   if (u.sacrificed) return false;
   // A meditating Couatl: nothing touches it until its first turn in the next round.
   if (u.meditating !== undefined) return false;
   if (!alive(u) && (oblivion(s) || (spell.id !== SPELL.RESURRECTION && spell.id !== SPELL.ANIMATE_DEAD && spell.id !== SPELL.SACRIFICE))) return false;
   const c = stats(s, u);
   const def = COMBAT_SPELLS[spell.id];
-  if (hasAbility(c, "SIEGE_WEAPON")) return false;
+  if ((u.machine || hasAbility(c, "SIEGE_WEAPON")) && !machineTakes(s, spell, u)) return false;
   // The Orb of Vulnerability strips creatures' own immunities (not those heroes' artifacts give).
   const orb = orbOfVulnerability(s);
   if (!orb && c.abilities.some((a) => a.type === "SPELL_IMMUNITY" && a.subtype === spell.key)) return false;
-  // The hero's pendants and the Dragon Father's power protect the whole side (HotA took the Badge of Courage's away).
+  // The hero's pendants and the Dragon Father's power protect the whole side (HotA took the Badge of Courage's away). A
+  // hypnotized stack takes them from the hero now commanding it, not its own (heroes.thelazy.net Hypnotize).
+  const owner = controlSide(u);
   if (!u.machine) {
-    if ((s.sides[u.side].hero?.bonuses ?? []).some((b) => b.type === "SPELL_IMMUNITY" && b.subtype === spell.key)) return false;
+    if ((s.sides[owner].hero?.bonuses ?? []).some((b) => b.type === "SPELL_IMMUNITY" && b.subtype === spell.key)) return false;
   }
   // The Ring of Oblivion's immunities are battle-wide (the HotA mod's propagator): nobody raises,
   // sacrifices or resurrects, on either side.
@@ -137,16 +166,17 @@ export function affects(s: BattleState, spell: SpellInfo, u: Unit): boolean {
   if (spell.id === SPELL.DISPEL) return alive(u);
   if (!u.machine) {
     // Power of the Dragon Father: levels 1-4 don't touch them, friendly spells included.
-    if (spell.level > 0 && spell.level <= heroBonus(s, u.side, "LEVEL_SPELL_IMMUNITY")) return false;
-    // (The Orb of Vulnerability cancels the Sleepkeeper's: the HotA mod's text.)
-    if (!orb && COMBAT_SPELLS[spell.id]?.mind && hasHeroBonus(s, u.side, "MIND_IMMUNITY")) return false;
+    if (spell.level > 0 && spell.level <= heroBonus(s, owner, "LEVEL_SPELL_IMMUNITY")) return false;
+    // The Sleepkeeper's, even beside the Orb of Vulnerability (heroes.thelazy.net Orb of Vulnerability: "does not
+    // affect ... the immunities given by artifacts").
+    if (COMBAT_SPELLS[spell.id]?.mind && hasHeroBonus(s, owner, "MIND_IMMUNITY")) return false;
   }
   if (!orb && c.abilities.some((a) => a.type === "SPELL_SCHOOL_IMMUNITY" && spell.schools.includes(a.subtype as never))) return false;
   const levelImmune = orb ? 0 : (ability(c, "LEVEL_SPELL_IMMUNITY")?.val ?? 0);
   if (spell.level > 0 && spell.level <= levelImmune) return false;
   const anti = effectOf(u, SPELL.ANTI_MAGIC);
   if (anti && spell.level < anti.value && spell.id !== SPELL.ANTI_MAGIC) return false;
-  if (def?.mind && mindImmune(stats(s, u))) return false;
+  if (def?.mind && mindImmune(stats(s, u)) && !orbOpensMind(s, spell, c, owner)) return false;
   switch (spell.id) {
     case SPELL.DEATH_RIPPLE:
     case SPELL.BLESS:
@@ -155,19 +185,19 @@ export function affects(s: BattleState, spell: SpellInfo, u: Unit): boolean {
     case SPELL.DESTROY_UNDEAD:
       return isUndead(s, u);
     case SPELL.ANIMATE_DEAD:
-      return isUndead(s, u) && raisable(s, spell, u);
+      return isUndead(s, u) && raisable(s, spell, u, caster);
     case SPELL.RESURRECTION:
       // Never Golems, Gargoyles, Elementals, the mechanical or the undead (heroes.thelazy.net Archangel, Resurrection).
-      return isLiving(c) && !hasAbility(c, "MECHANICAL") && raisable(s, spell, u);
+      return isLiving(c) && raisable(s, spell, u, caster);
     case SPELL.SACRIFICE:
-      // Only a stack that has fallen entirely, of living creatures.
+      // Only a stack that has fallen entirely, of living creatures, not mechanical (heroes.thelazy.net Sacrifice).
       return !alive(u) && isLiving(c) && !u.summoned;
     case SPELL.PRECISION:
     case SPELL.FORGETFULNESS:
       return hasAbility(c, "SHOOTER");
     case SPELL.CLONE:
       // Each stack one clone at a time (SPTRAITS; VCMI's hasClone), up to level 5 / 6 / 7 by mastery.
-      return !u.clone && !s.units.some((x) => x.clone && x.cloneOf === u.id && alive(x)) && c.level <= 0 + [5, 5, 6, 7][Math.max(0, mastery(s, u.side, spell))];
+      return !u.clone && !s.units.some((x) => x.clone && x.cloneOf === u.id && alive(x)) && c.level <= 0 + [5, 5, 6, 7][Math.max(0, mastery(s, u.side, spell, caster))];
     case SPELL.ANTI_MAGIC:
       // "Does not affect duplicates created with Clone spell" (SPTRAITS).
       return !u.clone;
@@ -178,19 +208,19 @@ export function affects(s: BattleState, spell: SpellInfo, u: Unit): boolean {
       // unhurt (heroes.thelazy.net Hypnotize: "the current stack size as if it was full health").
       const side = (1 - u.side) as Side;
       // Astral (HotA): 10% more for every N hero levels, N the target's level.
-      const more = 1 + (creature ? 0 : spellSpecialtyPercent(s.sides[side].hero, spell.id, c.level) / 100);
+      const more = 1 + (caster ? 0 : spellSpecialtyPercent(s.sides[side].hero, spell.id, c.level) / 100);
       // (A Fangarm's own Hypnotize weighs the health left: heroes.thelazy.net Fangarm.)
-      return (creature ? totalHp(s, u) : u.count * hpOf(s, u)) <= Math.floor((spell.power * power(s, side) + spell.effect[mastery(s, side, spell)]) * more);
+      return (caster ? totalHp(s, u) : u.count * hpOf(s, u)) <= Math.floor((spell.power * power(s, side, caster) + spell.effect[mastery(s, side, spell, caster)]) * more);
     }
   }
   return true;
 }
 
 /** What Resurrection or Animate Dead gives back to this stack: (power x SP + effect), more for a specialist. */
-function raiseAmount(s: BattleState, side: Side, spell: SpellInfo, u: Unit): number {
-  if (creature?.raise !== undefined) return creature.raise;
-  const more = 1 + (creature ? 0 : spellSpecialtyPercent(s.sides[side].hero, spell.id, stats(s, u).level) / 100);
-  return Math.floor((spell.power * power(s, side) + spell.effect[mastery(s, side, spell)]) * more);
+function raiseAmount(s: BattleState, side: Side, spell: SpellInfo, u: Unit, caster: CreatureCaster | null): number {
+  if (caster?.raise !== undefined) return caster.raise;
+  const more = 1 + (caster ? 0 : spellSpecialtyPercent(s.sides[side].hero, spell.id, stats(s, u).level) / 100);
+  return Math.floor((spell.power * power(s, side, caster) + spell.effect[mastery(s, side, spell, caster)]) * more);
 }
 
 /**
@@ -199,10 +229,10 @@ function raiseAmount(s: BattleState, side: Side, spell: SpellInfo, u: Unit): num
  * its top creature's, nor Azure Dragons on too little power: heroes.thelazy.net Resurrection), and a
  * fallen stack only while nobody stands on its corpse.
  */
-function raisable(s: BattleState, spell: SpellInfo, u: Unit): boolean {
+function raisable(s: BattleState, spell: SpellInfo, u: Unit, caster: CreatureCaster | null): boolean {
   const hp = hpOf(s, u);
   const injuries = u.initialCount * hp - totalHp(s, u);
-  if (injuries <= 0 || Math.min(raiseAmount(s, u.side, spell, u), injuries) < hp) return false;
+  if (injuries <= 0 || Math.min(raiseAmount(s, u.side, spell, u, caster), injuries) < hp) return false;
   return alive(u) || canOccupy(s, u, unitHexes(s, u, u.pos));
 }
 
@@ -216,24 +246,48 @@ export function needsAim(s: BattleState, side: Side, spell: SpellInfo): boolean 
   return !((def?.massAtExpert || spell.id === SPELL.DISPEL) && mastery(s, side, spell) >= 3);
 }
 
+/**
+ * The hexes an area spell cast on `hex` covers, touching a stack or not: Frost Ring's ring, Fireball's and Meteor
+ * Shower's hex and ring, Inferno's two rings, Berserk's one (advanced) or two (expert); none for a spell on one stack,
+ * the whole field or a spot. The aiming preview shades them (VCMI's getHighlightedHexesForSpellRange; A player,
+ * 2026-11-24: HotA shows where Inferno lands), and spellTargets takes its stacks from them.
+ */
+export function spellArea(s: BattleState, side: Side, spell: SpellInfo, hex: number, caster: CreatureCaster | null = null): number[] {
+  const def = COMBAT_SPELLS[spell.id];
+  if (!def || hex < 0) return [];
+  const ring1 = () => [hex, ...neighbours(hex)];
+  const ring2 = () => [...new Set([...ring1(), ...neighbours(hex).flatMap(neighbours)])];
+  switch (def.shape) {
+    case "ring":
+      return neighbours(hex);
+    case "ball1":
+      return ring1();
+    case "ball2":
+      return ring2();
+  }
+  if (spell.id === SPELL.BERSERK) {
+    const m = mastery(s, side, spell, caster);
+    if (m >= 2) return m >= 3 ? ring2() : ring1();
+  }
+  return [];
+}
+
 /** Units the spell would hit if cast on `hex` (for casting and the targeting preview). */
-export function spellTargets(s: BattleState, side: Side, spell: SpellInfo, hex: number): Unit[] {
+export function spellTargets(s: BattleState, side: Side, spell: SpellInfo, hex: number, caster: CreatureCaster | null = null): Unit[] {
   const def = COMBAT_SPELLS[spell.id];
   if (!def) return [];
-  const m = mastery(s, side, spell);
+  const m = mastery(s, side, spell, caster);
   const friendOk = (u: Unit) => def.who !== "enemy" || u.side !== side;
   const enemyOk = (u: Unit) => def.who !== "friend" || u.side === side;
-  const ok = (u: Unit) => friendOk(u) && enemyOk(u) && affects(s, spell, u);
+  const ok = (u: Unit) => friendOk(u) && enemyOk(u) && affects(s, spell, u, caster);
   const byHex = (hexes: number[]) => [...new Set(hexes.map((h) => unitAt(s, h)).filter((u): u is Unit => !!u))].filter(ok);
   switch (def.shape) {
     case "all":
       return s.units.filter((u) => alive(u) && ok(u));
     case "ring":
-      return byHex(neighbours(hex));
     case "ball1":
-      return byHex([hex, ...neighbours(hex)]);
     case "ball2":
-      return byHex([...new Set([hex, ...neighbours(hex), ...neighbours(hex).flatMap(neighbours)])]);
+      return byHex(spellArea(s, side, spell, hex, caster));
     case "summon":
     case "field":
     case "place":
@@ -246,23 +300,20 @@ export function spellTargets(s: BattleState, side: Side, spell: SpellInfo, hex: 
     default: {
       // Dispel: a friendly stack (basic), any stack (advanced), every stack on the field (expert).
       if (spell.id === SPELL.DISPEL) {
-        if (m >= 3) return s.units.filter((u) => alive(u) && affects(s, spell, u));
+        if (m >= 3) return s.units.filter((u) => alive(u) && affects(s, spell, u, caster));
         // (Aimed at one stack, it needs something to take away: not a stack with only Disrupting Ray, poison or acid
         // on it, which Dispel can't lift: HotA 1.3.4 and 1.3.5; VCMI's NO_SPELLS_TO_DISPEL.)
         const u = unitAt(s, hex);
-        return u && (m >= 2 || u.side === side) && affects(s, spell, u) && (u.effects ?? []).some((e) => !LASTING.has(e.spell)) ? [u] : [];
+        return u && (m >= 2 || u.side === side) && affects(s, spell, u, caster) && (u.effects ?? []).some((e) => !LASTING.has(e.spell)) ? [u] : [];
       }
       // Berserk spreads to the stacks within one (advanced) or two (expert) hexes.
-      if (spell.id === SPELL.BERSERK && m >= 2) {
-        const ring1 = [hex, ...neighbours(hex)];
-        return byHex(m >= 3 ? [...new Set([...ring1, ...ring1.flatMap(neighbours)])] : ring1);
-      }
+      if (spell.id === SPELL.BERSERK && m >= 2) return byHex(spellArea(s, side, spell, hex, caster));
       // Mass versions at expert: every unit of that allegiance; a hypnotised stack counts with the side
       // that holds it (heroes.thelazy.net Hypnotize: "treats them as an allied unit"), so expert Cure
       // passes over one's own hypnotised stack and only basic / advanced Cure frees it (Cure).
       if (def.massAtExpert && m >= 3) {
         const target = def.who === "enemy" ? 1 - side : side;
-        return s.units.filter((u) => alive(u) && controlSide(u) === target && affects(s, spell, u));
+        return s.units.filter((u) => alive(u) && controlSide(u) === target && affects(s, spell, u, caster));
       }
       const u =
         spell.id === SPELL.RESURRECTION || spell.id === SPELL.ANIMATE_DEAD || spell.id === SPELL.SACRIFICE
@@ -271,13 +322,26 @@ export function spellTargets(s: BattleState, side: Side, spell: SpellInfo, hex: 
       if (!u) return [];
       if (def.who === "friend" && u.side !== side) return [];
       if (def.who === "enemy" && u.side === side) return [];
-      return affects(s, spell, u) ? [u] : [];
+      return affects(s, spell, u, caster) ? [u] : [];
     }
   }
 }
 
 /** Chance this unit shrugs off a hostile spell: creature resistance, Unicorn aura and the hero's Resistance. */
 /** A hero in this battle carries the Orb of Vulnerability. */
+/**
+ * What the Orb of Vulnerability leaves of a creature's mind immunity (heroes.thelazy.net Orb of Vulnerability's table):
+ * the undead still shrug off Blind, Mirth and Sorrow, golems, elementals and the mechanical Mirth and Sorrow; Frenzy
+ * only from the Orb's own side; a creature with mind immunity of its own (Giants) keeps none but that Frenzy rule.
+ */
+function orbOpensMind(s: BattleState, spell: SpellInfo, c: CreatureStats, owner: Side): boolean {
+  if (!orbOfVulnerability(s)) return false;
+  if (spell.id === SPELL.FRENZY) return (s.sides[owner].hero?.bonuses ?? []).some((b) => b.type === "NEGATE_ALL_NATURAL_IMMUNITIES");
+  if (hasAbility(c, "UNDEAD")) return !([SPELL.BLIND, SPELL.MIRTH, SPELL.SORROW] as number[]).includes(spell.id);
+  if (hasAbility(c, "NON_LIVING") || hasAbility(c, "MECHANICAL")) return !([SPELL.MIRTH, SPELL.SORROW] as number[]).includes(spell.id);
+  return true;
+}
+
 export const orbOfVulnerability = (s: BattleState) => s.sides.some((x) => (x.hero?.bonuses ?? []).some((b) => b.type === "NEGATE_ALL_NATURAL_IMMUNITIES"));
 
 export function resistChance(s: BattleState, u: Unit): number {
@@ -307,7 +371,10 @@ export function lightningRod(s: BattleState, side: Side, base: number, events: B
     if (!alive(u) || u.side === side || u.machine) continue;
     const c = stats(s, u);
     const immune = c.abilities.some((a) => (a.type === "SPELL_IMMUNITY" && a.subtype === "chainLightning") || (a.type === "LEVEL_SPELL_IMMUNITY" && (a.val ?? 0) >= 4));
-    if (immune) continue;
+    // The Pendant of Negativity spares its hero's whole army (heroes.thelazy.net Pendant of Negativity: "DOES provide
+    // immunity to Factory towns Grail building effect"; the HotA mod's teslaLightning immunity).
+    const pendant = (s.sides[u.side].hero?.bonuses ?? []).some((b) => b.type === "SPELL_IMMUNITY" && (b.subtype === "chainLightning" || b.subtype === "teslaLightning"));
+    if (immune || pendant) continue;
     const reduce = c.abilities.find((a) => a.type === "SPELL_DAMAGE_REDUCTION" && (a.val ?? 0) > 0 && (a.subtype === "any" || a.subtype === "air"));
     const dmg = Math.max(1, Math.floor(base * boost * (1 - (reduce?.val ?? 0) / 100)));
     takeDamage(s, u, dmg);
@@ -331,20 +398,23 @@ export function schoolBoost(s: BattleState, side: Side, schools: readonly string
 const CREATURE_UNSORCERED = new Set<number>([SPELL.MAGIC_ARROW, SPELL.ICE_BOLT, SPELL.LIGHTNING_BOLT]);
 
 /** Damage of a damage spell against one unit. */
-export function spellDamage(s: BattleState, side: Side, spell: SpellInfo, u: Unit): number {
-  const m = mastery(s, side, spell);
-  let dmg = spell.power * power(s, side) + spell.effect[m];
+export function spellDamage(s: BattleState, side: Side, spell: SpellInfo, u: Unit, caster: CreatureCaster | null = null): number {
+  // Faerie Dragons on Cursed Ground: "can cast all the spells, but they cause no damage. The only effective
+  // spell is Magic Arrow" (heroes.thelazy.net Faerie Dragon).
+  if (caster?.faerie && cursedGround(s) && spell.id !== SPELL.MAGIC_ARROW) return 0;
+  const m = mastery(s, side, spell, caster);
+  let dmg = spell.power * power(s, side, caster) + spell.effect[m];
   // Sorcery: the hero's spells, and the creatures' under the hero, but for a Faerie Dragon's Magic
   // Arrow, Ice Bolt and Lightning Bolt (heroes.thelazy.net Sorcery).
-  if (!creature || !CREATURE_UNSORCERED.has(spell.id)) dmg *= sorcery(s, side);
+  if (!caster || !CREATURE_UNSORCERED.has(spell.id)) dmg *= sorcery(s, side);
   // Orbs: +50% for their school.
   // (Adrienne's +50% to Fire spells adds to the orb's.)
-  if (!creature) dmg *= schoolBoost(s, side, spell.schools);
+  if (!caster) dmg *= schoolBoost(s, side, spell.schools);
   const c = stats(s, u);
   // Spell specialists: more damage the higher the hero is above the target's level.
-  if (!creature) dmg *= 1 + spellSpecialtyPercent(s.sides[side].hero, spell.id, c.level) / 100;
+  if (!caster) dmg *= 1 + spellSpecialtyPercent(s.sides[side].hero, spell.id, c.level) / 100;
   // Specialists in one spell's damage (Magic Arrow +50%).
-  if (!creature) dmg *= 1 + spellDamageSpecialty(s.sides[side].hero, spell.id) / 100;
+  if (!caster) dmg *= 1 + spellDamageSpecialty(s.sides[side].hero, spell.id) / 100;
   const more = c.abilities.find((a) => a.type === "MORE_DAMAGE_FROM_SPELL" && a.subtype === spell.key);
   if (more) dmg *= 1 + (more.val ?? 100) / 100;
   return Math.max(1, Math.floor(spellDamageTaken(s, spell, u, dmg)));
@@ -358,7 +428,7 @@ export function spellDamage(s: BattleState, side: Side, spell: SpellInfo, u: Uni
 export function spellEstimate(s: BattleState, side: Side, spell: SpellInfo): number {
   if (!COMBAT_SPELLS[spell.id]?.damage || spell.id === SPELL.TITANS_BOLT) return 0;
   const hero = s.sides[side].hero;
-  const dmg = (spell.power * power(s, side) + spell.effect[mastery(s, side, spell)]) * sorcery(s, side) * schoolBoost(s, side, spell.schools) * (1 + spellDamageSpecialty(hero, spell.id) / 100);
+  const dmg = (spell.power * power(s, side, null) + spell.effect[mastery(s, side, spell)]) * sorcery(s, side) * schoolBoost(s, side, spell.schools) * (1 + spellDamageSpecialty(hero, spell.id) / 100);
   return Math.max(0, Math.floor(dmg));
 }
 
@@ -393,18 +463,23 @@ export const NO_ONE = "That spell will affect no one!";
  * enemy began the battle with a stack on its native ground that the mines could hurt: it sees them
  * (heroes.thelazy.net Land Mine: "this spell cannot be cast if...").
  */
-export function affectsNoOne(s: BattleState, side: Side, spell: SpellInfo): boolean {
+export function affectsNoOne(s: BattleState, side: Side, spell: SpellInfo, caster: CreatureCaster | null = null): boolean {
   const def = COMBAT_SPELLS[spell.id];
   if (!def) return false;
-  if (spell.id === SPELL.LAND_MINE) return s.units.some((u) => u.side !== side && !u.summoned && !u.machine && onNativeTerrain(s, u) && affects(s, spell, { ...u, count: Math.max(1, u.count) }));
-  if (def.shape === "all" || ((def.massAtExpert || spell.id === SPELL.DISPEL) && mastery(s, side, spell) >= 3)) return !spellTargets(s, side, spell, 0).length;
+  if (spell.id === SPELL.LAND_MINE) return s.units.some((u) => u.side !== side && !u.summoned && !u.machine && onNativeTerrain(s, u) && affects(s, spell, { ...u, count: Math.max(1, u.count) }, caster));
+  if (def.shape === "all" || ((def.massAtExpert || spell.id === SPELL.DISPEL) && mastery(s, side, spell, caster) >= 3)) return !spellTargets(s, side, spell, 0, caster).length;
+  // One stack's spell with no stack on the field it would take (Blind with every enemy immune or blind already): not
+  // castable, greyed in the book, as VCMI's canBeCast (NO_APPROPRIATE_TARGET) and HotA (a player's note 2026-11-06 13:20).
+  if (def.shape === "single") return !s.units.some((u) => u.pos >= 0 && spellTargets(s, side, spell, u.pos, caster).length > 0);
   return false;
 }
 
-/** Whether `victim` may be given up for `raised` by Sacrifice: a living stack of the caster's own, not
- *  summoned, cloned, hypnotised or a war machine (heroes.thelazy.net Sacrifice, "Additional information"). */
+/** Whether `victim` may be given up for `raised` by Sacrifice: "non-undead, non-bloodless, non-summoned,
+ *  non-hypnotized and non-cloned" (heroes.thelazy.net Sacrifice, "Additional information"): HotA's mechanical
+ *  creatures are bloodless too. Fire immunity spares only from being raised (Phoenixes may be given up: HotA 1.3.0). */
 export function sacrificeable(s: BattleState, side: Side, victim: Unit | undefined, raised?: Unit): boolean {
-  return !!victim && victim !== raised && victim.side === side && controlSide(victim) === side && alive(victim) && !victim.machine && !victim.summoned && !victim.clone && isLiving(stats(s, victim));
+  if (!victim || victim === raised || victim.side !== side || controlSide(victim) !== side || !alive(victim) || victim.machine || victim.summoned || victim.clone) return false;
+  return isLiving(stats(s, victim));
 }
 
 /**
@@ -427,21 +502,21 @@ export function aimsAt(s: BattleState, side: Side, spell: SpellInfo, hex: number
   return spellTargets(s, side, spell, hex).length > 0;
 }
 
-export function castSpell(s: BattleState, side: Side, id: number, hex: number, events: BattleEvent[], dest?: number) {
+export function castSpell(s: BattleState, side: Side, id: number, hex: number, events: BattleEvent[], dest?: number, caster: CreatureCaster | null = null) {
   const spell = s.spells?.[id];
   const hero = s.sides[side].hero;
   const def = COMBAT_SPELLS[id];
   if (!spell || !def) throw new Refusal("unknown spell");
-  if (magicBlocked(s, spell)) throw new Refusal("Magic is blocked here.");
-  if (!creature) {
+  if (magicBlocked(s, spell, !!caster?.faerie)) throw new Refusal("Magic is blocked here.");
+  if (!caster) {
     if (!hero) throw new Refusal("no hero to cast");
     if (s.cast?.[side]) throw new Refusal("the hero has already cast a spell this round");
     if (!hero.spells?.includes(id)) throw new Refusal("not in the spellbook");
   }
-  const cost = creature ? 0 : spellCost(s, side, spell);
-  if (!creature && (hero!.mana ?? 0) < cost) throw new Refusal("not enough spell points");
-  const m = mastery(s, side, spell);
-  let targets = spellTargets(s, side, spell, hex);
+  const cost = caster ? 0 : spellCost(s, side, spell);
+  if (!caster && (hero!.mana ?? 0) < cost) throw new Refusal("not enough spell points");
+  const m = mastery(s, side, spell, caster);
+  let targets = spellTargets(s, side, spell, hex, caster);
   const fieldShape = def.shape === "field" || def.shape === "place" || def.shape === "obstacle";
   const fallenTowers: Unit[] = [];
   // Fireball, Inferno, Frost Ring and Meteor Shower may land on any hex, even where they touch no one
@@ -451,7 +526,7 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
   if (area && !isPlayable(hexCol(hex), hexRow(hex))) throw new Refusal("no valid target");
   // A spell cast straight from the book (the whole field, an Expert mass spell) that would touch no one,
   // and Land Mine against an enemy fighting at home (GENRLTXT 185, as VCMI's NO_APPROPRIATE_TARGET).
-  if (affectsNoOne(s, side, spell)) throw new Refusal(NO_ONE);
+  if (affectsNoOne(s, side, spell, caster)) throw new Refusal(NO_ONE);
   if (id === SPELL.EARTHQUAKE && (!s.siege || side !== 0)) throw new Refusal("Earthquake only shakes the walls of a town you besiege.");
   if (def.shape === "place" && !placeHexes(s, side, hex, m).length) throw new Refusal("no room there");
   if (def.shape === "obstacle" && obstacleAt(s, hex, m) < 0) throw new Refusal("no obstacle there");
@@ -459,7 +534,7 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
   const victim = def.shape === "sacrifice" && dest !== undefined ? unitAt(s, dest) : undefined;
   if (def.shape === "sacrifice" && !sacrificeable(s, side, victim, targets[0])) throw new Refusal("choose a living stack of yours to sacrifice");
   if (def.shape === "teleport" && (dest === undefined || !canTeleport(s, targets[0], dest, m))) throw new Refusal("can't teleport there");
-  if (!creature) {
+  if (!caster) {
     hero!.mana = (hero!.mana ?? 0) - cost;
     // Familiars channel a fifth of the enemy hero's spent mana to their own hero.
     const foe = s.sides[1 - side].hero;
@@ -474,10 +549,10 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
   // Magic Mirror (the spell, or Faerie Dragons' own 20%): a hero's single-target hostile spell may
   // bounce to a random enemy of the caster; not Berserk (it targets an area) nor a mass spell that
   // happens to find one stack (heroes.thelazy.net Magic Mirror).
-  if (!creature && def.shape === "single" && negative && targets.length === 1 && id !== SPELL.BERSERK && !(def.massAtExpert && m >= 3)) {
+  if (!caster && def.shape === "single" && negative && targets.length === 1 && id !== SPELL.BERSERK && !(def.massAtExpert && m >= 3)) {
     const mirror = Math.max(effectOf(targets[0], SPELL.MAGIC_MIRROR)?.value ?? 0, ability(stats(s, targets[0]), "MAGIC_MIRROR")?.val ?? 0);
     if (mirror && random(s) < mirror / 100) {
-      const pool = s.units.filter((u) => alive(u) && u.side === side && affects(s, spell, u));
+      const pool = s.units.filter((u) => alive(u) && u.side === side && affects(s, spell, u, caster));
       if (pool.length) {
         targets = [pool[Math.floor(random(s) * pool.length)]];
         ev.reflected = true;
@@ -489,7 +564,7 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
   // One stack picked: named as the target (the original's "... on the Pikemen").
   const one = def.shape === "single" && targets.length === 1 ? targets[0] : null;
   const on = one ? { cr: one.creature, n: one.count } : undefined;
-  s.log.push(creature ? LOG.creatureCasts(creature.cr !== undefined ? { cr: creature.cr, n: 2 } : creature.name, 2, id, on) : LOG.heroCasts(hero!.name, id, on));
+  s.log.push(caster ? LOG.creatureCasts(caster.cr !== undefined ? { cr: caster.cr, n: 2 } : caster.name, 2, id, on) : LOG.heroCasts(hero!.name, id, on));
 
   const hit = (u: Unit, dmg: number) => {
     const killed = takeDamage(s, u, dmg);
@@ -508,10 +583,13 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
       done.add(cur.id);
       ev.units.push(cur.id);
       if (resisted(cur)) ev.resisted.push(cur.id);
-      else hit(cur, Math.max(1, Math.floor(spellDamage(s, side, spell, cur) / 2 ** i)));
+      else {
+        const full = spellDamage(s, side, spell, cur, caster);
+        hit(cur, full && Math.max(1, Math.floor(full / 2 ** i)));
+      }
       const from: Unit = cur;
       const gap = (u: Unit) => Math.min(...unitHexes(s, from).flatMap((h) => unitHexes(s, u).map((g) => hexDistance(h, g))));
-      const left = s.units.filter((u) => alive(u) && !done.has(u.id) && affects(s, spell, u)).map((u) => ({ u, d: gap(u) }));
+      const left = s.units.filter((u) => alive(u) && !done.has(u.id) && affects(s, spell, u, caster)).map((u) => ({ u, d: gap(u) }));
       const near = Math.min(...left.map((x) => x.d));
       const nearest = left.filter((x) => x.d === near);
       cur = nearest.length > 1 ? nearest[Math.floor(random(s) * nearest.length)].u : nearest[0]?.u;
@@ -520,17 +598,18 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
     for (const u of targets) {
       ev.units.push(u.id);
       if (resisted(u)) ev.resisted.push(u.id);
-      else hit(u, spellDamage(s, side, spell, u));
+      else hit(u, spellDamage(s, side, spell, u, caster));
     }
   } else if (def.shape === "summon") {
-    summon(s, side, spell, m, ev);
+    summon(s, side, spell, m, ev, caster);
   } else if (fieldShape) {
-    fieldSpell(s, side, spell, m, hex, fallenTowers);
+    fieldSpell(s, side, spell, m, hex, fallenTowers, caster, ev);
   } else if (def.shape === "sacrifice") {
-    // The victim dies for good; the fallen stack rises with (power + the victim's health + bonus) per victim.
+    // The victim dies for good; the fallen stack rises with (power + bonus) per victim and the victims' health.
     const u = targets[0];
     if (!victim) return;
-    const hp = (power(s, side) + hpOf(s, victim) + spell.effect[m]) * victim.count;
+    // (The wiki's "n x power + (n - 1) x health + current_health + n x 3": the victim's health as it is, its top one hurt.)
+    const hp = (power(s, side, caster) + spell.effect[m]) * victim.count + totalHp(s, victim);
     victim.count = 0;
     victim.sacrificed = true;
     releaseBound(s, victim);
@@ -560,11 +639,12 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
         ev.resisted.push(u.id);
         continue;
       }
-      applyEffect(s, side, spell, m, u, ev);
+      applyEffect(s, side, spell, m, u, ev, caster);
     }
   }
   // Expert Dispel also clears the spells laid on the field (fire walls, force fields, mines, quicksand; the moat stays).
-  if (id === SPELL.DISPEL && m >= 3 && s.hazards) s.hazards = s.hazards.filter((z) => z.hexes.some((h) => !!s.siege?.moat?.hexes.includes(h)));
+  // (Not the moat's, nor the Dunes' own quicksand: heroes.thelazy.net Terrain, "cannot be removed by mass Dispel".)
+  if (id === SPELL.DISPEL && m >= 3 && s.hazards) s.hazards = s.hazards.filter((z) => z.neutral || z.hexes.some((h) => !!s.siege?.moat?.hexes.includes(h)));
   for (const id of ev.resisted) {
     const u = s.units[id];
     s.log.push(LOG.resists(u.creature, u.count));
@@ -586,12 +666,13 @@ export function castSpell(s: BattleState, side: Side, id: number, hex: number, e
 const LASTING = new Set<number>([SPELL.DISRUPTING_RAY, SPELL.POISON, SPELL.ACID_BREATH]);
 
 /** Instant and timed non-damage spells. */
-function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u: Unit, ev: Extract<BattleEvent, { e: "spell" }>) {
-  const sp = power(s, side);
+function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u: Unit, ev: Extract<BattleEvent, { e: "spell" }>, caster: CreatureCaster | null) {
+  const sp = power(s, side, caster);
   const value = spell.effect[m];
   switch (spell.id) {
     case SPELL.DISPEL:
       // Everything but Disrupting Ray, poison and acid (SPTRAITS: "except Disrupting Ray and poison").
+      keepCounterstrike(s, u);
       u.effects = (u.effects ?? []).filter((e) => LASTING.has(e.spell));
       return;
     case SPELL.CURE: {
@@ -600,14 +681,14 @@ function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u:
       // (HotA's Cure "restores health decremented with poison": the poison goes.)
       u.effects = (u.effects ?? []).filter((e) => isPositive(e.spell) || (LASTING.has(e.spell) && e.spell !== SPELL.POISON) || e.spell === SPELL.BIND || (m >= 3 && e.spell === SPELL.HYPNOTIZE));
       const top = hpOf(s, u);
-      const more = 1 + (creature ? 0 : healSpecialtyPercent(s.sides[side].hero, spell.id, stats(s, u).level) / 100);
+      const more = 1 + (caster ? 0 : healSpecialtyPercent(s.sides[side].hero, spell.id, stats(s, u).level) / 100);
       u.firstHp = Math.min(top, u.firstHp + Math.floor((spell.power * sp + value) * more));
       return;
     }
     case SPELL.RESURRECTION:
     case SPELL.ANIMATE_DEAD: {
       // Alamar, Jeddite, Thant (HotA): 5% more for every N hero levels, N the target's level.
-      const revived = heal(s, u, raiseAmount(s, side, spell, u));
+      const revived = heal(s, u, raiseAmount(s, side, spell, u, caster));
       // Basic Resurrection brings them back for this battle only (SPTRAITS; HotA: the real ones fall first).
       if (spell.id === SPELL.RESURRECTION && m <= 1 && revived > 0) u.borrowed = (u.borrowed ?? 0) + revived;
       if (revived) s.log.push(LOG.rise(revived, u.creature));
@@ -615,7 +696,7 @@ function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u:
     }
     case SPELL.DISRUPTING_RAY: {
       // Stacks, and lasts the whole battle; Aenain's takes 2 more.
-      const dv = creature ? value : enchantSpecialty(s.sides[side].hero, spell.id, stats(s, u).level, value);
+      const dv = caster ? value : enchantSpecialty(s.sides[side].hero, spell.id, stats(s, u).level, value);
       const e = effectOf(u, SPELL.DISRUPTING_RAY);
       if (e) e.value += dv;
       else (u.effects ??= []).push({ spell: spell.id, rounds: 999, mastery: m, value: dv });
@@ -628,11 +709,13 @@ function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u:
       for (let k = 0; k < copies; k++) {
         // It lasts as a timed spell does (SP rounds and the Conjuring artifacts; VCMI's clone marker):
         // gone with the new round once the marker wears off or is dispelled.
-        const copy: Unit = { ...structuredClone(u), id: s.units.length, clone: true, cloneOf: u.id, summoned: true, effects: [{ spell: SPELL.CLONE, rounds: spellRounds(s, side, spell), mastery: m, value: 0 }] };
+        const copy: Unit = { ...structuredClone(u), id: s.units.length, clone: true, cloneOf: u.id, summoned: true, effects: [{ spell: SPELL.CLONE, rounds: spellRounds(s, side, spell, caster), mastery: m, value: 0 }] };
         const spot = freeHexNear(s, copy, u.pos);
         if (spot < 0) return;
         copy.pos = spot;
-        copy.acted = true;
+        // A new stack: it takes its turn this round by its speed, whatever its original has done ("the cloned creature
+        // will be next to act if it has the highest speed of all the remaining creatures": heroes.thelazy.net Clone).
+        Object.assign(copy, { acted: false, waited: false, defending: false, hadMorale: false, retaliations: 0 });
         s.units.push(copy);
         (ev.summoned ??= []).push(copy.id);
       }
@@ -644,7 +727,7 @@ function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u:
   // Berserk lasts until the stack attacks (rules.ts lifts it), 255 rounds if it never can (heroes.thelazy.net Berserk).
   // Frenzy lasts through the stack's next turn and until its turn after that begins (rules.ts ends it;
   // the rounds are only a backstop).
-  const rounds = spell.id === SPELL.BERSERK ? 255 : spell.id === SPELL.FRENZY ? 3 : spellRounds(s, side, spell);
+  const rounds = spell.id === SPELL.BERSERK ? 255 : spell.id === SPELL.FRENZY ? 3 : spellRounds(s, side, spell, caster);
   u.effects = (u.effects ?? []).filter((e) => e.spell !== spell.id);
   // Opposites cancel each other: Haste/Slow, Bless/Curse, Bloodlust/Weakness, Mirth/Sorrow, Fortune/Misfortune (VCMI's "counters").
   const OPPOSITE: Record<number, number> = {
@@ -659,7 +742,7 @@ function applyEffect(s: BattleState, side: Side, spell: SpellInfo, m: number, u:
   if (spell.id === SPELL.BERSERK) u.effects = u.effects.filter((e) => e.spell !== SPELL.HYPNOTIZE);
   if (spell.id === SPELL.HYPNOTIZE) u.effects = u.effects.filter((e) => e.spell !== SPELL.BERSERK);
   // The caster's enchantment specialty.
-  const v = creature ? value : enchantSpecialty(s.sides[side].hero, spell.id, stats(s, u).level, value);
+  const v = caster ? value : enchantSpecialty(s.sides[side].hero, spell.id, stats(s, u).level, value);
   // Frenzy: the turn the stack is in (it is acting, or waited) is its closest one, else its next.
   const turns = spell.id === SPELL.FRENZY ? (s.active === u.id || (u.waited && !u.acted) ? 1 : 2) : undefined;
   u.effects.push({ spell: spell.id, rounds, mastery: m, value: v, ...(turns ? { turns } : {}) });
@@ -688,8 +771,8 @@ export function canTeleport(s: BattleState, u: Unit, dest: number, m: number): b
 }
 
 /** How many rounds a timed spell lasts: SP (a creature's own duration), more with the Conjuring artifacts and the specialists. */
-function spellRounds(s: BattleState, side: Side, spell: SpellInfo): number {
-  return creature ? creature.duration : power(s, side) + heroBonus(s, side, "SPELL_DURATION") + spellDurationSpecialty(s.sides[side].hero, spell.id);
+function spellRounds(s: BattleState, side: Side, spell: SpellInfo, caster: CreatureCaster | null): number {
+  return caster ? caster.duration : power(s, side, caster) + heroBonus(s, side, "SPELL_DURATION") + spellDurationSpecialty(s.sides[side].hero, spell.id);
 }
 
 /** The hex next to `h` on the row above, toward the top right or top left (-1 off the field). */
@@ -723,12 +806,12 @@ export function obstacleAt(s: BattleState, hex: number, m: number): number {
 }
 
 /** Quicksand, Land Mines, Earthquake, Force Field, Fire Wall and Remove Obstacle. */
-function fieldSpell(s: BattleState, side: Side, spell: SpellInfo, m: number, hex: number, fallen: Unit[]) {
+function fieldSpell(s: BattleState, side: Side, spell: SpellInfo, m: number, hex: number, fallen: Unit[], caster: CreatureCaster | null, ev: Extract<BattleEvent, { e: "spell" }>) {
   const hazards = (s.hazards ??= []);
   // Fire Wall specialists burn twice as hard; Sorcery, the Orb of Tempestuous Fire and Adrienne add as
   // to any fire spell (heroes.thelazy.net Fire Wall, Land Mine: "Damage Increases").
-  const boost = creature ? 1 : sorcery(s, side) * schoolBoost(s, side, spell.schools);
-  const damage = Math.floor((spell.power * power(s, side) + spell.effect[m]) * boost * (1 + spellDamageSpecialty(s.sides[side].hero, spell.id) / 100));
+  const boost = caster ? 1 : sorcery(s, side) * schoolBoost(s, side, spell.schools);
+  const damage = Math.floor((spell.power * power(s, side, caster) + spell.effect[m]) * boost * (1 + spellDamageSpecialty(s.sides[side].hero, spell.id) / 100));
   switch (spell.id) {
     case SPELL.QUICKSAND:
     case SPELL.LAND_MINE: {
@@ -748,8 +831,13 @@ function fieldSpell(s: BattleState, side: Side, spell: SpellInfo, m: number, hex
       // Two points (three advanced, four expert) drawn among the walls, towers and the drawbridge, no miss.
       const siege = s.siege!;
       // (A fallen tower's archers die after the quake is shown.)
+      // (Each hit is told, so the screen shows it as the catapult's: the walls' pictures were only redrawn at the next
+      // stone, and a quake that shook nothing looked the same as one that shook the keep. A player, 2026-11-17T14-03-00:
+      // "zero animation, zero damage to the walls".)
+      const walls = (ev.walls ??= []);
       for (const part of earthquakeHits(siege.walls, [2, 2, 3, 4][m], () => random(s))) {
-        const { tower } = damageWall(s, part, 1);
+        const { fallen: down, tower } = damageWall(s, part, 1);
+        walls.push({ part, damage: 1, destroyed: down });
         if (tower) fallen.push(tower);
       }
       return;
@@ -773,23 +861,24 @@ export function freeHexNear(s: BattleState, u: Unit, near: number): number {
 }
 
 /**
- * HotA summons Fire and Earth Elementals by health: this many hit points per spell power
- * (the mod's summonByHealth, [2/2/2.5/3] x SP of them).
+ * HotA summons Fire and Earth Elementals at 2 / 2 / 2.5 / 3 per spell power, rounded down (h3hota.com General
+ * gameplay, Spells; heroes.thelazy.net Summon Fire Elemental). (The VCMI mod's summonByHealth 88 hit points a power
+ * for an Advanced Fire Elemental is 2.51 of them: one too many at an odd spell power from 35 up.)
  */
-const SUMMON_HP: Record<number, [number, number, number, number]> = { [SPELL.FIRE_ELEMENTAL]: [70, 70, 88, 105], [SPELL.EARTH_ELEMENTAL]: [80, 80, 100, 120] };
+const SUMMON_TIMES: Record<number, [number, number, number, number]> = { [SPELL.FIRE_ELEMENTAL]: [2, 2, 2.5, 3], [SPELL.EARTH_ELEMENTAL]: [2, 2, 2.5, 3] };
 
 /** How many elementals the spell brings. */
-export function summonCount(s: BattleState, side: Side, spell: SpellInfo, c: CreatureStats, m: number): number {
-  const byHp = SUMMON_HP[spell.id];
-  return byHp ? Math.floor((byHp[m] * power(s, side)) / c.hp) : spell.effect[m] * power(s, side);
+export function summonCount(s: BattleState, side: Side, spell: SpellInfo, _c: CreatureStats, m: number, caster: CreatureCaster | null = null): number {
+  const times = SUMMON_TIMES[spell.id];
+  return times ? Math.floor(times[m] * power(s, side, caster)) : spell.effect[m] * power(s, side, caster);
 }
 
 /** Elementals next to the hero's corner (HotA lifted SoD's one kind per battle). */
-function summon(s: BattleState, side: Side, spell: SpellInfo, m: number, ev: Extract<BattleEvent, { e: "spell" }>) {
+function summon(s: BattleState, side: Side, spell: SpellInfo, m: number, ev: Extract<BattleEvent, { e: "spell" }>, caster: CreatureCaster | null) {
   const creature = SUMMONED[spell.id];
   const c = s.creatures[creature];
   if (!c) throw new Refusal("can't summon here");
-  const count = summonCount(s, side, spell, c, m);
+  const count = summonCount(s, side, spell, c, m, caster);
   const existing = s.units.find((u) => u.side === side && u.summoned && !u.clone && u.creature === creature && alive(u));
   if (existing) {
     existing.count += count;

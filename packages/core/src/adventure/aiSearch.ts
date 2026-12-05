@@ -19,7 +19,8 @@ import { type World } from "./world.ts";
 import { cloneWorld } from "./aiView.ts";
 import { playAiTurn } from "./turns.ts";
 import { artifactWorth } from "./aiWorth.ts";
-import { act, gatherTargets } from "./ai.ts";
+import { gatherTargets } from "./ai.ts";
+import { act } from "./aiAct.ts";
 import { findPaths } from "./movement.ts";
 
 export { type Engine, engineOf } from "./aiRoles.ts";

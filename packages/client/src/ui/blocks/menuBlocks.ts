@@ -1,6 +1,7 @@
 // The menus' shared pieces on a phone (New Game, Load / Save, the Continue card, the campaign screen): the blue
 // window and its recessed box (windowParts' GSELPOP1), the list's line, the scenario screen's text button, and the
 // rooms of a list-and-card screen under the page's own buttons and clear of a sideways phone's navigation bar.
+import { TRIM } from "./palette.ts";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { WHITE } from "../../text.ts";
 import { DefButton, label } from "../kit.ts";
@@ -12,7 +13,7 @@ import { type Text } from "../../i18n/index.ts";
 
 /** The original's buttons at half as big again: fingers, and readable at a phone's scale. */
 export const K = 1.5;
-export const GOLD = 0xc9a046;
+export const GOLD = TRIM;
 
 /**
  * A panel's backing: the menus' own blue window (windowParts' menuPanel, GSELPOP1's rim, filigree and marble), filled

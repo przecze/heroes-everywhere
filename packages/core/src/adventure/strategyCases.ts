@@ -3,9 +3,9 @@
 // game opens each as a map "strategy:<id>" (the computer on every side with "&ai=<days>", or by hand).
 import type { H3Map, MapObject, MapTile, ObjectTemplate } from "@heroes/formats";
 import { SPELL } from "../spells.ts";
-import { type GameData } from "./create.ts";
-import { makeHero } from "./create.ts";
-import { B } from "./town.ts";
+import type { GameData } from "./create.ts";
+import { makeHero } from "./heroFactory.ts";
+import { B } from "./buildings.ts";
 import { DWELLINGS } from "../dwellingData.ts";
 import { type AdventureState, type ArmySlot, type Hero, Obj } from "./types.ts";
 import { type AdventureEvent } from "./rules.ts";
@@ -237,6 +237,9 @@ const poor = (s: AdventureState) => {
 
 export function strategyCases(data: GameData): Case[] {
   const out: Case[] = [];
+  // The computer sees the whole map: the case is about what it does with a threat in sight, not about finding it (the
+  // New AI plays on the fair view, the map as explored; the old one saw every hero).
+  const seeAll = (s: AdventureState) => s.players[0].revealed.fill(-1);
   const creature = (name: string): number => {
     const i = data.creatures.findIndex((c) => c.name === name || c.plural === name);
     if (i < 0) throw new Error(`no creature ${name}`);
@@ -574,6 +577,7 @@ export function strategyCases(data: GameData): Case[] {
       opt: {
         days: 4,
         setup: (s, w, h) => {
+          seeAll(s);
           rich(s);
           place(h, 20, 20);
           h.army = armyOf(["Pikeman", 8], ["Archer", 3]);
@@ -597,6 +601,7 @@ export function strategyCases(data: GameData): Case[] {
       opt: {
         days: 6,
         setup: (s, w, h) => {
+          seeAll(s);
           rich(s);
           const o = s.objects.find((x) => x.town && x.owner === 0)!;
           town = o.id;
@@ -648,6 +653,7 @@ export function strategyCases(data: GameData): Case[] {
       opt: {
         days: 4,
         setup: (s, w, h) => {
+          seeAll(s);
           rich(s);
           h.army = armyOf(["Halberdier", 20], ["Griffin", 8], ["Archer", 15]);
           rivalHero(s, 22, 12, armyOf(["Pikeman", 3]));
@@ -656,8 +662,11 @@ export function strategyCases(data: GameData): Case[] {
       },
       check: (run) => {
         const e = run.s.heroes.find((x) => x.owner === 1)!;
-        const dead = !!e.removed || e.retired;
-        const d = dead ? events(run, "battleResult").find((x) => x.ev.won && x.ev.defender !== undefined)?.day : undefined;
+        // (Beaten in battle counts though the rival hires it back: one that retreats waits in its tavern, and on seed 2
+        // the rival bought it back the next day, alive again with one Archer.)
+        const won = events(run, "battleResult").find((x) => x.ev.won && x.ev.defender === e.id);
+        const dead = !!e.removed || e.retired || !!won;
+        const d = dead ? (won ?? events(run, "battleResult").find((x) => x.ev.won && x.ev.defender !== undefined))?.day : undefined;
         return { score: dead ? byDay(d ?? 4, 3, 2) : 0, note: dead ? `rival hero beaten${d ? ` on day ${d}` : ""}` : "rival hero left alone" };
       },
     });
@@ -834,6 +843,7 @@ export function strategyCases(data: GameData): Case[] {
       opt: {
         days: 6,
         setup: (s, w, h) => {
+          seeAll(s);
           poor(s);
           h.army = armyOf(["Pikeman", 6]);
           place(h, 14, 8);
@@ -859,6 +869,7 @@ export function strategyCases(data: GameData): Case[] {
       opt: {
         days: 5,
         setup: (s, w, h) => {
+          seeAll(s);
           poor(s);
           const o = s.objects.find((x) => x.town && x.owner === 0)!;
           town = o.id;
@@ -890,6 +901,7 @@ export function strategyCases(data: GameData): Case[] {
       opt: {
         days: 5,
         setup: (s, w, h) => {
+          seeAll(s);
           poor(s);
           town = s.objects.find((x) => x.town && x.owner === 0)!.id;
           s.objects[town].town!.garrison = [null, null, null, null, null, null, null];
@@ -1125,7 +1137,6 @@ export function strategyCases(data: GameData): Case[] {
 
   // ---- Against a player: basic encounters with a human (player 1 walks where its heroes are heading,
   // set each day by `steer`); the computer (player 0) sees the whole map, so it sees them coming.
-  const seeAll = (s: AdventureState) => s.players[0].revealed.fill(-1);
   const human = (s: AdventureState, x: number, y: number, army: (ArmySlot | null)[]) => {
     const r = rivalHero(s, x, y, army);
     s.players[1].resources = [0, 0, 0, 0, 0, 0, 0];
@@ -1385,6 +1396,7 @@ export function strategyCases(data: GameData): Case[] {
           t.owner = 1;
           t.town!.garrison = [null, null, null, null, null, null, null];
           s.players[0].townlessSince = 1;
+          s.players[0].noTown = true;
           place(h, 24, 8);
           h.army = armyOf(["Pikeman", 10], ["Archer", 5]);
           human(s, 14, 12, armyOf(["Griffin", 20], ["Swordsman", 20], ["Cavalier", 4]));

@@ -71,7 +71,7 @@ export async function mobileGoods(modals: Modals, o: GoodsPage): Promise<boolean
     const content = new Container();
     if (!goods.length) content.addChild(bigText(o.empty, "medfont", WHITE, 1.5, { wrap: area.w }));
     goods.forEach((g, i) => {
-      const tile = shopTile({ label: `good: ${g.name}`, name: g.name, bar: g.why ? 2 : 1, picture: g.icon, small: true, price: g.price, dim: !!g.why }, art, k);
+      const tile = shopTile({ label: `good: ${g.name}`, name: g.name, bar: g.why ? "notNow" : "can", picture: g.icon, small: true, price: g.price, dim: !!g.why }, art, k);
       tile.position.set((i % cols) * (tileW + gapX), Math.floor(i / cols) * (tileH + gapY));
       (tile as Container & { handGrid?: boolean }).handGrid = true;
       tile.eventMode = "static";

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { parseH3m } from "@heroes/formats";
 import { ResourceStore } from "@heroes/formats/node";
-import { GAME_LINE_FILES, Obj, applyAdventureAction, buildGameData, createAdventure, findPaths, generateScene, visitTile, visitableFromTop } from "../src/index.ts";
+import { GAME_LINE_FILES, Obj, applyAdventureAction, buildGameData, closedFrom, createAdventure, findPaths, generateScene, visitTile, visitableFromTop } from "../src/index.ts";
 import { fakeRes } from "../../../tools/shots/fake.ts";
 
 const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
@@ -98,4 +98,23 @@ test("Brave New World's Alchemist's Lab (2026-11-01 21:51): visited, the hero ca
     applyAdventureAction(s, w, { type: "move", hero: h.id, to: w.index(62, 90, 0), steps: 1 }, h.owner);
   } catch {}
   assert.notEqual(h.y, 90, "the rules don't take the step up either");
+});
+
+const hotaMap = (dataDirs.length && (process.env.HEROES_MAP_DIRS ?? "").split(":").find((d) => d && existsSync(join(d, "[HotA] Help!.h3m")))) || undefined;
+test("HotA's own entrance directions (the HotA mod's visitableFrom): a water Border Guard only from above and below, the water Beholder Sanctuary not from the right", { skip: !hotaMap && "needs the game files" }, () => {
+  const store = new ResourceStore(dataDirs, (process.env.HEROES_LOOSE_DIRS ?? "").split(":").filter(Boolean));
+  const all = [...files, ...GAME_LINE_FILES] as const;
+  const data = buildGameData(Object.fromEntries(all.map((f) => [f, store.get(`${f}.txt`)!])) as Record<(typeof all)[number], Uint8Array>);
+  const open = (file: string, def: RegExp) => {
+    const map = parseH3m(gunzipSync(readFileSync(join(hotaMap!, file))));
+    const { state: s, world: w } = createAdventure(map, data, { seed: 1, mapFile: file, controllers: map.players.map((p) => (p.canHuman ? "human" : "none")) });
+    const o = s.objects.find((x) => !x.removed && def.test(x.def))!;
+    assert.ok(o, `${def} on ${file}`);
+    return { s, w, at: visitTile(w, o) };
+  };
+  const guard = open("[HotA] Help!.h3m", /^avxwbor/i);
+  const sides = (g: typeof guard) => [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1]].map(([dx, dy]) => closedFrom(g.w, g.s, g.at, dx, dy));
+  assert.deepEqual(sides(guard), [true, true, false, false, false, false], "left, right closed; above, below, corners open");
+  const bank = open("[HotA] A Cold Day In Hell.h3m", /^sanct_wt/i);
+  assert.deepEqual(sides(bank), [true, true, true, false, true, false], "only from below (and the lower corners)");
 });

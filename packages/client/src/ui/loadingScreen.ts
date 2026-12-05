@@ -3,6 +3,7 @@
 // CLoadingScreen: 20 blocks of 18 px from 395, 548, as mainmenu.json's "loading").
 // The page's own splash (index.html) shows the same picture before the app is up; it goes once
 // this screen has drawn it, so a game load is the picture from the first moment, never a black gap.
+import { GLYPH } from "./blocks/palette.ts";
 import { type Application, Container, Graphics, Point, Rectangle, Sprite, Texture } from "pixi.js";
 import { loadDef } from "../assets.ts";
 import { type Backdrop, LOADING_BACKDROPS, pictureSurround, splashBackdrop, takeLoading } from "./backdrops.ts";
@@ -164,10 +165,10 @@ export function loadingScreen(app: Application): Loading {
       const cy = y + rh / 2;
       const u = rh * 0.3;
       const lw = Math.max(2, rh / 8);
-      if (!done) g.arc(cx, cy, u, spin, spin + Math.PI * 1.5).stroke({ color: 0xe5d77b, width: lw });
+      if (!done) g.arc(cx, cy, u, spin, spin + Math.PI * 1.5).stroke({ color: GLYPH, width: lw });
       else if (st.failed) g.moveTo(cx - u, cy - u).lineTo(cx + u, cy + u).moveTo(cx + u, cy - u).lineTo(cx - u, cy + u).stroke({ color: 0xff5a4d, width: lw });
       else g.moveTo(cx - u, cy).lineTo(cx - u * 0.3, cy + u * 0.8).lineTo(cx + u, cy - u * 0.8).stroke({ color: 0x7ee27e, width: lw });
-      if (par) g.moveTo(x0 - 1, y + 2).lineTo(x0 - 4, y + 2).lineTo(x0 - 4, y + rh - 2).lineTo(x0 - 1, y + rh - 2).stroke({ color: 0xe5d77b, width: 2 });
+      if (par) g.moveTo(x0 - 1, y + 2).lineTo(x0 - 4, y + 2).lineTo(x0 - 4, y + rh - 2).lineTo(x0 - 1, y + rh - 2).stroke({ color: GLYPH, width: 2 });
     });
   };
   let fontIn = false;

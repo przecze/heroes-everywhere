@@ -14,6 +14,7 @@ import { release } from "../i18n/languages.ts";
 import { isHandedName, rowName, skillTexts } from "../i18n/names.ts";
 import { corePack } from "../i18n/pack.ts";
 import { resourceAmount, resourceIndex } from "./resourceNames.ts";
+import { loadData } from "../gameData.ts";
 
 const files = new Map<string, Promise<string[][]>>();
 /** Per file read in a language with the packs: the rows its pack lacks (still the English), for `englishShown`. */
@@ -22,10 +23,24 @@ const untranslated = new Map<string, Set<number>>();
 /** The VCMI translation packs' lines of the original's text files (core.<file>.<row>): Polish, German, French and Spanish. */
 type Pack = Record<string, Record<string, string>>;
 const packs = new Map<string, Promise<Pack>>();
+/**
+ * Lines a pack got wrong, in our own words (the pack's own row stays where it is right). Polish GENRLTXT 354-357, the
+ * shrines' and Witch Huts' marks: the pack has a shrine "(Zwiększa {spell})" ("increases") and both "(Already
+ * learned)" as "(Odwiedzone)" ("visited"); German's are right ("(%s lernen)", "(Schon gelernt)"). The owner's note 2026-11-22.
+ */
+const PACK_FIXES: Record<string, Pack> = {
+  pl: { genrltxt: { 354: "(Już poznane)", 355: "(Uczy {%s})", 357: "(Już poznane)" } },
+};
 function pack(l: string): Promise<Pack> {
   let p = packs.get(l);
   if (!p) {
-    p = corePack(l).then((m) => m as Pack);
+    p = corePack(l).then((m) => {
+      const fixes = PACK_FIXES[l];
+      if (!fixes) return m as Pack;
+      const out = { ...(m as Pack) };
+      for (const [file, lines] of Object.entries(fixes)) out[file] = { ...out[file], ...lines };
+      return out;
+    });
     packs.set(l, p);
   }
   return p;
@@ -132,7 +147,11 @@ export async function resolveText(ref: AnyTextRef): Promise<Text | null> {
   if (!ref.col) checkRow(ref.file, ref.id, line);
   const args = await Promise.all((ref.args ?? []).map(async (a) => (typeof a === "object" ? ((await resolveText(a)) ?? "") : handedWord(String(a), ref))));
   let k = 0;
-  let out = line.replace(/%[sd]/g, () => args[k++] ?? "");
+  // (%+d: a number with its sign, ARRAYTXT's "Spells %+d".)
+  let out = line.replace(/%(\+?)[sd]/g, (_, plus: string) => {
+    const a = args[k++] ?? "";
+    return plus && a !== "" && Number(a) >= 0 ? `+${a}` : a;
+  });
   for (const part of ref.more ?? []) out += typeof part === "string" ? part : ((await resolveText(part)) ?? "");
   return out as Text;
 }
@@ -156,7 +175,8 @@ function handedWord(a: string, ref: AnyTextRef): string {
       if (m && resourceIndex(m[2]) >= 0) return resourceAmount(resourceIndex(m[2]), Number(m[1]), true);
       return m ? `${m[1]} ${word(m[2])}` : word(p);
     });
-    if (own.every((p, i) => p === parts[i])) return a;
+    // (Joined anew even when every piece already is in the language: the creatures' names come localized, and the
+    // English "and" between them stayed, the owner's note 2026-11-07 22:11: "44 Niziołki and 8 Trolle".)
     return parts.length < 2 ? own[0] : new Intl.ListFormat(lang(), { type: "conjunction" }).format(own);
   }
   if (!isHandedName(a)) return a;
@@ -218,8 +238,13 @@ export async function skillText(skill: number, level: number): Promise<Text | nu
  */
 export async function moraleLuckText(morale: boolean, value: number, parts: MoraleLuckPart[] = []): Promise<Text | null> {
   const [head, neutral, none] = morale ? [88, 86, 108] : [62, 60, 77];
+  // (An artifact by its id in this language's name: the battle's parts come from wherever the battle was made.)
+  const artifacts = parts.some((p) => p.artifact !== undefined) ? (await loadData().catch(() => null))?.artifacts : undefined;
+  const named = (p: MoraleLuckPart) => (p.artifact !== undefined && artifacts?.[p.artifact]?.name) || p.name || (p.field === "fields_of_glory" ? tr("Fields of Glory") : "");
   const lines = await Promise.all(
-    parts.map(async (p) => (p.id !== undefined ? ((await resolveText({ file: "arraytxt", id: p.id, args: p.args })) ?? "") : `\n${p.name} ${p.val > 0 ? "+" : ""}${p.val}`)),
+    parts.map(async (p) =>
+      p.id !== undefined ? ((await resolveText({ file: "arraytxt", id: p.id, args: p.args ?? (p.artifact !== undefined ? [named(p)] : undefined) })) ?? "") : `\n${named(p)} ${p.val > 0 ? "+" : ""}${p.val}`,
+    ),
   );
   return resolveText({ file: "arraytxt", id: head, args: [{ file: "arraytxt", id: neutral - Math.sign(value) }], more: lines.length ? lines : [{ file: "arraytxt", id: none }] });
 }
@@ -304,8 +329,9 @@ export async function componentView(
     }
     case "artifact":
       t = await frame("artifact.def", c.id);
-      caption = said(names.artifact(c.id));
-      help = said(names.artifactHelp?.(c.id));
+      // (A Spell Scroll says which spell it holds.)
+      caption = said(c.spell !== undefined ? `${names.artifact(c.id)}: ${names.spell(c.spell)}` : names.artifact(c.id));
+      help = said(c.spell !== undefined ? names.spellHelp?.(c.spell) : names.artifactHelp?.(c.id));
       break;
     case "spell":
       t = await frame("spellscr.def", c.id);

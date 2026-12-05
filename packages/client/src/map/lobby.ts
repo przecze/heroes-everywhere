@@ -7,9 +7,8 @@ import type { ReplayStep, ServerMessage } from "@heroes/server";
 import { CLOCK_PRESETS } from "../../../host/src/clock.ts";
 import { playerSwatch as swatch, textureCanvas } from "../assets.ts";
 import type { Slot } from "../../../host/src/protocol.ts";
-import { type CloudMeta, ago, cloudList, keepCloud, worthKeeping } from "../cloudSaves.ts";
 import * as community from "../community/api.ts";
-import { type ChatLine, type Look, MpLink, type MyGame, type RoomInfo, type SeatClock } from "../mp.ts";
+import { type ChatLine, type Look, MpLink, type MyGame, type RoomInfo, type SeatClock, aloneInRoom, myMove } from "../mp.ts";
 import { enablePush, pushEnabled, pushSupported } from "../notify.ts";
 import { dialogBacking } from "../chrome/look.ts";
 import { loadCheckArt } from "../chrome/settingsWindow.ts";
@@ -17,9 +16,21 @@ import { adopPanel, partTexture } from "../ui/blocks/windowParts.ts";
 import { extra } from "../settings.ts";
 import { randomMapInfo } from "../ui/newGameParts.ts";
 import { en, tr, trn } from "../i18n/index.ts";
+import { escapeHtml as escape } from "../html.ts";
 
 /** Events a "since you were last here" window tells at most. */
 const RECAP_SHOWN = 6;
+
+/**
+ * What else there is to know about the map a new room would be on: a random map's description, which
+ * is where an advanced start says that the game begins weeks in, with towns built and an army to buy
+ * (2026-11-04: "the game started with nearly every building up and a lot of gold").
+ */
+function mapNote(file: string): string {
+  const random = parseRandomMapName(file);
+  const text = random ? randomMapInfo(random).description : "";
+  return text ? `<div class="sub">${text.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`)}</div>` : "";
+}
 
 /** A map's name for the lobby: a random map's readable one, else the file's. */
 export function mapLabel(file: string): string {
@@ -55,6 +66,8 @@ export interface LobbyHost {
   /** Where an ally is looking, and an ally's battle to watch (following their turn). */
   look?: (seat: number, look: Look) => void;
   watch?: (seat: number, msg: ServerMessage) => void;
+  /** A yes / no question over the game (taking the game back: the asker's own check, the others' agreement). */
+  ask?: (text: string) => Promise<boolean>;
 }
 
 /** A clock setting's name in the lobby. */
@@ -63,7 +76,6 @@ function clockName(c: RoomInfo["clock"]): string {
   return preset ? tr(preset.name) : tr("base %1 s, turn %2 s, battle %3 s, creature %4 s", c!.base, c!.turn, c!.battle, c!.unit);
 }
 
-const escape = (t: string) => t.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
 const title = (t: string) => t[0].toUpperCase() + t.slice(1);
 
 /** The Turns choice: one at a time, or simultaneous until contact (and at most to a day, as HD+'s "till day"). */
@@ -99,15 +111,12 @@ export class Lobby {
   private list: RoomInfo[] | null = null;
   /** The map picked here for a new room (null: the host's). */
   private map: string | null = null;
-  /** "My games": the multiplayer games I'm in, and my games on the server (null: not asked yet). */
+  /** "My games": the multiplayer games I'm in (null: not asked yet). */
   private mine: MyGame[] | null = null;
-  private saves: CloudMeta[] | null = null;
   /** A profile's "Invite to play": the room is made, set to friends allied, then the player is told. */
   private pending: { to: string; name: string; into?: boolean } | null = null;
   /** Reconnections tried since the room was last heard of (onClose). */
   private retries = 0;
-  /** "My games" with the quick tries too. */
-  private showAll = false;
   /** The player's account name, when signed in: the name they play under (no name box). */
   private account: string | null = null;
   /** Going back into the room we were in (a reload, a link): if it's gone, the game goes on locally. A code typed wrong is only said. */
@@ -168,10 +177,6 @@ export class Lobby {
     void mp.lobby({ t: "mpList" });
     if (!extra("asyncGames")) return;
     void mp.lobby({ t: "mpMine" });
-    void cloudList().then((list) => {
-      this.saves = list;
-      if (this.open && !this.room) this.render();
-    });
   }
 
   hide() {
@@ -255,6 +260,22 @@ export class Lobby {
     mp.close();
   }
 
+  /**
+   * The game in this room has been won: this browser stops going back into it (the room itself stays,
+   * finished, in My games). The link is closed, so nothing arrives for a game nobody plays any more.
+   */
+  finished() {
+    const mp = this.link;
+    this.link = null;
+    this.room = null;
+    this.seat = -1;
+    this.chatLines = [];
+    this.host.storage("heroes.mp", "");
+    if (!mp) return;
+    mp.onClose = mp.onError = mp.onRoom = mp.onPeek = mp.onClock = mp.onChat = mp.onRooms = mp.onMine = mp.onRecap = mp.onLook = mp.onWatch = null;
+    mp.close();
+  }
+
   /** Says something in the room's chat. */
   chat(text: string) {
     if (text.trim() && this.room) void this.link?.lobby({ t: "mpChat", text });
@@ -315,6 +336,9 @@ export class Lobby {
       this.room = r;
       this.name = you;
       this.host.storage("heroes.mp", JSON.stringify({ room: r.id, name: you }));
+      // (In by a game link: the link leaves the address, as "?mp" does, so a reload goes straight back into the room
+      // as this player and not to the link's "Continue as" question.)
+      if (/[?&]room=/.test(location.hash)) history.replaceState(null, "", "#map");
       this.seat = r.started ? (r.players.find((p) => p.name === you)?.seat ?? -1) : -1;
       this.render();
       if (entered) this.panel.scrollTop = 0;
@@ -325,6 +349,16 @@ export class Lobby {
         if (r.started || r.host !== you || free.length < 2) return void this.inviteRoom();
       }
       if (this.pending && !r.started && r.host === you) this.invitePending(mp, r);
+      // A game already won isn't opened again: it would load a map nobody can play and sit there
+      // (2026-11-04: "new multiplayer game loads that game automatically every time"). The room
+      // is shown with its end said, and this browser stops going back into it.
+      if (r.over && !wasStarted) {
+        this.host.storage("heroes.mp", "");
+        this.panel.hidden = false;
+        this.notice = tr("This game is over.");
+        this.render();
+        return;
+      }
       if (r.started && !wasStarted) {
         this.host.started(r.map);
         // (Counted for the profile's "games played".)
@@ -347,6 +381,16 @@ export class Lobby {
         this.link = null;
         void this.connect().lobby({ t: "mpJoin", room, name });
       }, Math.min(30_000, 1000 * 2 ** this.retries++));
+    };
+    // A way back (EXTRAS roomBack): the host's ask answered here; once the game went back, the page opens it afresh
+    // (a reload: the room is joined again as after any reload, a battle in it left to the players).
+    mp.onBackAsk = (from, to, day) => {
+      const text = to === "battle" ? tr("%1 asks to take the game back to before the last battle (day %2). Do you agree?", from, day) : tr("%1 asks to take the game back to the start of day %2. Do you agree?", from, day);
+      void (this.host.ask?.(text) ?? Promise.resolve(false)).then((yes) => mp.lobby({ t: "mpBackAnswer", yes }));
+    };
+    mp.onBackDone = () => {
+      this.host.status(tr("The game was taken back: opening it again…"));
+      setTimeout(() => location.reload(), 800);
     };
     mp.onClock = (seats) => this.host.clock?.(seats);
     mp.onLook = (seat, look) => this.host.look?.(seat, look);
@@ -394,26 +438,22 @@ export class Lobby {
     return mp;
   }
 
-  /** "My games": the multiplayer games I'm in, then my games on the server worth coming back to. */
+  /**
+   * "My games": the multiplayer games I'm in. Only rooms: a game of my own is Load Game's (2026-11-20: "why do my
+   * singleplayer game come up in multiplayer room list").
+   */
   private myGames(): string {
     if (!extra("asyncGames")) return "";
+    // A finished game isn't opened again (its end would play out once more; Michał, 2026-11-05): only Leave.
     const mp = (this.mine ?? []).map((g) => {
       const others = g.room.players.filter((p) => p.seat !== g.seat).map((p) => escape(p.name));
-      const state = !g.room.started ? tr("not started") : g.over ? tr("over") : g.myTurn ? `<b>${tr("your turn")}</b>` : g.waitingFor.length ? tr("waiting for %1", g.waitingFor.map(escape).join(", ")) : tr("waiting");
-      return `<div class="row"><span>${swatch(g.seat)}${escape(mapLabel(g.room.map))}${g.day ? tr(", day %1", g.day) : ""}<br><span class="sub">${tr("with %1", others.join(", ") || tr("nobody yet"))} · ${state}</span></span><span><button data-opengame="${g.room.id}" data-ico="ok">${tr("Open")}</button> <button data-quit="${g.room.id}" data-ico="remove" title="${tr("Leave this game for good")}">${tr("Leave")}</button></span></div>`;
+      const state = !g.room.started ? tr("not started") : g.over ? tr("over") : myMove(g) ? `<b>${tr("your turn")}</b>` : g.waitingFor.length ? tr("waiting for %1", g.waitingFor.map(escape).join(", ")) : aloneInRoom(g) ? tr("nobody else joined yet") : tr("waiting");
+      return `<div class="row"><span>${swatch(g.seat)}${escape(mapLabel(g.room.map))}${g.day ? tr(", day %1", g.day) : ""}<br><span class="sub">${aloneInRoom(g) ? state : `${tr("with %1", others.join(", "))} · ${state}`}</span></span><span>${g.over ? "" : `<button data-opengame="${g.room.id}" data-ico="ok">${tr("Open")}</button> `}<button data-quit="${g.room.id}" data-ico="remove" title="${tr("Leave this game for good")}">${tr("Leave")}</button></span></div>`;
     });
-    const all = (this.saves ?? []).filter((m) => m.slot.startsWith("current-") || m.slot.startsWith("save-"));
-    const shown = this.showAll ? all : all.filter(worthKeeping);
-    const sp = shown.map(
-      (m) =>
-        `<div class="row"><span>${tr("%1, day %2", escape(m.name), m.day)}<br><span class="sub">${(m.humans ?? 1) > 1 ? tr("hot seat, %1 players · ", m.humans) : ""}${escape(m.device)} · ${ago(m.savedAt)}</span></span><span><button data-opensave="${escape(m.slot)}" data-ico="ok">${tr("Open")}</button> <button data-keep="${escape(m.slot)}" data-ico="pin" class="${m.kept ? "on" : ""}" title="${m.kept ? tr("Kept in My games") : tr("Keep it in My games")}"></button></span></div>`,
-    );
-    const hidden = all.length - shown.length;
     return `<h4>${tr("My games")}</h4>${mp.length ? this.pushRow() : ""}
-      ${this.mine === null && this.saves === null ? `<div class="sub">${tr("Looking…")}</div>` : ""}
-      ${mp.join("")}${sp.join("")}
-      ${this.mine !== null && !mp.length && !sp.length ? `<div class="sub">${tr("None yet: games with friends, games you keep and games past their first week show here.")}</div>` : ""}
-      ${hidden || this.showAll ? `<div class="row"><span class="sub">${this.showAll ? tr("Showing quick tries too") : trn(hidden, "%1 quick try hidden", "%1 quick tries hidden")}</span><button data-allgames data-ico="eye" title="${this.showAll ? tr("Hide them") : tr("Show")}"></button></div>` : ""}`;
+      ${this.mine === null ? `<div class="sub">${tr("Looking…")}</div>` : ""}
+      ${mp.join("")}
+      ${this.mine !== null && !mp.length ? `<div class="sub">${tr("None yet: the games you play with friends show here. Your own games are in Load Game.")}</div>` : ""}`;
   }
 
   /** Played by notification, a running game of mine: away until a date (the caretaker plays my turns), or back now. */
@@ -424,7 +464,22 @@ export class Lobby {
     const until = room.vacation?.[me.seat];
     if (until) return `<div class="row"><span>${tr("On vacation until %1: the caretaker plays your turns", day(until))}</span><button data-back data-ico="undo">${tr("Back now")}</button></div>`;
     const week = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
-    return `<div class="row"><span>${tr("Going away? The caretaker plays your turns until")}</span><input type="date" data-until style="min-width:8.5em" value="${week}" min="${new Date().toISOString().slice(0, 10)}"><button data-vacation data-ico="ok">${tr("Go on vacation")}</button></div>`;
+    return `<div class="row"><span>${tr("Going away? The caretaker plays your turns until")}</span><input type="date" data-until class="untilDate" value="${week}" min="${new Date().toISOString().slice(0, 10)}"><button data-vacation data-ico="ok">${tr("Go on vacation")}</button></div>`;
+  }
+
+  /**
+   * A running game of mine: the game back to before the last battle, or to the start of the day (EXTRAS roomBack; the
+   * host's to ask, the others here agree first: packages/host roomBack.ts).
+   */
+  private backRow(): string {
+    const room = this.room;
+    if (!room?.started || room.over || this.seat < 0 || !extra("roomBack")) return "";
+    const mine = room.host === this.name || !room.players.find((p) => p.name === room.host)?.online;
+    if (!mine) return `<div class="sub">${tr("Only the room's host (%1) can take the game back.", escape(room.host))}</div>`;
+    // (Buttons here are icons: each way back on its own row, named beside its button.)
+    return `<h4>${tr("Take the game back (everyone here must agree)")}</h4>
+      <div class="row"><span>${tr("Before the last battle")}</span><button data-goback="battle" data-ico="undo" title="${tr("Before the last battle")}"></button></div>
+      <div class="row"><span>${tr("Start of the day")}</span><button data-goback="day" data-ico="undo" title="${tr("Start of the day")}"></button></div>`;
   }
 
   /** Turning this device's notifications on (they say when it's your turn). */
@@ -472,6 +527,17 @@ export class Lobby {
             ? tr("Computer")
             : tr("Closed");
       const take = !room!.started && !p && sl.human && mine ? `<button data-seat="${sl.seat}" data-ico="ok">${tr("Take")}</button>` : "";
+      // The host's teams, as the original's Advanced Options column (2026-11-04: the teams were imposed).
+      // With the friends allied they and their allied computers are one team, the friends' team; the other colours
+      // keep their own picks, so three teams or more can be made either way (a player's note 2026-11-06 09:25).
+      const friendly = room!.allied && (!!p || !!room!.allies?.includes(sl.seat));
+      const teamPick =
+        !room!.started && isHost && !friendly && (sl.human || sl.computer)
+          ? `<select data-team="${sl.seat}"><option value="">${tr("Map's team")}</option>${[0, 1, 2, 3, 4, 5, 6, 7]
+              .slice(0, Math.max(2, slots.length))
+              .map((t) => `<option value="${t}" ${(room!.teams?.[sl.seat] ?? -1) === t ? "selected" : ""}>${tr("Team %1", t + 1)}</option>`)
+              .join("")}</select>`
+          : "";
       // (The host makes a computer colour the friends' ally: absent friends and empty seats covered.)
       const ally = !room!.started && !p && isHost && extra("absentFriends") && (sl.computer || sl.human) ? `<label class="sub"><input type="checkbox" data-ally="${sl.seat}" ${room!.allies?.includes(sl.seat) ? "checked" : ""}> ${tr("ally")}</label>` : "";
       const town =
@@ -484,7 +550,8 @@ export class Lobby {
           : p?.bonus
             ? `<span>${tr("Bonus: %1", tr(title(p.bonus)))}</span>`
             : "";
-      return `<div class="mpSlot${me ? " me" : ""}" style="--slot-bg: var(--slot-${sl.seat})"><div class="row"><span>${swatch(sl.seat)}${seatName(sl.seat)}${room!.allied && (p || room!.allies?.includes(sl.seat)) ? ` · ${tr("friends' team")}` : sl.team !== undefined ? tr(" · team %1", sl.team + 1) : ""}</span><span>${who}</span>${ally}${take}</div>${
+      const team = room!.teams?.[sl.seat] ?? sl.team;
+      return `<div class="mpSlot slot${sl.seat}${me ? " me" : ""}"><div class="row"><span>${swatch(sl.seat)}${seatName(sl.seat)}${room!.allied && (p || room!.allies?.includes(sl.seat)) ? ` · ${tr("friends' team")}` : team !== undefined ? tr(" · team %1", team + 1) : ""}</span><span>${who}</span>${ally}${teamPick}${take}</div>${
         p ? `<div class="row opts">${town}${bonus}</div>` : ""
       }</div>`;
     };
@@ -495,6 +562,9 @@ export class Lobby {
         r.started ? `<button data-peek="${r.id}" data-ico="ok">${tr("Continue")}</button>` : r.players.length < seats ? `<button data-joinroom="${r.id}" data-ico="ok">${tr("Join")}</button>` : `<span class="sub">${tr("full")}</span>`
       }</div>`;
     };
+    // The room's settings stay in sight once the game runs, greyed (a player's note 2026-11-06 15:34: no way to check
+    // what the room was set to, so no telling a bug from a setting); only the host changes them, before the start.
+    const edit = !!room && isHost && !room.started;
     panel.innerHTML = room
       ? `<div class="head"><b>${tr(`Room %1`, room.id)}</b><button data-x data-ico="ok">${tr(`Close`)}</button></div>
          <div class="sub">${tr(`Map: %1 · share the code`, mapLabel(room.map))} <b>${room.id}</b> · ${room.started ? tr("in progress") : tr("waiting to start")}</div>
@@ -502,25 +572,28 @@ export class Lobby {
          ${room.started ? "" : this.startRow(room, isHost)}
          <div class="row"><span>${tr(`Invite / continue on another device`)}</span><button data-copy data-ico="copy">${tr(`Copy link`)}</button></div>
          ${room.async ? this.pushRow() : ""}
+         ${this.backRow()}
          <div class="row"><span>${room.started ? tr("Your colour stays yours to continue later") : tr("Back to the main menu")}</span><button data-leave data-ico="cancel">${tr(`Leave room`)}</button></div>
          <h4>${tr(`Players`)}</h4>
          ${slots.map(slotRow).join("")}
-         ${room.started ? "" : `<h4>${tr(`Turns`)}</h4><div class="row"><select data-mode ${isHost ? "" : "disabled"}>
+         ${`<h4>${tr(`Turns`)}</h4><div class="row"><select data-mode ${edit ? "" : "disabled"}>
            ${TURN_CHOICES.map((c, i) => `<option value="${i}" ${turnChoice(room) === i ? "selected" : ""}>${tr(c.label)}</option>`).join("")}</select></div>
-         ${extra("asyncGames") ? `<label class="row"><span>${tr(`Play by notification: friends move when they can, each told when it's their turn (no time limit)`)}</span><input type="checkbox" data-async ${room.async ? "checked" : ""} ${isHost ? "" : "disabled"}></label>` : ""}
-         <label class="row"><span>${tr(`Friends allied: all of you one team against the computer players`)}</span><input type="checkbox" data-allied ${room.allied ? "checked" : ""} ${isHost ? "" : "disabled"}></label>
-         ${room.async && extra("absentFriends") ? `<div class="row"><span>${tr(`Soft turn deadline: past it, a cautious caretaker plays the turn of a friend away`)}</span><select data-deadline ${isHost ? "" : "disabled"}>${DEADLINES.map((h) => `<option value="${h}" ${(room.deadline ?? 0) === h ? "selected" : ""}>${h ? tr("%1 hours", h) : tr("None")}</option>`).join("")}</select></div>` : ""}
-         <div class="row" ${room.async ? "hidden" : ""}><span>${tr(`Time limit`)}</span><select data-clock ${isHost ? "" : "disabled"}>${CLOCK_PRESETS.map((p, i) => `<option value="${i}" ${JSON.stringify(p.clock) === JSON.stringify(room.clock ?? null) ? "selected" : ""}>${tr(p.name)}</option>`).join("")}</select></div>
-         ${extra("gameRules") ? this.rulesRows(room, isHost) : ""}
+         ${extra("asyncGames") ? `<label class="row"><span>${tr(`Play by notification: friends move when they can, each told when it's their turn (no time limit)`)}</span><input type="checkbox" data-async ${room.async ? "checked" : ""} ${edit ? "" : "disabled"}></label>` : ""}
+         <label class="row"><span>${tr(`Friends allied: all of you one team against the computer players`)}</span><input type="checkbox" data-allied ${room.allied ? "checked" : ""} ${edit ? "" : "disabled"}></label>
+         ${room.async && extra("absentFriends") ? `<div class="row"><span>${tr(`Soft turn deadline: past it, a cautious caretaker plays the turn of a friend away`)}</span><select data-deadline ${edit ? "" : "disabled"}>${DEADLINES.map((h) => `<option value="${h}" ${(room.deadline ?? 0) === h ? "selected" : ""}>${h ? tr("%1 hours", h) : tr("None")}</option>`).join("")}</select></div>` : ""}
+         <div class="row" ${room.async ? "hidden" : ""}><span>${tr(`Time limit`)}</span><select data-clock ${edit ? "" : "disabled"}>${CLOCK_PRESETS.map((p, i) => `<option value="${i}" ${JSON.stringify(p.clock) === JSON.stringify(room.clock ?? null) ? "selected" : ""}>${tr(p.name)}</option>`).join("")}</select></div>
+         ${room.async ? "" : `<div class="sub">${tr(`Played live (not by notification), whatever the turns: a player gone over 3 minutes has the computer play their colour until they come back.`)}</div>`}
+         ${extra("gameRules") ? this.rulesRows(room, edit) : ""}
 `}
          ${room.started && room.clock && !room.async ? `<div class="sub">${tr(`Time limit: %1`, clockName(room.clock))}</div>` : ""}
          ${room.async ? `<div class="sub">${tr(`Played by notification: each of you is told when it's their turn.`)}${room.started && room.deadline ? ` ${tr(`A friend away over %1 hours, the others done, has the turn played by a cautious caretaker.`, room.deadline)}` : ""}</div>${this.vacationRow()}` : ""}
          <h4>${tr(`Chat`)}</h4><div data-chat></div>
-         <div class="row"><input data-say maxlength="300" placeholder="${tr(`Say something`)}" style="flex:1"><button data-send data-ico="ok">${tr(`Send`)}</button></div>`
+         <div class="row"><input data-say class="grow" maxlength="300" placeholder="${tr(`Say something`)}"><button data-send data-ico="ok">${tr(`Send`)}</button></div>`
       : `<div class="head"><b>${tr(`Multiplayer`)}</b><button data-x data-ico="ok">${tr(`Close`)}</button></div>
          ${this.myGames()}
          <div class="row"><span>${tr(`Your name`)}</span>${this.account ? `<b>${escape(this.account)}</b>` : `<input data-name value="${escape(this.name)}">`}</div>
          <h4>${tr(`New room`)}</h4><div class="row"><span>${tr(`on %1`, mapLabel(this.map ?? this.host.mapFile()))}</span>${this.host.chooseMap ? `<button data-map data-ico="swap">${tr(`Change`)}</button>` : ""}</div>
+         ${mapNote(this.map ?? this.host.mapFile())}
          <div class="row"><span></span><button data-create data-ico="begin">${tr(`Create room`)}</button></div>
          <h4>${tr(`Join a room`)}</h4><div class="row"><input data-code placeholder="${tr(`code`)}" size="6"><button data-join data-ico="ok">${tr(`Join`)}</button></div>
          <div class="row"><span>${tr(`Rooms on this server`)}</span><button data-refresh data-ico="swap">${tr(`Refresh`)}</button></div>
@@ -558,6 +631,7 @@ export class Lobby {
       void this.link?.lobby({ t: "mpMode", turnMode: room!.turnMode, async: on, ...(on ? { allied: true } : {}) });
     });
     on("[data-allied]", "change", (e) => void this.link?.lobby({ t: "mpMode", turnMode: room!.turnMode, allied: (e.target as HTMLInputElement).checked }));
+    panel.querySelectorAll<HTMLSelectElement>("[data-team]").forEach((b) => b.addEventListener("change", () => void this.link?.lobby({ t: "mpTeam", seat: Number(b.dataset.team), team: b.value === "" ? null : Number(b.value) })));
     panel.querySelectorAll<HTMLInputElement>("[data-ally]").forEach((b) => b.addEventListener("change", () => void this.link?.lobby({ t: "mpAlly", seat: Number(b.dataset.ally), ally: b.checked })));
     on("[data-deadline]", "change", (e) => void this.link?.lobby({ t: "mpMode", turnMode: room!.turnMode, deadline: Number((e.target as HTMLSelectElement).value) || null }));
     on("[data-vacation]", "click", () => {
@@ -567,6 +641,13 @@ export class Lobby {
       if (until > Date.now()) void this.link?.lobby({ t: "mpVacation", until });
     });
     on("[data-back]", "click", () => void this.link?.lobby({ t: "mpVacation", until: null }));
+    panel.querySelectorAll<HTMLButtonElement>("[data-goback]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const to = b.dataset.goback === "day" ? "day" : "battle";
+        const sure = to === "battle" ? tr("Take the game back to before the last battle? What was played since then is lost, for everyone.") : tr("Take the game back to the start of the day? What was played today is lost, for everyone.");
+        void (this.host.ask?.(sure) ?? Promise.resolve(true)).then((yes) => void (yes && this.link?.lobby({ t: "mpBack", to })));
+      }),
+    );
     const push = panel.querySelector<HTMLButtonElement>("[data-push]");
     if (push) {
       void pushEnabled().then((on) => on && ((push.dataset.glyph = "✓"), (push.title = tr("On")), (push.disabled = true)));
@@ -576,20 +657,11 @@ export class Lobby {
           (err: Error) => this.host.status(tr(`Notifications: %1`, err.message)),
         );
     }
-    on("[data-allgames]", "click", () => ((this.showAll = !this.showAll), this.render()));
     panel.querySelectorAll<HTMLButtonElement>("[data-opengame]").forEach((b) => b.addEventListener("click", () => this.rejoin(b.dataset.opengame!, this.name)));
     panel.querySelectorAll<HTMLButtonElement>("[data-quit]").forEach((b) =>
       b.addEventListener("click", () => {
         if (!confirm(tr("Leave this game for good? The computer plays your colour from then on."))) return;
         void this.link?.lobby({ t: "mpQuit", room: b.dataset.quit! }).then(() => this.link?.lobby({ t: "mpMine" }));
-      }),
-    );
-    panel.querySelectorAll<HTMLButtonElement>("[data-opensave]").forEach((b) => b.addEventListener("click", () => void this.host.openSave?.(b.dataset.opensave!)));
-    panel.querySelectorAll<HTMLButtonElement>("[data-keep]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const m = this.saves?.find((x) => x.slot === b.dataset.keep);
-        if (!m) return;
-        void keepCloud(m.slot, !m.kept).then((ok) => ok && ((m.kept = !m.kept), this.render()));
       }),
     );
     on("[data-faction]", "change", (e) => void this.link?.lobby({ t: "mpPick", faction: (e.target as HTMLSelectElement).value || null }));

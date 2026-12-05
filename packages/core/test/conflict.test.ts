@@ -53,7 +53,12 @@ test("hero vs hero: the loser is removed, the winner takes artifacts and 500 bon
   standBeside(w, s, theirs, mine);
   mine.army = [{ creature: ARCHANGEL, count: 30 }, null, null, null, null, null, null];
   theirs.army = [{ creature: PEASANT, count: 5 }, null, null, null, null, null, null];
-  theirs.backpack = [7];
+  // (And a Spell Scroll of Slow: it comes with its spell, named in the window.)
+  theirs.backpack = [7, 1];
+  theirs.scrolls = [54];
+  // A Ballista in its slot: war machines go with the beaten hero (VCMI's commonWornSlots; The owner's note 2026-11-04 22:15).
+  theirs.equipped ??= Array(19).fill(-1);
+  theirs.equipped[14] = 4;
   mine.movement = mine.maxMovement = 2000;
   const xp = mine.experience;
   const events = applyAdventureAction(s, w, { type: "move", hero: mine.id, to: w.index(theirs.x, theirs.y, theirs.z) }, me);
@@ -63,9 +68,15 @@ test("hero vs hero: the loser is removed, the winner takes artifacts and 500 bon
   assert.equal(found.pb.battle.sides[1].owner, foe);
   found.pb.battle.sides[0].controller = "ai";
   runAi(found.pb.battle);
-  finishBattle(s, w, found.key);
+  const after = finishBattle(s, w, found.key);
   assert.ok(theirs.removed);
   assert.ok(mine.equipped?.includes(7) || mine.backpack?.includes(7), "artifact looted");
+  // Told in a window after the battle, as the original: GENRLTXT 30 with the artifact pictured.
+  const told = after.find((e) => e.e === "visit" && e.text?.file === "genrltxt" && e.text.id === 30);
+  assert.ok(told && told.e === "visit" && told.hero === mine.id && told.components?.some((c) => c.kind === "artifact" && c.id === 7), "the captured artifact told");
+  assert.ok(told && told.e === "visit" && !told.components?.some((c) => c.kind === "artifact" && c.id === 4), "the Ballista not captured");
+  assert.ok(told && told.e === "visit" && told.components?.some((c) => c.kind === "artifact" && c.id === 1 && c.spell === 54), "the scroll's spell told");
+  assert.deepEqual(mine.scrolls, [54], "the scroll's spell came with it");
   assert.ok(mine.experience >= xp + 500 + 5);
 });
 
@@ -105,14 +116,27 @@ test("siege: beating the garrison captures the town; losing every town and hero 
   standBeside(w, s, g, mine);
   mine.army = [{ creature: ARCHANGEL, count: 30 }, null, null, null, null, null, null];
   mine.movement = 2000;
+  const before = { x: mine.x, y: mine.y };
   const events = applyAdventureAction(s, w, { type: "move", hero: mine.id, to: gate }, me);
   assert.ok(events.some((e) => e.e === "battle"), "the garrison fights");
+  // The original's rule (VCMI's blocking visit of a defended town): the step is paid, the hero stays before the gate.
+  assert.deepEqual({ x: mine.x, y: mine.y }, before, "the attacker stays outside the town");
+  assert.ok(mine.movement < 2000, "the step onto the gate is paid for");
   const found = battleFor(s, me)!;
   found.pb.battle.sides[0].controller = "ai";
   runAi(found.pb.battle);
-  finishBattle(s, w, found.key);
+  const after = finishBattle(s, w, found.key);
   assert.equal(town.owner, me);
   assert.ok(town.town!.garrison.every((x) => !x));
+  assert.deepEqual({ x: mine.x, y: mine.y }, before, "and still stands outside after the siege");
+  assert.ok(after.some((e) => e.e === "townTaken") && !after.some((e) => e.e === "town"), "the town is taken, not entered");
+  assert.equal(visitingHero(s, w, town), undefined);
+  // Walking in is a step of its own.
+  const left = mine.movement;
+  const inside = applyAdventureAction(s, w, { type: "move", hero: mine.id, to: gate }, me);
+  assert.ok(inside.some((e) => e.e === "town"), "now the hero is in the town");
+  assert.equal(visitingHero(s, w, town)?.id, mine.id);
+  assert.ok(mine.movement < left);
 
   // Take every other enemy town too: with no towns and heroes left, they're out.
   for (const o of s.objects) if (o.town && o.owner >= 0 && o.owner !== me) o.owner = me;
@@ -191,6 +215,33 @@ test("visiting hero: defends the town with the garrison's troops in one battle; 
   finishBattle(s, w, found.key);
   assert.equal(town.owner, me, "one battle takes the town");
   assert.ok(keeper.removed);
+});
+
+test("visiting hero with a full army: the garrison's strongest swap in, the rest stay behind and fall with the town (one siege)", { skip }, () => {
+  const { s, w, me, foe } = setup();
+  const mine = s.heroes.find((h) => h.owner === me && !h.removed)!;
+  const town = s.objects.find((o) => o.town && o.owner === foe)!;
+  const gate = w.visitBy.findIndex((v) => v === town.id + 1);
+  const g = { x: gate % w.size, y: Math.floor(gate / w.size) % w.size, z: Math.floor(gate / (w.size * w.size)) };
+  for (const h of s.heroes) if (h.owner === foe) h.removed = true;
+  const keeper = s.heroes.find((h) => h.owner === foe)!;
+  // Seven stacks of seven kinds: no room for anything new.
+  Object.assign(keeper, { removed: false, ...g, army: [0, 2, 4, 6, 8, 10, 12].map((c) => ({ creature: c, count: 1 })) });
+  town.town!.garrison = [{ creature: 1, count: 1 }, { creature: ARCHANGEL, count: 1 }, null, null, null, null, null];
+  standBeside(w, s, g, mine);
+  mine.army = [{ creature: ARCHANGEL, count: 30 }, null, null, null, null, null, null];
+  mine.movement = 2000;
+  applyAdventureAction(s, w, { type: "move", hero: mine.id, to: gate }, me);
+  const found = battleFor(s, me)!;
+  assert.equal(found.pb.object, town.id, "the battle is for the town");
+  const theirs = found.pb.battle.units.filter((u) => u.side === 1 && !u.machine);
+  assert.ok(theirs.some((u) => u.creature === ARCHANGEL), "the archangel took a weaker stack's place");
+  assert.ok(town.town!.garrison.some((x) => x), "the weaker stacks wait in the garrison");
+  found.pb.battle.sides[0].controller = "ai";
+  runAi(found.pb.battle);
+  finishBattle(s, w, found.key);
+  assert.equal(town.owner, me, "one battle takes the town");
+  assert.ok(town.town!.garrison.every((x) => !x), "what stayed behind is lost with it");
 });
 
 test("retreat: the army is lost, the hero comes back from the tavern with skills and artifacts", { skip }, () => {
@@ -287,10 +338,112 @@ test("Eagle Eye (HotA): learns from the enemy's spellbook at 50% (expert), cance
     const found = battleFor(s, foe)!;
     found.pb.battle.sides[0].controller = "ai";
     runAi(found.pb.battle);
-    finishBattle(s, w, found.key);
-    return mine.spells.filter((id) => book.includes(id)).length;
+    const events = finishBattle(s, w, found.key);
+    const learned = mine.spells.filter((id) => book.includes(id));
+    // Told after the battle in the original's window (GENRLTXT 221) with the spells pictured.
+    const told = events.find((e) => e.e === "visit" && e.text?.file === "genrltxt" && e.text.id === 221);
+    assert.deepEqual(told && "components" in told ? told.components?.map((c) => ("id" in c ? c.id : -1)) : [], learned.length ? learned : []);
+    return learned.length;
   };
   const learned = run(0);
   assert.ok(learned > 0 && learned < 10, `learned ${learned} of 10`);
   assert.equal(run(3), 0, "the enemy's expert Eagle Eye cancels ours");
+});
+
+test("Turn order: the humans by colour, then the computer players by colour (heroes.thelazy.net Time)", async () => {
+  const { turnSeats } = await import("../src/adventure/rules.ts");
+  const p = (color: number, controller: "human" | "ai" | "none", alive = true) => ({ color, controller, alive });
+  const s = { players: [p(0, "ai"), p(1, "human"), p(2, "ai"), p(3, "human"), p(4, "ai", false)] } as unknown as Parameters<typeof turnSeats>[0];
+  assert.deepEqual(turnSeats(s), [1, 3, 0, 2]);
+});
+
+test("attacking a hero costs the step onto its tile; the attacker stays where it stood", { skip }, () => {
+  const { s, w, me, foe } = setup();
+  const mine = s.heroes.find((h) => h.owner === me && !h.removed)!;
+  const other = s.heroes.find((h) => h.owner === foe && !h.removed && h.garrison === undefined)!;
+  // (Out on open ground, away from its town's gate.)
+  standBeside(w, s, mine, other);
+  mine.movement = 2000;
+  const before = { x: mine.x, y: mine.y };
+  const events = applyAdventureAction(s, w, { type: "move", hero: mine.id, to: w.index(other.x, other.y, other.z) }, me);
+  assert.ok(events.some((e) => e.e === "battle"));
+  assert.deepEqual({ x: mine.x, y: mine.y }, before);
+  assert.ok(mine.movement < 2000, `the step is paid (left ${mine.movement})`);
+});
+
+test("a monster behind a mine doesn't watch its door; one in front does, and the mine is flagged once it is beaten", { skip }, () => {
+  const { s, w, me } = setup();
+  w.refresh(s);
+  const hero = s.heroes.find((h) => h.owner === me && !h.removed)!;
+  const monster = s.objects.find((o) => o.type === 54 && !o.removed)!;
+  const free = (i: number) => i >= 0 && !w.blocked(i) && !w.visitBy[i] && !w.heroAt[i] && w.map.tiles[i].terrain !== 8;
+  // A mine with open ground below its door.
+  let door = -1;
+  let mineObj = s.objects[0];
+  let up = -1;
+  for (const o of s.objects) {
+    if (o.type !== 53 || o.removed || o.owner === me) continue;
+    const i = w.visitBy.findIndex((v) => v === o.id + 1);
+    if (i < 0) continue;
+    const [x, y, z] = [i % w.size, Math.floor(i / w.size) % w.size, Math.floor(i / (w.size * w.size))];
+    // (Behind it: any tile of the row above, the mine's own rock too; the watch goes by the side, not by the ground.)
+    const above = [w.index(x - 1, y - 1, z), w.index(x + 1, y - 1, z), w.index(x, y - 1, z)].find((t) => t >= 0 && !w.visitBy[t] && !w.heroAt[t]);
+    if (above === undefined || !free(w.index(x, y + 1, z)) || !free(w.index(x - 1, y + 1, z))) continue;
+    // (Nobody else watching it.)
+    if (w.guardedBy[i] || w.guardedBy[w.index(x - 1, y + 1, z)]) continue;
+    [door, mineObj, up] = [i, o, above];
+    break;
+  }
+  assert.ok(door >= 0, "a mine with room around its door");
+  const [dx, dy, dz] = [door % w.size, Math.floor(door / w.size) % w.size, Math.floor(door / (w.size * w.size))];
+  // Where the monster stands is its visit tile: moved by the difference to its anchor.
+  const stand = (tile: number) => {
+    const at = w.visitBy.findIndex((v) => v === monster.id + 1);
+    monster.x += (tile % w.size) - (at % w.size);
+    monster.y += (Math.floor(tile / w.size) % w.size) - (Math.floor(at / w.size) % w.size);
+    monster.z = dz;
+    w.refresh(s);
+    assert.equal(w.visitBy[tile], monster.id + 1);
+  };
+  stand(up);
+  assert.equal(w.guardedBy[door], 0, "behind the mine: the door is closed to the tiles above it, the monster can't come in by it");
+  stand(w.index(dx, dy + 1, dz));
+  assert.equal(w.guardedBy[door], monster.id + 1, "in front of it: watched");
+  // The hero walks in at the door: the monster first, then the mine.
+  [hero.x, hero.y, hero.z] = [dx - 1, dy + 1, dz];
+  hero.army = [{ creature: ARCHANGEL, count: 300 }, null, null, null, null, null, null];
+  hero.movement = 2000;
+  monster.amount = 5;
+  mineObj.army = undefined;
+  w.refresh(s);
+  let events = applyAdventureAction(s, w, { type: "move", hero: hero.id, to: door }, me);
+  // (They may ask to join or run first: whatever the answer, the monster is out of the way after it.)
+  if (hero.offer) events = applyAdventureAction(s, w, { type: "answerOffer", hero: hero.id, accept: true }, me);
+  const found = battleFor(s, me);
+  if (found) {
+    found.pb.battle.sides[0].controller = "ai";
+    runAi(found.pb.battle);
+    events = finishBattle(s, w, found.key);
+  }
+  assert.ok(monster.removed, "the monster is gone");
+  assert.equal(mineObj.owner, me, "and the mine it stood before is flagged, without another step");
+  assert.ok(events.some((e) => e.e === "flag" && e.object === mineObj.id));
+});
+
+test("a hero standing in its town's gate is attacked from the tile beside it and from the tile below", { skip }, () => {
+  for (const [dx, dy] of [[1, 0], [0, 1]]) {
+    const { s, w, me, foe } = setup();
+    const mine = s.heroes.find((h) => h.owner === me && !h.removed)!;
+    const town = s.objects.find((o) => o.town && o.owner === foe)!;
+    const other = s.heroes.find((h) => h.owner === foe && !h.removed)!;
+    w.refresh(s);
+    const gate = w.visitBy.findIndex((v) => v === town.id + 1);
+    [other.x, other.y, other.z] = [gate % w.size, Math.floor(gate / w.size) % w.size, Math.floor(gate / (w.size * w.size))];
+    delete other.garrison;
+    [mine.x, mine.y, mine.z] = [other.x + dx, other.y + dy, other.z];
+    mine.movement = 2000;
+    w.refresh(s);
+    const events = applyAdventureAction(s, w, { type: "move", hero: mine.id, to: gate }, me);
+    assert.ok(events.some((e) => e.e === "battle"), `from ${dx},${dy}: ${JSON.stringify(events).slice(0, 200)}`);
+  }
 });

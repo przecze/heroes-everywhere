@@ -3,11 +3,13 @@
 // gate day after day (a rival as strong as it two days off), the tavern shut behind it: nothing of theirs ever moved.
 // Each start is played twice: the player idle at home, and the player's main hero as strong as the rival's best
 // (Week three's promise: "just as far along"), the case that pinned the rival.
+// A long test (about 30 minutes: 18 games of four days, their battles searched): not in `npm test`; `npm run test:long`,
+// and the long gate (LONG=1 tools/gate/rules.sh) runs it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ADVANCED_STARTS, type AdventureState, type RandomMapOptions, applyAdventureAction, battleFor, buildGameData, createAdventure, findPaths, finishBattle, generateRandomMap, nextAiPlayer, playAiTurn, randomMapName } from "../src/index.ts";
-import { runAi } from "../src/battle/runner.ts";
-import { fakeRes } from "../../../tools/shots/fake.ts";
+import { ADVANCED_STARTS, type AdventureState, type RandomMapOptions, applyAdventureAction, battleFor, buildGameData, createAdventure, findPaths, finishBattle, generateRandomMap, nextAiPlayer, playAiTurn, randomMapName } from "../../src/index.ts";
+import { runAi } from "../../src/battle/runner.ts";
+import { fakeRes } from "../../../../tools/shots/fake.ts";
 
 const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
 const data = buildGameData({ ...Object.fromEntries(files.map((f) => [f, fakeRes(`${f}.txt`)!])), rmg: fakeRes("rmgtemplates.txt") } as never);
@@ -60,7 +62,10 @@ test("every quick start: no computer player stands still two days running in its
         if (s.day !== day) {
           // (One quiet day can be right, every hero holding a town against a stronger enemy; two in a row is a stall.)
           rivals.forEach((c, k) => {
-            quiet[k] = s.players[c].alive && !moved[k] ? quiet[k] + 1 : 0;
+            // (A hero holding a town against a stronger rival in reach stands still on purpose; the diary says so.)
+            // (So does one back home from a sortie: out to a mine or a guard and back to the town by nightfall, heroes.ts SORTIE.)
+            const held = (s.players[c].aiDiary?.at(-1)?.lines ?? []).some((l: string) => / holds .* against a rival$/.test(l) || / back in .* from its sortie$/.test(l));
+            quiet[k] = s.players[c].alive && !moved[k] && !held ? quiet[k] + 1 : 0;
             moved[k] = false;
             if (quiet[k] === 2) idle.push(`${name}${matched ? " (matched)" : ""}: player ${c} moved nothing on days ${day - 1} and ${day}`);
           });

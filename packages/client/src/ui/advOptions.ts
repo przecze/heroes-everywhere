@@ -1,15 +1,22 @@
 // The original Adventure Options window (ADVOPTS) and the puzzle map (PUZZLE).
-import { Container, Graphics, Rectangle, Sprite, type Texture, Ticker } from "pixi.js";
+import { ColorMatrixFilter, Container, Graphics, Rectangle, Sprite, type Texture, Ticker } from "pixi.js";
 import { playSound } from "../audio.ts";
-import { loadImage, loadPng } from "../assets.ts";
+import { loadDef, loadImage, loadPng } from "../assets.ts";
+import { HOTA_ARROWS } from "../map/heroSprite.ts";
 import { WHITE, YELLOW } from "../text.ts";
 import { resolveText } from "./gameText.ts";
-import { DefButton, goldBorder, label, loadImagePlayer } from "./kit.ts";
+import { DefButton, goldBorder, label } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { PUZZLES } from "../map/puzzles.ts";
-import { oneHand, phoneSized, screenSize } from "./screen.ts";
+import { oneHand, phoneSized, screenSize, toGame } from "./screen.ts";
+import { onPinch } from "../touch.ts";
+import { extra } from "../settings.ts";
+import { holdTip } from "./holdTip.ts";
+import { zoomSquare } from "./blocks/zoomSquare.ts";
 import { tr, type Text, said } from "../i18n/index.ts";
-import { FRAME_PAD as P, SHEET_IN, SPLIT, fitSheet, sheetFoot } from "./blocks/phoneWindow.ts";
+import { SHEET_IN, SPLIT, fitSheet, sheetFoot } from "./blocks/phoneWindow.ts";
+import { FRAME_PAD as P } from "./blocks/phoneFrames.ts";
 import { openPage } from "./mobilePage.ts";
 
 export type AdvOption = "world" | "puzzle" | "dig" | "info" | "replay";
@@ -53,6 +60,8 @@ export interface PuzzleOptions {
   picture: (frame: Rectangle) => Promise<Texture[]>;
   /** Grail tile. */
   grail: { x: number; y: number };
+  /** The map's size in tiles: the picture stays on the map, the X moving off the middle near an edge (the wiki's Obelisk). */
+  mapSize?: number;
   /** The treasury and the date for the bottom bar. */
   resources?: number[];
   date?: string;
@@ -66,19 +75,78 @@ export interface PuzzleOptions {
 async function puzzleSheet(modals: Modals, pic: Container, W: number, H: number, title: Text): Promise<void> {
   const ok = new DefButton("iok6432.def", 0, 0);
   await ok.ready;
-  const shell = await openPage(modals, { bare: true, title, keys: (k) => (k === "Enter" ? (shell.close(), true) : false) });
+  let stopPinch = () => {};
+  const shell = await openPage(modals, { bare: true, title, onClose: () => stopPinch(), keys: (k) => (k === "Enter" ? (shell.close(), true) : k === "+" || k === "=" ? (zoomBy(1.5), true) : k === "-" ? (zoomBy(1 / 1.5), true) : false) });
   const root = new Container();
   root.label = "window: puzzle map";
   const k = SHEET_IN / W;
-  const holder = new Container();
-  holder.addChild(pic);
-  holder.mask = holder.addChild(new Graphics().rect(7, 7, W, H).fill(0xffffff));
-  holder.scale.set(k);
-  holder.position.set(P - 7 * k, P - 7 * k);
-  root.addChild(holder);
+  // The picture in a frame of its own: two fingers (and + / −) zoom it up to 4x, a finger drags it about (the owner's note
+  // 2026-11-04 21:48); at 1x it fills the frame as before.
+  const frame = new Container();
+  frame.label = "picture frame: puzzle map";
+  frame.position.set(P, P);
+  const VW = W * k;
+  const VH = H * k;
+  const inner = new Container();
+  inner.addChild(Object.assign(pic, { x: -7, y: -7 }));
+  inner.scale.set(k);
+  frame.addChild(inner);
+  frame.mask = frame.addChild(new Graphics().rect(0, 0, VW, VH).fill(0xffffff));
+  frame.eventMode = "static";
+  frame.hitArea = new Rectangle(0, 0, VW, VH);
+  root.addChild(frame);
+  const MAX = 4;
+  const clamp = () => {
+    const s = inner.scale.x;
+    inner.x = Math.min(0, Math.max(VW - W * s, inner.x));
+    inner.y = Math.min(0, Math.max(VH - H * s, inner.y));
+  };
+  /** Zoom by `ratio` about the frame's point `at` (its middle by default): that point stays put. */
+  const zoomAt = (ratio: number, at = { x: VW / 2, y: VH / 2 }) => {
+    if (frame.destroyed) return;
+    const s0 = inner.scale.x;
+    const s1 = Math.max(k, Math.min(k * MAX, s0 * ratio));
+    inner.position.set(at.x - ((at.x - inner.x) * s1) / s0, at.y - ((at.y - inner.y) * s1) / s0);
+    inner.scale.set(s1);
+    clamp();
+  };
+  const zoomBy = (ratio: number) => zoomAt(ratio);
+  stopPinch = onPinch(
+    (ratio, cx, cy) => zoomAt(ratio, frame.toLocal(toGame(cx, cy))),
+    undefined,
+    () => !frame.destroyed && !!frame.parent,
+  );
+  // One finger drags the zoomed picture.
+  let from: { x: number; y: number } | null = null;
+  frame.on("pointerdown", (e) => (from = frame.toLocal(e.global)));
+  frame.on("globalpointermove", (e) => {
+    if (!from) return;
+    const p = frame.toLocal(e.global);
+    inner.position.set(inner.x + p.x - from.x, inner.y + p.y - from.y);
+    from = p;
+    clamp();
+  });
+  const up = () => (from = null);
+  frame.on("pointerup", up);
+  frame.on("pointerupoutside", up);
   ok.onClick = () => shell.close();
-  const end = sheetFoot(root, [ok], P + Math.round(H * k) + SPLIT);
-  fitSheet(root, end + P);
+  const foot: Container[] = [];
+  if (extra("zoomButtons")) {
+    const zs = 30;
+    const finger = Math.ceil(46 / (screenSize.css * 1.6));
+    const zi = zoomSquare(true, zs, finger);
+    const zo = zoomSquare(false, zs, finger);
+    zi.on("pointertap", () => zoomBy(1.5));
+    zo.on("pointertap", () => zoomBy(1 / 1.5));
+    holdTip(zi, () => tr("Zoom in: the puzzle bigger (two fingers pinch too)."));
+    holdTip(zo, () => tr("Zoom out: the whole puzzle again."));
+    const pair = new Container();
+    zo.x = zs + 12;
+    pair.addChild(zi, zo);
+    foot.push(pair);
+  }
+  const end = sheetFoot(root, [...foot, ok], P + Math.round(VH) + SPLIT);
+  fitSheet(root, end + P, { middle: true });
   shell.setContent(root);
   return shell.show();
 }
@@ -98,13 +166,28 @@ export async function puzzleWindow(modals: Modals, player: number, o: PuzzleOpti
   // pieces tile 592 x 544 of it from 8, 8, so a pixel of the map shows round them).
   const W = 594;
   const H = 546;
-  const frame = new Rectangle(o.grail.x * 32 + 16 - W / 2, o.grail.y * 32 + 16 - H / 2, W, H);
+  // The view isn't centred on the Grail: its marker "can appear in any of 25 tiles of the central 5x5 square", and the
+  // picture stays on the map near an edge (heroes.thelazy.net Obelisk). The shift is the Grail's own (the same each
+  // time the puzzle opens), not drawn anew.
+  const shift = (a: number, b: number) => (((a * 7 + b * 13) % 5) + 5) % 5 - 2;
+  const [cx, cy] = [o.grail.x + shift(o.grail.x, o.grail.y), o.grail.y + shift(o.grail.y, o.grail.x)];
+  const side = (o.mapSize ?? 0) * 32;
+  const keep = (v: number, room: number) => (side > room ? Math.max(0, Math.min(v, side - room)) : v);
+  const frame = new Rectangle(keep(cx * 32 + 16 - W / 2, W), keep(cy * 32 + 16 - H / 2, H), W, H);
   pic.addChild(new Graphics().rect(7, 7, W, H).fill(0x000000));
-  // The whole map shows, not only what the adventure view had on screen (it hides what's off it), and
-  // neither fog nor the live objects: the original's puzzle map is the land and its scenery, on the Grail's level.
-  for (const tex of await o.picture(frame)) pic.addChild(Object.assign(new Sprite(tex), { x: 7, y: 7 }));
-  const x = new Graphics().moveTo(7 + W / 2 - 12, 7 + H / 2 - 12).lineTo(7 + W / 2 + 12, 7 + H / 2 + 12).moveTo(7 + W / 2 + 12, 7 + H / 2 - 12).lineTo(7 + W / 2 - 12, 7 + H / 2 + 12).stroke({ color: 0xff0000, width: 4 });
-  pic.addChild(x);
+  // The whole map shows, not only what the adventure view had on screen, and neither fog nor any object one
+  // visits: the original's puzzle map is "a colorless piece of adventure map without any objects on it (roads ...)"
+  // (heroes.thelazy.net Obelisk; HotA keeps the magical terrains), on the Grail's level.
+  const grey = new ColorMatrixFilter();
+  grey.desaturate();
+  const land = new Container();
+  land.filters = [grey];
+  pic.addChild(land);
+  for (const tex of await o.picture(frame)) land.addChild(Object.assign(new Sprite(tex), { x: 7, y: 7 }));
+  // The Grail's marker: the route's end cross (ADAG, HotA's own arrows where the files have them: "the grail marker
+  // changed its appearance and was shifted one pixel left"), grey with the map, as the wiki's pictures of both.
+  const cross = (await loadDef(HOTA_ARROWS).catch(() => loadDef("adag.def")).catch(() => null))?.get(0)?.[0];
+  if (cross) land.addChild(Object.assign(new Sprite(cross.texture), { x: 7 + o.grail.x * 32 + cross.x - frame.x, y: 7 + o.grail.y * 32 + cross.y - frame.y }));
   // The pieces: those the obelisks uncovered (index up to 48 x the share visited, VCMI's whenUncovered
   // <= PUZZLE_MAP_PIECES * ratio) dissolve as the window opens, the rest stay.
   const puzzle = PUZZLES[o.faction] ?? PUZZLES.castle;
@@ -112,7 +195,9 @@ export async function puzzleWindow(modals: Modals, player: number, o: PuzzleOpti
   await Promise.all(
     puzzle.pieces.map(async (p, i) => {
       const name = `${puzzle.prefix}${String(i).padStart(2, "0")}`;
-      const tex = await (name.includes("/") ? loadPng(`${name.toLowerCase()}.png`) : loadImage(`${name.toLowerCase()}.pcx`)).catch(() => null);
+      // (HotA's own towns' pieces are the mod's PNGs, which keep the original's cyan for see-through: keyed out, as
+      // the PCX pieces' is. A player's note 2026-11-06 11:12: a Bulwark puzzle drawn with cyan round every piece.)
+      const tex = await (name.includes("/") ? loadPng(`${name.toLowerCase()}.png`, true) : loadImage(`${name.toLowerCase()}.pcx`)).catch(() => null);
       if (!tex) return;
       const piece = pic.addChild(Object.assign(new Sprite(tex), { x: p.x + 1, y: p.y }));
       if (p.index <= 48 * o.ratio) fading.push(piece);

@@ -1,4 +1,5 @@
 // The touch HUD's hero widget (bottom left): the selected hero's (or town's) portrait and army.
+import { GLYPH } from "../../ui/blocks/palette.ts";
 import { type AdventureState, stackSkills, upperArmy } from "@heroes/core";
 import { Container, Graphics, Rectangle, Sprite } from "pixi.js";
 import { heroPortrait, loadDef, townIcon } from "../../assets.ts";
@@ -44,7 +45,7 @@ export function armyPlaces(shape: ArmyShape, cw: number, ch: number): [number, n
 
 /** A small picture of `shape` (the head as a bigger square, the stacks as small ones), `S` pixels high, in gold. */
 export function drawShape(g: Graphics, shape: ArmyShape, S: number, ox = 0, oy = 0) {
-  const gold = { color: 0xe5d77b };
+  const gold = { color: GLYPH };
   const u = S / 20;
   const sq = (x: number, y: number, w = 3, h = 3) => g.rect(ox + x * u, oy + y * u, w * u, h * u).fill(gold);
   if (shape === "row") {
@@ -152,15 +153,21 @@ export class HeroWidget {
       const ml = hud.moraleLuck?.(hero) ?? { morale: 0, luck: 0 };
       const mf = morale[Math.max(-3, Math.min(3, ml.morale)) + 3];
       const lf = luck[Math.max(-3, Math.min(3, ml.luck)) + 3];
-      // The 22-pixel icons side by side under the portrait, as big as the row leaves room for (2026-10-26).
+      // The original's 22-pixel icons side by side under the portrait, each at 1.3x centred in its half of the head
+      // (2026-10-26: as big as the row leaves room for; 2026-11-20: "make the two icons larger but don't make the
+      // bar thicker"): the head keeps its size, the icons' lower edge reaching into the chip's own bottom margin.
       // Each tapped or held: its text, as on the hero screen (not the hero screen: the event stops here).
-      for (const [f, x, isMorale] of [[mf, 8, true], [lf, 33, false]] as const) {
+      const ICON = 1.3;
+      const half = HEAD_W / 2;
+      const inset = (half - 22 * ICON) / 2;
+      for (const [f, cx, isMorale] of [[mf, 0, true], [lf, half, false]] as const) {
         if (!f) continue;
-        const s = Object.assign(new Sprite(f.texture), { x, y: 31 });
+        const s = Object.assign(new Sprite(f.texture), { x: cx + inset, y: 32 });
+        s.scale.set(ICON);
         s.label = isMorale ? "button: morale" : "button: luck";
         if (hud.explainMoraleLuck) {
-          // The finger's target: the head's whole lower half, morale's left and luck's right.
-          s.hitArea = new Rectangle(isMorale ? -x : -2, 0, 31, 22);
+          // The finger's target: its whole half of the head's lower part (local to the scaled sprite).
+          s.hitArea = new Rectangle(-inset / ICON, 0, half / ICON, 22);
           hud.explainMoraleLuck(s, hero, isMorale);
           s.cursor = "pointer";
           s.on("pointertap", (e) => e.stopPropagation());
@@ -185,20 +192,22 @@ export class HeroWidget {
     if (hero) heroPortraitHold(head, () => hud.onInfoHero(true));
     else if (town) head.on("rightdown", (e) => hud.onListInfo({ town: town.id }, e.global.x, e.global.y));
     c.addChild(head);
-    // The army (a town's garrison only to look at: it's managed in the town).
+    // The army: the hero's, or the town's garrison, managed here as on the desktop's info box (2026-11-24
+    // 07:52: "Town widget should allow stack management"); someone else's town only to look at.
     const army = hero ? hero.army : town ? upperArmy(s, town) : [];
+    const managed = !!hero || town?.owner === me;
     // Only the stacks there are until one is picked (the player moving them about): then all seven places (the owner,
     // 2026-10-26).
-    const packed = !(hero && hud.army?.selected);
+    const packed = !(managed && hud.army?.selected);
     const places = packed ? Math.max(1, army.filter(Boolean).length) : 7;
     const count = countPlace(shape);
     const { w: cw, h: ch } = StackGrid.cellSize({ size: "small", count, countFont: "medfont" });
     const at = armyPlaces(shape, cw, ch);
     const grid = new StackGrid(
-      { size: "small", at, count, countFont: "medfont", frames: !!hero, packed },
+      { size: "small", at, count, countFont: "medfont", frames: managed, packed },
       {
         creatures: hud.creatures ?? [],
-        clicks: hero ? (hud.army ?? undefined) : undefined,
+        clicks: managed ? (hud.army ?? undefined) : undefined,
         changed: () => void hud.redraw(),
         info: (slot, count) => {
           const st = army[slot];
@@ -251,7 +260,7 @@ export class HeroWidget {
     this.h = (hgt + 8) * c.scale.y;
     this.place();
     // A stack picked: the Split button over the widget's army end.
-    if (hero && hud.army?.selected) {
+    if (managed && hud.army?.selected) {
       const split = new DefButton("hsbtns9.def", 0, 0, -1);
       split.label = "button: split the picked stack";
       split.scale.set(c.scale.x * 1.25);

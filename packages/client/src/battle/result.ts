@@ -1,7 +1,8 @@
 import { type BattleState, type TextRef, alive, battleExperience, casualties as lossesOf, withLearning } from "@heroes/core";
+import { sideName } from "./sideName.ts";
 import { Container, Graphics, Rectangle, Sprite, Texture } from "pixi.js";
 import { CPRESULT, cut } from "../ui/blocks/windowParts.ts";
-import { loadImagePlayer } from "../ui/kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "../ui/modals.ts";
 import { creaturePortrait, loadDef, loadImage } from "../assets.ts";
 import { heroPortraitOf } from "./heroInfo.ts";
@@ -87,7 +88,7 @@ export async function showBattleResult(modals: Modals, field: Container, s: Batt
   for (const side of [0, 1] as const) {
     const x = side === 0 ? 21 : 392;
     const hero = s.sides[side].hero;
-    let name: Text = said(s.sides[side].name);
+    let name: Text = sideName(s, side);
     // (A hero goes by name and portrait even without a portrait of their own: the class's default.)
     if (hero) {
       const tex = await heroPortraitOf(s, side);
@@ -247,6 +248,8 @@ export async function showBattleResult(modals: Modals, field: Container, s: Batt
     if (kb > 1) button.hitArea = new Rectangle(-12, -12, button.texture.width + 24, button.texture.height + 24);
     button.eventMode = "static";
     button.cursor = "pointer";
+    // (The window's answer, as a DefButton's `answers`: a controller's ✕ presses it and carries its glyph there.)
+    (button as Sprite & { answers?: string }).answers = "confirm";
     button.on("pointerdown", () => frames[1] && (button.texture = frames[1].texture));
     win.addChild(button);
     let closed = false;

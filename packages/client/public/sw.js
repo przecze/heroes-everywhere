@@ -5,6 +5,7 @@
 // The app itself comes from the network when there is one (new builds show up at once) and from
 // its last copy when there isn't, so a single-player game goes on without a connection. The game
 // files don't change with a new build: the download stays.
+// (The names are the page's too: src/offlineStore.ts CACHE. Change neither alone.)
 const CACHE = "heroes-game-files-v1";
 const MEDIA = "heroes-media-v1";
 const APP = "heroes-app-v1";

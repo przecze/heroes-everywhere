@@ -8,14 +8,16 @@
 //   GET    /__timeline/<game>/<point>   the point's packed state (bytes)
 //   PUT    /__timeline/<game>/<point>   JSON { game, point, data: base64, moves?: base64 } (adds the point, updates the
 //                                       entry; the moves that led to it, if any, kept beside it as <point>.moves.gz)
-//   DELETE /__timeline/<game>           the game and all its points (its name kept in .deleted.json)
+//   DELETE /__timeline/<game>           the game off the list (its name kept in .deleted.json); its folder is moved
+//                                       to removed-games, never deleted, a finished one kept in human-games (gameArchive.ts)
 //   GET    /__timeline?deleted=1        the names of games deleted here, so other devices forget their copies
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { savesDir } from "./paths.ts";
 import { json, pathOf, readBytes, urlOf } from "./http.ts";
 import { allow, folderUse, grew } from "./limits.ts";
+import { archiveGame, keepAllFinished, keepFinished, sweepAllFinished } from "./gameArchive.ts";
 
 /** A point's body at most (a whole state packed is some 10-60 KB). */
 const MAX = 4 * 1024 * 1024;
@@ -44,7 +46,7 @@ const writeWhole = (file: string, body: string | Buffer) => {
 
 /** Games deleted on the server (by a device, or by hand on the server): other devices forget their own copies. */
 const DELETED = ".deleted.json";
-const readDeleted = (root: string): string[] => {
+export const readDeleted = (root: string): string[] => {
   try {
     const list = JSON.parse(readFileSync(resolve(root, DELETED), "utf8")) as unknown;
     return Array.isArray(list) ? list.filter((g): g is string => typeof g === "string") : [];
@@ -52,7 +54,7 @@ const readDeleted = (root: string): string[] => {
     return [];
   }
 };
-const writeDeleted = (root: string, list: string[]) => {
+export const writeDeleted = (root: string, list: string[]) => {
   mkdirSync(root, { recursive: true });
   writeWhole(resolve(root, DELETED), JSON.stringify([...new Set(list)].slice(-2000)));
 };
@@ -60,15 +62,24 @@ const writeDeleted = (root: string, list: string[]) => {
 export function timelineApi(req: IncomingMessage, res: ServerResponse, sub = "") {
   // A player's own folder (vite.config.ts), else the owner's.
   const root = resolve(savesDir(), sub, "timeline");
+  // (The first request after a start archives every player's finished games, not only this one's.)
+  try {
+    sweepAllFinished();
+  } catch (err) {
+    console.error("timeline: archiving finished games:", err);
+  }
   const [game, point, ...rest] = pathOf(req).split("/").filter(Boolean).map(decodeURIComponent);
   if (rest.length || (game && !NAME.test(game)) || (point && !NAME.test(point))) return json(res, { error: "bad name" }, 400);
   if (!game) {
     if (req.method !== "GET") return json(res, { error: "GET the list" }, 405);
     if (urlOf(req).searchParams.has("deleted")) return json(res, readDeleted(root));
+    keepAllFinished(root, sub);
+    // (Each with how many points it has here, from every device: Load Game shows a game as a group of so many saves.)
     const games = existsSync(root)
       ? readdirSync(root)
-          .map((g) => readIndex(resolve(root, g))?.game)
-          .filter((g): g is Index["game"] => !!g)
+          .map((g) => readIndex(resolve(root, g)))
+          .filter((i): i is Index => !!i?.game)
+          .map((i) => ({ ...i.game, points: i.points.length }))
       : [];
     return json(res, games.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)));
   }
@@ -79,7 +90,7 @@ export function timelineApi(req: IncomingMessage, res: ServerResponse, sub = "")
       return index ? json(res, index) : json(res, { error: "no such game" }, 404);
     }
     if (req.method === "DELETE") {
-      rmSync(dir, { recursive: true, force: true });
+      archiveGame(dir, game, sub);
       writeDeleted(root, [...readDeleted(root), game]);
       return json(res, { deleted: game });
     }
@@ -120,6 +131,8 @@ export function timelineApi(req: IncomingMessage, res: ServerResponse, sub = "")
         // The entry follows the newest point (another device may have sent a newer one before).
         if ((entry.updatedAt ?? 0) >= (index.game.updatedAt ?? 0)) index.game = entry;
         writeWhole(resolve(dir, "index.json"), JSON.stringify(index));
+        // A finished game goes into the human-games archive too, for good.
+        if (index.game.over) keepFinished(dir, game, sub);
         grew(root, bytes.length + (moves?.length ?? 0));
         json(res, { saved: point, ...(moves ? { moves: true } : {}) });
       } catch (err) {

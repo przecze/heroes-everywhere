@@ -149,6 +149,19 @@ test("Clone: one at a time per stack, SP rounds, gone when hit by a spell or whe
   assert.equal(c3.count, 0, "the clone goes with its original");
 });
 
+test("Clone: the copy takes its own turn in the round it was made (heroes.thelazy.net Clone)", () => {
+  const s = battle([SPELL.CLONE], [[WATER, 1]], 2);
+  cast(s, SPELL.CLONE, s.units[0].pos);
+  const copy = s.units.find((u) => u.clone)!;
+  assert.equal(copy.acted, false, "not marked as having acted");
+  let itsTurn = false;
+  for (let i = 0; i < 20 && s.round === 1 && s.winner === null; i++) {
+    if (s.active === copy.id) itsTurn = true;
+    applyAction(s, { type: "defend", unit: s.active! });
+  }
+  assert.ok(itsTurn, "the clone got a turn in round 1");
+});
+
 test("Clone wears off with the new round once its rounds are up, or once dispelled", () => {
   const s = battle([SPELL.CLONE, SPELL.DISPEL], [[WATER, 1]], 1);
   cast(s, SPELL.CLONE, s.units[0].pos);

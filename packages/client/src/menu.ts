@@ -31,9 +31,12 @@ import { resolveText } from "./ui/gameText.ts";
 import { extra } from "./settings.ts";
 import { resetTutorialHints } from "./map/tutorial.ts";
 import { lang, languageChanged, tr, type Text, NONE } from "./i18n/index.ts";
-import { SavedGames, handOverGame, localGame, offerLine } from "./map/savedGames.ts";
+import { type LoadKind, SavedGames, handOverGame, localGame, offerLine } from "./map/savedGames.ts";
 import { loadMap } from "./map/loadMap.ts";
 import { startCampaignPage } from "./campaign/page.ts";
+import { chooseCampaignSet } from "./campaign/session.ts";
+import { buttonRows } from "./ui/blocks/buttonRows.ts";
+import { keepText, keptText } from "./kept.ts";
 
 /**
  * Original DEF and its centre, HotA's button art (images/<name>-normal|down|hover.png), hint, action,
@@ -74,9 +77,8 @@ const HOTA_Y = [0, 120, 240, 360, 480];
  * under it, a little bigger than HotA's, so the first screen looks made for a phone held upright.
  */
 const UPRIGHT_CROP = 580;
-const UPRIGHT_BUTTON = 1.2;
-const UPRIGHT_PER_ROW = 3;
 const UPRIGHT_GAP = 16;
+const UPRIGHT_ROWS = { perRow: 3, gap: UPRIGHT_GAP, most: 1.2, width: 800 };
 /** Continue's item (EXTRAS continueGame): wide enough for the town, the hero and the map's name side by side. */
 const CONTINUE_W = { upright: 760, sideways: 520 };
 // (Sideways tall enough for the game's line to wrap onto a second: ui/gameRows.ts.)
@@ -174,8 +176,9 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
    * squarer screen shows more of it, less enlarged.
    */
   const uprightZoom = () => {
-    const rows = Math.ceil(5 / UPRIGHT_PER_ROW);
-    const buttons = rows * 118 * UPRIGHT_BUTTON + (rows + 1) * UPRIGHT_GAP + (extra("quickGame") || extra("continueGame") ? CONTINUE_H.upright + UPRIGHT_GAP : 0);
+    // (The main menu's five buttons, HotA's 118 high, at their most.)
+    const rows = buttonRows(Array(5).fill({ w: 0, h: 118 }), { ...UPRIGHT_ROWS, room: Infinity }).height;
+    const buttons = rows + (extra("quickGame") || extra("continueGame") ? CONTINUE_H.upright + UPRIGHT_GAP : 0);
     const room = screenSize.h - uprightTop() - buttons - UPRIGHT_GAP;
     return Math.max(1, Math.min(800 / UPRIGHT_CROP, room / 600));
   };
@@ -234,12 +237,7 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
     if (picking) return;
     picking = true;
     layer.visible = false;
-    let current: string | undefined;
-    try {
-      current = localStorage.getItem("heroes.map") ?? undefined;
-    } catch {
-      current = undefined;
-    }
+    const current = keptText("heroes.map") ?? undefined;
     const choice = await pickNewGame(modals, current, mapsSoon, true).catch((err) => {
       console.error("New Game failed", err);
       return null;
@@ -286,9 +284,9 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
       image: "loadgame",
       hotaImage: ["loadgame", 250, 276],
       items: [
-        ["gtsingl.def", 649, 65, "single", "Load a saved single player game.", () => void loadHere()],
+        ["gtsingl.def", 649, 65, "single", "Load a saved single player game.", () => void loadHere("single")],
         ["gtmulti.def", 649, 180, "multi", "Rejoin your multiplayer game.", () => needsNet() || go("#map?mp")],
-        ["gtcampn.def", 646, 298, "camp", "Continue a campaign.", () => void campaignHere()],
+        ["gtcampn.def", 646, 298, "camp", "Continue a campaign.", () => void loadHere("campaign")],
         ["gttutor.def", 647, 412, "tutor", "Load a saved tutorial game.", () => void loadHere()],
         ["gtback.def", 645, 517, "back", "Back to the main menu.", () => show("main")],
       ],
@@ -299,10 +297,11 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
    * Load Game: the saved games' window over the menu, as in HotA (the menu's picture around it, its
    * music going on; The owner: "the same backdrop as the main menu, and the music continues"); with none
    * anywhere, the original's "There are no Saved Games to load". A game picked goes to the map page
-   * ("#map?loaded", the game handed over in the tab's storage); a game with friends to its room.
+   * ("#map?loaded", the game handed over in the tab's storage); a game with friends to its room. `kind`: Single Player
+   * lists a scenario's games, Campaign the campaigns (one row per run, its timeline through the scenarios played).
    */
   let checking = false;
-  async function loadHere() {
+  async function loadHere(kind?: LoadKind) {
     if (checking) return;
     checking = true;
     layer.visible = false;
@@ -328,12 +327,12 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
           go(handOverGame(st) ? "#map?loaded" : "#map?load");
           return true;
         },
-        playedAt: () => Number(localStorage.getItem(PLAYED_AT) ?? 0),
+        playedAt: () => Number(keptText(PLAYED_AT) ?? 0),
         openRoom: (id) => go(`#map?room=${id}`),
         loadMap,
         overMenu: true,
       });
-      await saved.load();
+      await saved.load(undefined, kind);
     } catch (err) {
       console.error("Load Game failed", err);
       mapsSoon = undefined;
@@ -345,11 +344,7 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
 
   /** A campaign set's screen (the campaign screens show the set chosen last). */
   function campaignSet(set: number) {
-    try {
-      localStorage.setItem("heroes.campaignSet", String(set));
-    } catch {
-      // (No storage: the screens show the first set.)
-    }
+    chooseCampaignSet(set);
     void campaignHere();
   }
 
@@ -471,25 +466,17 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
       const bottom = 600 * zoom;
       // Under the picture, in rows of three (the last row's centred), each button a little enlarged
       // (smaller on a tablet's squarer screen, where the picture can't shrink further).
-      const rows = Math.ceil(buttons.length / UPRIGHT_PER_ROW);
-      const room = screenSize.h - top - bottom - (rows + 1) * UPRIGHT_GAP - (quick ? qh + UPRIGHT_GAP : 0);
-      const k = Math.min(UPRIGHT_BUTTON, room / rows / Math.max(...sizes.map((s) => s.h)), (800 - (UPRIGHT_PER_ROW + 1) * UPRIGHT_GAP) / UPRIGHT_PER_ROW / Math.max(...sizes.map((s) => s.w)));
-      const cw = Math.max(...sizes.map((s) => s.w)) * k;
-      const ch = Math.max(...sizes.map((s) => s.h)) * k;
-      const gap = (800 - UPRIGHT_PER_ROW * cw) / (UPRIGHT_PER_ROW + 1);
+      const room = screenSize.h - top - bottom - (quick ? qh + UPRIGHT_GAP : 0);
+      const grid = buttonRows(sizes, { ...UPRIGHT_ROWS, room });
       // A tall phone's room to spare above and below the block, half each (nearer the thumb).
-      const spare = Math.max(0, (room - rows * ch) / 2);
-      const y0 = bottom + UPRIGHT_GAP + spare;
+      const y0 = bottom + Math.max(0, (room - grid.height) / 2);
       buttons.forEach((b, i) => {
-        const row = Math.floor(i / UPRIGHT_PER_ROW);
-        const inRow = Math.min(UPRIGHT_PER_ROW, buttons.length - row * UPRIGHT_PER_ROW);
-        const left = (800 - inRow * cw - (inRow - 1) * gap) / 2;
-        const col = i % UPRIGHT_PER_ROW;
-        b.scale.set(k);
-        b.position.set(Math.round(left + col * (cw + gap) + (cw - sizes[i].w * k) / 2), Math.round(y0 + row * (ch + UPRIGHT_GAP) + (ch - sizes[i].h * k) / 2));
+        const at = grid.at(i);
+        b.scale.set(grid.k);
+        b.position.set(Math.round(at.x), Math.round(y0 + UPRIGHT_GAP + at.y));
       });
       // The Quick game centred under the rows.
-      quick?.position.set(Math.round((800 - qw) / 2), Math.round(y0 + rows * (ch + UPRIGHT_GAP)));
+      quick?.position.set(Math.round((800 - qw) / 2), Math.round(y0 + grid.height));
     }
     // One after another, top to bottom: each fades in and slides in from the right.
     buttons.forEach((b, i) => {
@@ -545,13 +532,7 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
   return root;
 
   async function offerElsewhere() {
-    const at = () => {
-      try {
-        return Number(localStorage.getItem(PLAYED_AT) ?? 0);
-      } catch {
-        return 0;
-      }
-    };
+    const at = () => Number(keptText(PLAYED_AT) ?? 0);
     const other = await elsewhere(localGame(), at()).catch(() => null);
     // (The game going on here was finished on another device: it's forgotten here, nothing to offer.)
     if (other?.kind === "over") return forgetLocal();
@@ -560,10 +541,7 @@ export async function startMenuPage(app: Application, modals: Modals, { still = 
     const answer = await messageBox(modals, offerLine(other.meta), 0, { buttons: YES_NO });
     if (answer === "yes") return void go(`#map?cloud=${encodeURIComponent(other.meta.slot)}`);
     // No: not asked again until it's played there once more.
-    try {
-      localStorage.setItem(PLAYED_AT, String(Date.now()));
-    } catch {
-      // (No storage: asked again next time.)
-    }
+    // (No storage: asked again next time.)
+    keepText(PLAYED_AT, String(Date.now()));
   }
 }

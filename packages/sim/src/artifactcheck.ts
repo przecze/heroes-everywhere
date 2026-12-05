@@ -288,6 +288,9 @@ export function proveArtifact(data: GameData, id: number, pick: () => SceneRun &
           foeUnit(t).count = 500;
           const u = units(t)[0];
           u.firstHp = 1;
+          const count = u.count;
+          // (No other healer: a First Aid Tent mends the wound as well.)
+          for (const x of t.units) if (x.machine === "tent") x.count = 0;
           // (Wounds close as a round begins: wait for the stack's turn in the next round.)
           let newRound = false;
           for (let k = 0; k < 80 && t.winner === null; k++) {
@@ -296,7 +299,9 @@ export function proveArtifact(data: GameData, id: number, pick: () => SceneRun &
             if (ev.some((e) => e.e === "round")) newRound = true;
             if (newRound && ev.some((e) => e.e === "turn" && e.unit === u.id)) break;
           }
-          return t.units[u.id].firstHp > 1;
+          // (Still all there: a blow taken in between changes the top creature too. The AI stack's own attack, struck back
+          // at, read as a wound closed without the elixir.)
+          return t.units[u.id].count === count && t.units[u.id].firstHp > 1;
         };
         check("regeneration", healed(A.b) && !healed(B.b) ? true : healed(A.b) ? "the wound closed without it too" : "the wound didn't close");
         break;

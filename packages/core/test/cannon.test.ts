@@ -70,7 +70,11 @@ test("the Cannon shoots at the walls when attacking, once a turn; it loses at mo
   assert.equal(logTexts(s).slice(before).filter((l) => /The cannon/.test(l)).length, 1, "one ball");
   assert.equal(cannon.shots, shots - 1);
   takeDamage(s, cannon, 100000);
-  assert.equal(cannon.firstHp, 600 - 240);
+  assert.equal(cannon.count, 0, "without Artillery one blow can destroy it");
+  const guarded = battle(5, 1, true);
+  const c2 = guarded.units.find((u) => u.machine === "cannon")!;
+  takeDamage(guarded, c2, 100000);
+  assert.equal(c2.firstHp, 600 - 240, "with Artillery it keeps 60%");
 });
 
 test("HotA's Ballista rolls (2-3) x (hero attack + 5), not the Shadow of Death + 1", () => {

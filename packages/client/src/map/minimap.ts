@@ -1,9 +1,10 @@
 // The minimap: terrain coloured as VCMI's terrains.json has it (darker where blocked), owned
 // objects and heroes in their players' colours, the shroud black, and the white frame of what the
 // map view shows. A click or drag on it calls `onPick` with the tile.
-import { maskTiles, type AdventureState, type World } from "@heroes/core";
+import { maskTiles, viewSights, worldViewKind, type AdventureState, type World } from "@heroes/core";
 import type { H3Map } from "@heroes/formats";
 import { Container, Graphics, Sprite, Texture } from "pixi.js";
+import { PICKED } from "../ui/blocks/palette.ts";
 
 // Minimap colours per terrain (unblocked, blocked), from VCMI's terrains.json; HotA terrains approximated.
 const MINI: [number, number][] = [
@@ -15,6 +16,8 @@ export const PLAYER_RGB = [0xff0000, 0x3152ff, 0x9c7352, 0x429429, 0xff8400, 0x8
 export class Minimap extends Container {
   private readonly picture = new Sprite();
   private readonly frame = new Graphics();
+  /** A tile pointed out from a window over the map (Town Portal's list: the town picked), blinking. */
+  private readonly marker = new Graphics();
   private source: HTMLCanvasElement | null = null;
   private mapSize = 1;
   private readonly size: number;
@@ -26,7 +29,8 @@ export class Minimap extends Container {
   constructor(size: number) {
     super();
     this.size = size;
-    this.addChild(this.picture, this.frame);
+    this.addChild(this.picture, this.frame, this.marker);
+    this.marker.eventMode = "none";
     this.picture.eventMode = "static";
     this.picture.cursor = "pointer";
     // The sprite is scaled to `size`, so its local coordinates are already the texture's (one pixel a tile).
@@ -81,6 +85,23 @@ export class Minimap extends Container {
       .stroke({ color: 0xffffff, width: Math.max(1, this.size / 144) });
   }
 
+  /**
+   * Points a tile out (a town picked in Town Portal's list: HotA lights it on the minimap, a player's note 2026-11-18
+   * 15:02), a yellow ring blinking round it; null takes it away.
+   */
+  mark(at: { x: number; y: number } | null) {
+    this.marker.clear();
+    this.blink?.();
+    this.blink = null;
+    if (!at) return;
+    const k = this.size / this.mapSize;
+    const r = Math.max(4, k * 2.5);
+    this.marker.circle((at.x + 0.5) * k, (at.y + 0.5) * k, r).stroke({ color: PICKED, width: 2 }).circle((at.x + 0.5) * k, (at.y + 0.5) * k, r + 2).stroke({ color: 0x000000, width: 1 });
+    const t = setInterval(() => (this.marker.destroyed ? clearInterval(t) : (this.marker.visible = !this.marker.visible)), 400);
+    this.blink = () => (clearInterval(t), (this.marker.visible = true));
+  }
+  private blink: (() => void) | null = null;
+
   /** Redraws owned objects, heroes and the shroud over the terrain. */
   draw(s: AdventureState, world: World, level: number, me: number) {
     const src = this.source;
@@ -115,6 +136,23 @@ export class Minimap extends Container {
         }
       }
       g.putImageData(img, 0, 0);
+    }
+    // View Air / View Earth cast this turn: the towns, heroes and mines they show stand on the minimap too, fog or not,
+    // in their owners' colours (grey: nobody's); the fog stays (HotA 1.7.2: the effect is the World View's, until the
+    // turn ends). A player's note 2026-11-18 12:54.
+    const seen = viewSights(s, me);
+    const shown = (o: (typeof s.objects)[number]) => o.town || worldViewKind(o) === "mine";
+    for (const id of seen.objects) {
+      const o = s.objects[id];
+      if (!o || o.z !== level || !shown(o)) continue;
+      g.fillStyle = o.owner >= 0 ? colour(o.owner) : "#8c8c8c";
+      for (const { dx, dy } of [...maskTiles(o.block, 0), ...maskTiles(o.visit, 1)]) g.fillRect(o.x + dx, o.y + dy, 1, 1);
+    }
+    for (const id of seen.heroes) {
+      const h = s.heroes[id];
+      if (!h || h.removed || h.z !== level) continue;
+      g.fillStyle = colour(h.owner);
+      g.fillRect(h.x, h.y, 1, 1);
     }
     const old = this.picture.texture;
     this.picture.texture = Texture.from(c);

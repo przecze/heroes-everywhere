@@ -1,7 +1,7 @@
 import type { AdventureState } from "@heroes/core";
 import type { ClientMessage, ServerMessage } from "@heroes/server";
 import serverWorkerUrl from "virtual:heroes-server-worker";
-import { lang, tr } from "./i18n/index.ts";
+import { lang, languageChanged, tr } from "./i18n/index.ts";
 import { retryNotice, setRetryText } from "./net.ts";
 
 setRetryText(() => tr("Connection trouble: trying again…"));
@@ -18,6 +18,8 @@ export function localConnection(): Connection {
   const worker = new Worker(`${serverWorkerUrl}${serverWorkerUrl.includes("?") ? "&" : "?"}lang=${lang()}`, { type: "module" });
   // (The worker retrying a download: the page's notice.)
   worker.addEventListener("message", (e: MessageEvent<{ net?: number }>) => e.data.net !== undefined && retryNotice(e.data.net));
+  // (The game's names and messages, made in the worker, follow a switch of the language.)
+  languageChanged.add(() => worker.postMessage({ lang: lang() }));
   return {
     send: (msg, seat) => worker.postMessage({ msg, seat }),
     onMessage: (cb) =>

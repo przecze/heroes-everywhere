@@ -1,6 +1,7 @@
 // The whole battle's log in a window to scroll through (EXTRAS battleLog; The owner 2026-11-02 20:13: "allow scrolling
 // through the full battle log ... all these special effects that applied, because I want to be able to review it").
 // The original's console shows two lines and its arrows step back a line at a time; a phone has no room for that.
+import { GLYPH } from "../ui/blocks/palette.ts";
 import { Container, Graphics } from "pixi.js";
 import { WHITE, YELLOW } from "../text.ts";
 import { DefButton, blankButton, label } from "../ui/kit.ts";
@@ -58,6 +59,6 @@ export async function logPicture(): Promise<Container> {
   c.addChild(await blankButton(48, 36));
   const g = new Graphics();
   for (let i = 0; i < 4; i++) g.rect(12, 8 + i * 6, i === 3 ? 14 : 24, 3);
-  c.addChild(g.fill(0xe8c860));
+  c.addChild(g.fill(GLYPH));
   return c;
 }

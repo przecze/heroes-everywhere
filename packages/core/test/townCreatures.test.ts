@@ -120,13 +120,25 @@ test("Wraiths drain 2 spell points once a round, not again after waiting", () =>
   assert.equal(foe.mana, 18, "the waited Wraiths' second turn drains nothing");
 });
 
-test("Wraiths regenerate fully at the round's start", () => {
+test("Wraiths regenerate fully as their turn first comes up in a round, not as the round begins (VCMI's getNextStack)", () => {
   const s = battle([[WRAITH, 5]], [[GNOLL, 5]]);
   const w = s.units[0];
   w.firstHp = 1;
   applyAction(s, { type: "defend", unit: 0 });
   applyAction(s, { type: "defend", unit: 1 });
+  assert.equal(s.active, 0);
   assert.equal(w.firstHp, 18);
+  // A faster enemy acts first in the new round: the Wraiths are still hurt until their own turn.
+  const r = battle([[WRAITH, 5]], [[ANGEL, 1]]);
+  const v = r.units[0];
+  for (let i = 0; i < 4; i++) applyAction(r, { type: "defend", unit: r.active! });
+  assert.equal(r.round, 3);
+  v.firstHp = 1;
+  assert.equal(r.active, 1, "the Angels first");
+  assert.equal(v.firstHp, 1, "not yet");
+  applyAction(r, { type: "wait", unit: 1 });
+  assert.equal(r.active, 0);
+  assert.equal(v.firstHp, 18, "as their turn comes up");
 });
 
 test("Zombies' disease: -2 Attack and Defense for 3 rounds; Red Dragons (level 1-3 immune) shrug it off", () => {

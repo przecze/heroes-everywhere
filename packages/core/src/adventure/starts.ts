@@ -12,13 +12,15 @@ import { COMBOS, SLOT, SPELLBOOK_ARTIFACT, giveArtifact, initEquipment, randomAr
 import { chooseSkill, gainExperience, skillUse } from "./combat.ts";
 import { experienceForLevel } from "./experience.ts";
 import { buildBoat, cannotBuildBoat } from "./rules.ts";
-import { B, build, cannotBuild, dwellingId, townInfo, weeklyGrowth } from "./town.ts";
+import { build, cannotBuild, dwellingId, weeklyGrowth } from "./town.ts";
+import { B, townInfo } from "./buildings.ts";
 import type { AdvObject, AdventureState, ArmySlot, Hero } from "./types.ts";
 import type { RandomMapOptions } from "./rmg.ts";
 import { type World, Terrain, heroSight, reveal, tileSpan, visitTile } from "./world.ts";
-import { makeHero } from "./create.ts";
+import { makeHero } from "./heroFactory.ts";
 import { maxMana } from "./magic.ts";
 import { TOWNS } from "../townData.ts";
+import { isBookSpell } from "../spells.ts";
 
 export interface StartPreset {
   name: string;
@@ -368,7 +370,7 @@ export function applyStart(s: AdventureState & HasRng, w: World, key: string) {
     initEquipment(hero);
     if (preset.spells) {
       hero.equipped![SLOT.SPELLBOOK] = SPELLBOOK_ARTIFACT;
-      hero.spells = (data.spells ?? []).filter((sp) => sp && sp.level >= 1 && sp.level <= preset.spells && !(s.banned?.spells ?? []).includes(sp.id)).map((sp) => sp.id);
+      hero.spells = (data.spells ?? []).filter((sp) => sp && isBookSpell(sp.id) && sp.level >= 1 && sp.level <= preset.spells && !(s.banned?.spells ?? []).includes(sp.id)).map((sp) => sp.id);
     }
     for (const tier of preset.artifacts) {
       const pool = randomArtifactPool(data.artifacts, tier, banned).filter((a) => !setParts.has(a));
@@ -426,7 +428,7 @@ export function applyStart(s: AdventureState & HasRng, w: World, key: string) {
       initEquipment(visitor);
       if (preset.spells) {
         visitor.equipped![SLOT.SPELLBOOK] = SPELLBOOK_ARTIFACT;
-        visitor.spells = (data.spells ?? []).filter((sp) => sp && sp.level >= 1 && sp.level <= Math.min(3, preset.spells) && !(s.banned?.spells ?? []).includes(sp.id)).map((sp) => sp.id);
+        visitor.spells = (data.spells ?? []).filter((sp) => sp && isBookSpell(sp.id) && sp.level >= 1 && sp.level <= Math.min(3, preset.spells) && !(s.banned?.spells ?? []).includes(sp.id)).map((sp) => sp.id);
       }
       visitor.movement = visitor.maxMovement = maxMovement(w, visitor);
       visitor.mana = maxMana(visitor);

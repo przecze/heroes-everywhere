@@ -823,7 +823,6 @@
     "vcmi/config/spells/other.json": "0a1c693f534f15562e64603a71a64706180d4ae4e1715daad091a572b7bd9a27",
     "vcmi/config/spells/timed.json": "988953862a17a9afb2b4504ebf90810da5bc2b8da3d8c6569411d824173df430",
     "vcmi/config/spells/vcmiAbility.json": "9e41e12226a4b12619821e74617469fc930c07c8b9666188892191b98e2b6f5f",
-    "vcmi/config/terrainViewPatterns.json": "10112af0063f32b5bcc8d1b201c3223f494bdc7a77d27122a95d0c4e1d704877",
     "vcmi/config/terrains.json": "f1cfbb275e47c1e5dbae7a109ca1c675845504742b205bf867f1746bc6448a3d"
   }
 }

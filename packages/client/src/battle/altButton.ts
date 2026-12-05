@@ -3,8 +3,12 @@
 // shows the combat cursor's "can't" sign in that slot while the stack has no alternative; here the
 // slot is the original's brown button with the combat cursor of what a click on the field does now:
 // the arrow (shoot) or the sword (melee), the wings (Harpies fly back) or the sword (they stay), the
-// spell or the sword. Pressed in while the alternate action is on.
-import { type AlternateAction, type BattleState, type Unit, casterSpells, stats } from "@heroes/core";
+// spell or the sword. Pressed in while the alternate action is on. Magogs, Liches and Power Liches have three steps
+// (shoot, aim the blast at any hex, fight hand to hand: a player 2026-11-19): the middle one shows the arrow pressed in,
+// so each step looks different and its tip and hold say which comes next (2026-11-24T12-45-59: two presses
+// landed on the sword, the middle step looked and read like hand to hand).
+import { OFF_ALPHA } from "../ui/blocks/standing.ts";
+import { type AlternateAction, type BattleState, type Unit, areaShooter, casterSpells, stats } from "@heroes/core";
 import { Container, Graphics, Sprite, Texture } from "pixi.js";
 import { CombatCursor, combatCursorPicture } from "../cursors.ts";
 import { blankButtonNow, preloadBlankButton } from "../ui/kit.ts";
@@ -12,6 +16,13 @@ import { type Text, NONE, fmt, said, tr } from "../i18n/index.ts";
 
 export const ALT_W = 48;
 export const ALT_H = 36;
+
+/**
+ * The step the alternate action is at for the stack whose turn it is: its usual action, the alternate one, or (area
+ * shooters only, between the two) the blast aimed at any hex. The one value the button's picture, its tip and its
+ * hold are drawn from (aim.ts altMode).
+ */
+export type AltMode = "usual" | "ground" | "alternate";
 
 /** The cursor each choice shows: [the usual, the alternate]. */
 const ICONS: Record<AlternateAction, [number, number]> = {
@@ -34,9 +45,13 @@ function picture(i: number): Texture | null {
 }
 
 /** What the button's tip says (the console line while it's pointed at). */
-export function altTip(kind: AlternateAction | null, on: boolean, touch = false): Text {
+export function altTip(kind: AlternateAction | null, mode: AltMode, touch = false, blast = false): Text {
   const key = touch ? "" : " (Alt)";
   if (!kind) return tr(`Alternate action%1: none for this stack`, key);
+  // (A blast's three steps: shoot, then any hex, then hand to hand.)
+  if (kind === "melee" && blast && mode === "usual") return tr("Alternate action%1: shoot (press to aim the blast at any hex)", key);
+  if (mode === "ground") return tr("Alternate action%1: aim the blast at any hex (press to fight hand to hand)", key);
+  const on = mode === "alternate";
   const [now, other] = {
     melee: [tr("shoot"), tr("fight hand to hand")],
     stay: [tr("strike and return"), tr("strike and stay")],
@@ -63,7 +78,7 @@ export function powerName(s: BattleState, u: Unit): Text {
  * special unit ability or that it switches modes"): the stack whose turn it is, what a tap on the field does now and
  * what a press of the button makes it do instead; with no choice, what the button is for.
  */
-export function altHelp(s: BattleState | null | undefined, u: Unit | undefined, kind: AlternateAction | null, on: boolean, touch = false, noShots = false): Text {
+export function altHelp(s: BattleState | null | undefined, u: Unit | undefined, kind: AlternateAction | null, mode: AltMode, touch = false, noShots = false): Text {
   const key = touch ? NONE : fmt`\n\n${tr("Key: Alt (or hold Shift)")}`;
   const who = s && u ? said(stats(s, u).plural) : NONE;
   // (The original's popups put their title in braces: drawn gold.)
@@ -72,6 +87,11 @@ export function altHelp(s: BattleState | null | undefined, u: Unit | undefined, 
     const what = tr("Alternate action: switches how the stack whose turn it is acts: shoot or fight hand to hand, strike and fly back or strike and stay, use its ability or just move and attack.");
     const none = noShots && who ? tr("%1 have no shots left: they fight hand to hand.", who) : tr("This stack has only one way to act.");
     return fmt`${title}${what}\n\n${none}${key}`;
+  }
+  const on = mode === "alternate";
+  if (kind === "melee" && areaShooter(s, u) && !on) {
+    const line = mode === "ground" ? tr("%1 now aim the blast at any hex, also one they could walk to. Press: they fight hand to hand instead.", who) : tr("%1 now shoot. Press: they aim the blast at any hex instead.", who);
+    return fmt`${title}${line}${key}`;
   }
   const power = kind === "plain" || kind === "power" ? powerName(s, u) : NONE;
   // (The ability first for "plain" casters, the attack first for "power" ones: on flips which is in force.)
@@ -93,7 +113,7 @@ export class AltButton extends Container {
   private face: Container;
   private readonly icon = new Sprite();
   private kind: AlternateAction | null = null;
-  private alternate = false;
+  private mode: AltMode = "usual";
   private held = false;
   /** A shooter with no arrows left: the arrow crossed out. */
   private empty = false;
@@ -120,21 +140,23 @@ export class AltButton extends Container {
     this.draw();
   }
 
-  show(kind: AlternateAction | null, on: boolean, empty = false) {
-    if (kind === this.kind && on === this.alternate && empty === this.empty) return;
+  show(kind: AlternateAction | null, mode: AltMode, empty = false) {
+    if (!kind) mode = "usual";
+    if (kind === this.kind && mode === this.mode && empty === this.empty) return;
     this.empty = empty;
     this.kind = kind;
-    this.alternate = !!kind && on;
+    this.mode = mode;
     this.draw();
   }
 
   private draw() {
     if (this.destroyed) return;
-    const down = this.alternate !== this.held;
+    const down = (this.mode !== "usual") !== this.held;
     this.face.destroy({ children: true });
     this.face = blankButtonNow(ALT_W, ALT_H, down);
     this.addChildAt(this.face, 0);
-    const i = this.empty ? CombatCursor.Shoot : this.kind ? ICONS[this.kind][this.alternate ? 1 : 0] : CombatCursor.Blocked;
+    // (The blast at any hex: the arrow, pressed in.)
+    const i = this.empty || this.mode === "ground" ? CombatCursor.Shoot : this.kind ? ICONS[this.kind][this.mode === "alternate" ? 1 : 0] : CombatCursor.Blocked;
     const t = picture(i);
     this.icon.visible = !!t;
     if (t) {
@@ -146,7 +168,7 @@ export class AltButton extends Container {
     // Pressed in, the picture sinks with the face, as the original's buttons' pictures do.
     this.icon.position.set(ALT_W / 2 + (down ? 1 : 0), ALT_H / 2 + (down ? 1 : 0));
     // No alternative: the "can't" sign, dimmed as on HotA's bar.
-    this.icon.alpha = this.kind && !this.empty ? 1 : 0.45;
+    this.icon.alpha = this.kind && !this.empty ? 1 : OFF_ALPHA;
     // Out of arrows: the shoot cursor dimmed and struck through in red.
     this.slash.clear();
     if (this.empty) {

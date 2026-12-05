@@ -33,13 +33,14 @@ import { BattleView } from "./view.ts";
 import { setMapPadHooks } from "../map/padKeys.ts";
 import { onPageEnd } from "../pages.ts";
 import { browsersKey, undoKey } from "../chrome/browserKeys.ts";
+import { keep, keptText } from "../kept.ts";
 
 const SAVE_KEY = "heroes.battle.v1";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 function loadSaved(): { state: BattleState; seed: number } | null {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
+    const raw = keptText(SAVE_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -47,11 +48,8 @@ function loadSaved(): { state: BattleState; seed: number } | null {
 }
 
 function save(state: BattleState, seed: number) {
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify({ state, seed }));
-  } catch {
-    // Storage can be unavailable (private mode); the battle just won't survive a reload.
-  }
+  // Storage can be unavailable (private mode); the battle just won't survive a reload.
+  keep(SAVE_KEY, { state, seed });
 }
 
 export async function startBattlePage(app: Application) {
@@ -82,10 +80,11 @@ export async function startBattlePage(app: Application) {
     view.update(msg.state, msg.events, msg);
   });
   // An addition (EXTRAS battleUndo): the battle back to before the last decision.
-  view.onUndo = () => conn.send({ t: "battleUndo" });
+  view.undoing.send = () => conn.send({ t: "battleUndo" });
   view.onApplied = (s) => {
     const w = s.winner;
-    $("status").textContent = w === null ? tr("Round %1", s.round) : w === "draw" ? tr("Draw") : tr("%1 wins", s.sides[w].name);
+    // (The round is in the battle's own line; a line here sat over the windows' OK on the phone.)
+    $("status").textContent = w === null ? "" : w === "draw" ? tr("Draw") : tr("%1 wins", s.sides[w].name);
   };
 
   // Toolbar
@@ -232,7 +231,7 @@ export async function startBattlePage(app: Application) {
   window.addEventListener("keydown", (e) => {
     if ((e.target as HTMLElement).closest("textarea, input, select")) return;
     // Ctrl+Z (Cmd+Z): Undo (EXTRAS battleUndo), before the browser's keys take it.
-    if (undoKey(e) && view.undo()) return void e.preventDefault();
+    if (undoKey(e) && view.undoing.take()) return void e.preventDefault();
     if (browsersKey(e)) return;
     if (view.onKey(e.key)) return;
     if (e.key === "n") void newBattle();

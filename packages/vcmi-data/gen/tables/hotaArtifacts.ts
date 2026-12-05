@@ -10,7 +10,8 @@ const TIER: Record<string, string> = { TREASURE: "T", MINOR: "N", MAJOR: "J", RE
 export default {
   out: "hotaArtifacts.ts",
   make(up) {
-    const { entries } = loadConfig(up, "artifacts", { skip: /\/gameBalance\// });
+    // With the gameBalance submod's changes (the Cannon's value 3000, heroes.thelazy.net War Machine).
+    const { entries } = loadConfig(up, "artifacts", { skip: /\/bannedArtifacts\// });
     const ids = new Map<string, number>([["cannon", 146], ...(hotaMapIds(up, "artifacts").list as [string, number][])]);
     const rows: [number, unknown][] = [];
     for (const [k, id] of ids) {

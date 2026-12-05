@@ -1,9 +1,11 @@
 // Hero movement on the adventure map, per heroes.thelazy.net/index.php/Movement.
-import { skillFactor, specialtyValue } from "../specialty.ts";
+import { skillFactor, specialtyCreatureSpeed, specialtyValue } from "../specialty.ts";
 import { LOGISTICS, NAVIGATION, skillLevel } from "../skills.ts";
 import { bonus, hasBonus } from "./artifacts.ts";
 import type { AdventureState, Hero, Pos } from "./types.ts";
-import { Terrain, type World, isRevealed } from "./world.ts";
+import { Terrain, type World, exitPassable, isRevealed } from "./world.ts";
+import { closedFrom } from "./entranceSides.ts";
+import { favorableWinds } from "./grounds.ts";
 
 /** Daily movement by the speed of the slowest creature (0..11+). */
 const BASE_MOVEMENT = [1300, 1360, 1430, 1500, 1560, 1630, 1700, 1760, 1830, 1900, 1960, 2000];
@@ -62,7 +64,8 @@ export function seaMovement(w: World, h: Hero): number {
 
 /** A full day's points on land (the slowest stack, Logistics, the land artifacts, Stables). */
 export function landMovement(w: World, h: Hero): number {
-  const speeds = h.army.filter((x) => x).map((x) => w.creatures[x!.creature].speed);
+  // heroes.thelazy.net Movement: speed artifacts, Sir Mullich and native terrain don't count, a creature specialty does.
+  const speeds = h.army.filter((x) => x).map((x) => w.creatures[x!.creature].speed + specialtyCreatureSpeed(h, x!.creature));
   const slowest = speeds.length ? Math.min(...speeds) : 11;
   // Stables (HotA): +300 a day for the rest of the week.
   const stables = h.stablesWeek === w.week ? 300 : 0;
@@ -112,22 +115,27 @@ function terrainCostOf(w: World, h: Hero, terrain: number): number {
   // A Trailblazer guides the hero through the wasteland this week: 75 a tile, natives and
   // Pathfinding too (the mod's "down to 75%"; heroes.thelazy.net's Movement page).
   if (terrain === WASTELAND && bonus(h, "WASTELAND_GUIDE")) return 75;
-  if (c <= 100 || nativeTo(w, h, terrain)) return Math.min(c, 100);
-  // Nomads in the army: no penalty on their terrain (sand).
+  // At sea Pathfinding counts for nothing (the wiki's table names the land terrains only).
+  if (terrain === Terrain.WATER) return c;
+  // No penalty: plain ground, an army all native to it, Nomads in the army on sand. Pathfinding
+  // still lowers it below 100 in HotA.
   const name = TERRAIN_NAMES[terrain];
-  if (h.army.some((x) => x && w.creatures[x.creature]?.abilities.some((b) => b.type === "NO_TERRAIN_PENALTY" && b.subtype === name))) return 100;
-  return penalised(h, c);
+  const plain = c <= 100 || nativeTo(w, h, terrain) || h.army.some((x) => x && w.creatures[x.creature]?.abilities.some((b) => b.type === "NO_TERRAIN_PENALTY" && b.subtype === name));
+  return penalised(h, plain ? 100 : c);
 }
 
-/** A penalty terrain's cost after Pathfinding, Wayfarer's Boots and Ergon (not the army's nativity). */
+/**
+ * A land terrain's cost (100, or its penalty) after Pathfinding, Wayfarer's Boots and Ergon. HotA's
+ * Pathfinding (heroes.thelazy.net Pathfinding): 25 points off a tile per level, down to 95 / 90 / 85,
+ * on every land terrain, the plain ones too (Dirt, Grass, Lava, Subterranean, Highlands 95 / 90 / 85%).
+ * Wayfarer's Boots take off the whole penalty.
+ */
 function penalised(h: Hero, c: number): number {
-  // Pathfinding (HotA): rough terrain costs 25 points less per level, down to 95/90/85;
-  // Wayfarer's Boots (HotA) take off the whole penalty.
   const p = skillLevel(h.skills, "pathfinding");
-  const cost = Math.max(100 - 5 * p, c - 25 * p - bonus(h, "ROUGH_TERRAIN_DISCOUNT"));
-  // Ergon (HotA): 10 points less on any terrain with a penalty (heroes.thelazy.net: at Expert
-  // Pathfinding 90 on swamp and 75 elsewhere, against 100 and 85).
-  return specialtyValue(h, "ROUGH_TERRAIN_DISCOUNT") ? cost - 10 : cost;
+  // Ergon (HotA): 10 points less on every terrain (heroes.thelazy.net Ergon: at Expert Pathfinding 90
+  // on swamp and 75 on all other terrain types, against 100 and 85).
+  const ergon = specialtyValue(h, "ROUGH_TERRAIN_DISCOUNT") ? 10 : 0;
+  return Math.max(100 - 5 * p - ergon, c - 25 * p - bonus(h, "ROUGH_TERRAIN_DISCOUNT") - ergon);
 }
 
 /** Cost of one step; the tile left decides, except road<->terrain where the terrain tile does. */
@@ -181,6 +189,7 @@ export function moveCost(w: World, s: AdventureState, h: Hero, from: Pos, to: Po
   const base = stepCost(w, h, from, to);
   const diagonal = from.x !== to.x && from.y !== to.y;
   if (h.airship) return Math.min(base, diagonal ? 141 : 100);
+  if (sailing(h) && favorableWinds(w, w.index(from.x, from.y, from.z)) && favorableWinds(w, w.index(to.x, to.y, to.z))) return Math.floor((base * 2) / 3);
   const penalty = (eff: number) => Math.floor((200 - eff) * (diagonal ? 1.414 : 1));
   const fly = flying(s, h);
   const i = w.index(to.x, to.y, to.z);
@@ -229,12 +238,18 @@ export function canStepToday(w: World, s: AdventureState, h: Hero, onlyExplored 
 
 /**
  * Beyond HotA (EXTRAS throughGarrisons, the owner 2026-11-03): a garrison of the hero's own player, unguarded and with no
- * hero in it, that a route may run through instead of stopping at (pass it to findPaths as `through`).
+ * hero in it, that a route may run through instead of stopping at (pass it to findPaths as `through`); and an open gate.
  */
 export function garrisonPass(w: World, s: AdventureState, h: Hero, i: number): boolean {
   const v = w.visitBy[i];
   const o = v ? s.objects[v - 1] : undefined;
-  return !!o && (o.type === 33 || o.type === 219) && o.owner === h.owner && !w.guardedBy[i] && !w.heroAt[i];
+  if (!o || w.guardedBy[i] || w.heroAt[i]) return false;
+  // (And a Border Gate whose key the player holds, a Quest Gate once opened: the visit only steps the hero onto it
+  // (visitPlaces.ts visitGrave), so the walk goes on through, as the original's does. The computer's routes ended at
+  // every gate: with the key in hand the gate itself stayed a target worth all the land behind it, and its heroes
+  // walked from gate to gate for weeks. Grave Robber (Crag Hack 4), 2026-11-21, census: Septienna, days 2-28.)
+  if (o.type === 212 && o.subid !== 1001) return o.subid === 1000 ? !!o.data?.opened : !!s.players[h.owner]?.keys?.includes(o.subid);
+  return (o.type === 33 || o.type === 219) && o.owner === h.owner;
 }
 
 /** How many steps of a route (hero's tile first) today's movement takes. */
@@ -286,21 +301,43 @@ export interface PathNode {
 }
 
 /**
+ * A journey of several legs (the computer's far routes: plan/unlock.ts routesOf): the search goes on past a boarding and
+ * a landing, each at the day's end, so one route map holds the walk to a boat, the sea, the far shore and the next sea
+ * after it. Also from a shipyard's gate onto the water where its boat is put, and through a whirlpool or a monolith
+ * with several exits to each of them (the rules pick one at random: the far sides are all on the map, the walk learns
+ * which it got).
+ */
+export interface Legs {
+  /** The cost the journey goes on at after a boarding or a landing made at `cost`: the end of that day. */
+  dayEnd: (cost: number) => number;
+  /** Shipyards whose boat the journey may sail in: the gate's tile -> the water its boat is put on. */
+  yards?: Map<number, number>;
+  /** What a boat from a yard costs in movement: the day it is boarded on is the next. */
+  yardCost?: number;
+  /** A step's cost on foot and at sea, as a share of the hero's own day (its day at sea is not its day on land). */
+  rate?: [number, number];
+  /** The journey may begin through the monolith, gate or whirlpool the hero stands on (the rules' revisit, a player's
+   * Space bar): the plan's walker enters it again before the walk (plan/heroes.ts go). */
+  revisit?: boolean;
+}
+
+/**
  * Dijkstra from the hero over passable tiles. Visitable objects, guarded
  * tiles and other heroes end a path; you can step onto them but not through.
- * `through`: stops the route may carry on past (the AI planning beyond today: guards it can beat).
+ * `through`: stops the route may carry on past (the AI planning beyond today: guards it can beat), told the
+ * tile and the cost of getting there.
  * `beyond`: routes go on from a teleport's exit (the AI weighing what lies past a monolith or a
  * gate; walked, the hero stops at the entrance, is carried over and goes on from there).
  * `enough`: asked of each tile as its cost is settled (cheapest first); true ends the search there
  * (the AI's far search, once nothing further could be worth the walk). The tiles not yet settled
  * come back with their costs so far.
  */
-export function findPaths(w: World, s: AdventureState, h: Hero, onlyExplored = false, through?: (i: number) => boolean, beyond = false, enough?: (i: number, cost: number) => boolean): Map<number, PathNode> {
+export function findPaths(w: World, s: AdventureState, h: Hero, onlyExplored = false, through?: (i: number, cost: number) => boolean, beyond = false, enough?: (i: number, cost: number) => boolean, legs?: Legs): Map<number, PathNode> {
   const outer = memo;
   memo = { w, s, h, fly: flyingOf(s, h), ww: waterWalkingOf(s, h), terrain: [] };
   depth++;
   try {
-    return searchPaths(w, s, h, onlyExplored, through, beyond, enough);
+    return searchPaths(w, s, h, onlyExplored, through, beyond, enough, h.airship ? undefined : legs);
   } finally {
     memo = outer;
     depth--;
@@ -313,14 +350,95 @@ export function findPaths(w: World, s: AdventureState, h: Hero, onlyExplored = f
  */
 const scratch: { seen: Int32Array; done: Int32Array; cost: Float64Array; prev: Int32Array; pass: Uint8Array; gen: number }[] = [];
 let depth = 0;
+/** The search's queue, one per nesting depth as `scratch`. */
+const heaps: MinHeap[] = [];
 
-function searchPaths(w: World, s: AdventureState, h: Hero, onlyExplored: boolean, through: ((i: number) => boolean) | undefined, beyond: boolean, enough?: (i: number, cost: number) => boolean): Map<number, PathNode> {
+/**
+ * Whether a tile is within the hero's patrol (always, for a hero without one or played by a person: as VCMI, the patrol
+ * binds only the computer). A patrol of 0 keeps the hero where it stands.
+ */
+export function inPatrol(s: AdventureState, h: Hero, i: number, size: number): boolean {
+  const p = h.patrol;
+  if (!p || s.players[h.owner]?.controller !== "ai") return true;
+  const z = Math.floor(i / (size * size));
+  return z === p.z && Math.abs((i % size) - p.x) + Math.abs((Math.floor(i / size) % size) - p.y) <= p.r;
+}
+
+/**
+ * The hero as the search moves it (on foot or afloat, Legs): what its steps cost is worked out once per search
+ * (its flight, water walking, each terrain's cost: they read the hero's artifacts and army) and read from here on
+ * every step.
+ */
+interface Mover {
+  h: Hero;
+  airship: boolean;
+  boat: boolean;
+  sail: boolean;
+  fly: number;
+  ww: number;
+  terrain: number[];
+}
+
+const moverOf = (s: AdventureState, h: Hero): Mover => ({ h, airship: !!h.airship, boat: h.boat !== undefined, sail: sailing(h), fly: flyingOf(s, h), ww: waterWalkingOf(s, h), terrain: [] });
+
+function searchPaths(w: World, s: AdventureState, h: Hero, onlyExplored: boolean, through: ((i: number, cost: number) => boolean) | undefined, beyond: boolean, enough?: (i: number, cost: number) => boolean, legs?: Legs): Map<number, PathNode> {
   const start = w.index(h.x, h.y, h.z);
+  // (Several legs: the hero as it walks and as it sails, whichever the tile it goes on from asks for.)
+  const onFoot = !legs || h.boat === undefined ? h : ({ ...h, boat: undefined } as Hero);
+  const atSea = !legs || h.boat !== undefined ? h : ({ ...h, boat: -1 } as Hero);
+  const [footRate, seaRate] = legs?.rate ?? [1, 1];
   if (start < 0) return new Map([[start, { cost: 0, prev: -1 }]]);
+  // (The same numbers as moveCost / passOnly / enterable give, by tile index and with the hero's costs read once:
+  // these run for every step of every search, the computer's largest single cost.)
+  const footM = moverOf(s, onFoot);
+  const seaM = atSea === onFoot ? footM : moverOf(s, atSea);
+  const tiles = w.map.tiles;
+  const { visitBy, heroAt, guardedBy, teleportTo, teleportMany, size } = w;
+  const objects = s.objects;
+  const water = (j: number) => tiles[j].terrain === Terrain.WATER;
+  const terrainOf = (m: Mover, t: number) => (m.terrain[t] ??= terrainCostOf(w, m.h, t));
+  const passOver = (m: Mover, j: number): boolean => {
+    if (m.airship) return !airshipStop(w, s, j);
+    if (m.boat || (!m.fly && !m.ww)) return false;
+    const wet = water(j);
+    // A map event on the water is no object to them: it fires for boats only (HotA 1.5.0).
+    const clear = !visitBy[j] || (wet && objects[visitBy[j] - 1]?.type === EVENT);
+    if (m.fly) return (wet || w.blocked(j)) && tiles[j].terrain !== Terrain.ROCK && clear && !heroAt[j];
+    return wet && clear && !heroAt[j];
+  };
+  const stepOf = (m: Mover, i: number, j: number, diagonal: boolean, over: boolean): number => {
+    const a = tiles[i];
+    const b = tiles[j];
+    let c: number;
+    if (a.road && b.road) c = ROAD_COST[a.road];
+    else if (a.road) c = terrainOf(m, b.terrain);
+    else c = terrainOf(m, a.terrain);
+    const base = diagonal ? Math.floor(c * 1.414) : c;
+    if (m.airship) return Math.min(base, diagonal ? 141 : 100);
+    if (m.sail && favorableWinds(w, i) && favorableWinds(w, j)) return Math.floor((base * 2) / 3);
+    const wet = m.ww && water(j) ? Math.floor((200 - m.ww) * (diagonal ? 1.414 : 1)) : Infinity;
+    if (m.fly) {
+      const p = Math.floor((200 - m.fly) * (diagonal ? 1.414 : 1));
+      return Math.min(wet, over ? p : Math.min(base, p));
+    }
+    if (wet < Infinity) return wet;
+    return base;
+  };
   // A player's routes stay on explored tiles (VCMI: unexplored tiles are blocked to the pathfinder), and so do
   // all routes in a player's view (the computer's turn is played on one: aiView.ts).
-  const explored = (onlyExplored || s.viewer !== undefined) && (s.players[h.owner]?.revealed.length ?? 0) > 0;
-  const n = w.levels * w.size * w.size;
+  const sightOwner = s.viewer !== undefined && (s.players[s.viewer]?.revealed.length ?? 0) > 0 ? s.viewer : h.owner;
+  const explored = (onlyExplored || s.viewer !== undefined) && (s.players[sightOwner]?.revealed.length ?? 0) > 0;
+  // (The computer remembers the ground it saw (plan/mind.ts known): a Necropolis's Cover of Darkness takes the land
+  // around its town out of the view every morning, and routes that stopped at its edge left the town unreachable.)
+  const known = explored ? s.players[sightOwner]?.aiFresh?.known : undefined;
+  const revealed = s.players[sightOwner]?.revealed;
+  const unknown = (j: number) => !(revealed && ((revealed[j >> 5] >>> (j & 31)) & 1) === 1) && !(known && ((known[j >> 5] >>> (j & 31)) & 1) === 1);
+  // The patrol (inPatrol): only a computer's hero's.
+  const patrol = h.patrol && s.players[h.owner]?.controller === "ai" ? h.patrol : undefined;
+  const outside = (j: number) => !!patrol && !(Math.floor(j / (size * size)) === patrol.z && Math.abs((j % size) - patrol.x) + Math.abs((Math.floor(j / size) % size) - patrol.y) <= patrol.r);
+  // (See the note at `far` below.)
+  const watchFar = !!through && !h.airship && s.players[h.owner]?.controller !== "human";
+  const n = w.levels * size * size;
   let b = scratch[depth];
   if (!b || b.seen.length !== n) b = scratch[depth] = { seen: new Int32Array(n), done: new Int32Array(n), cost: new Float64Array(n), prev: new Int32Array(n), pass: new Uint8Array(n), gen: 0 };
   const g = ++b.gen;
@@ -337,50 +455,99 @@ function searchPaths(w: World, s: AdventureState, h: Hero, onlyExplored: boolean
     pass[j] = over ? 1 : 0;
   };
   reach(start, 0, -1, false);
-  const open = new MinHeap();
+  const open = heaps[depth] ?? (heaps[depth] = new MinHeap());
+  open.clear();
   open.push(0, start);
   while (open.size) {
-    const [cost, i] = open.pop();
+    const cost = open.topKey();
+    const i = open.pop();
     if (done[i] === g) continue;
     done[i] = g;
     if (enough?.(i, cost)) break;
     // A teleport entrance continues at its exit (not for an airship: nothing is entered from the air). Not one a monster
     // guards: stepping on it is the fight, and only a won fight carries the hero through (a route past a guarded
     // Subterranean Gate led a player's computer rival's main army, 39,000 strong, into 39 Minotaur Kings, 2026-10-28).
-    const exit = i !== start && !h.airship && (!w.guardedBy[i] || !!through?.(i)) ? w.teleportTo[i] - 1 : -1;
-    if (exit >= 0 && done[exit] !== g && !w.heroAt[exit]) {
+    const exit = (i !== start || !!legs?.revisit) && !h.airship && (!guardedBy[i] || !!through?.(i, cost)) ? teleportTo[i] - 1 : -1;
+    // (Afloat here: the start as the hero is, any other tile by its water, unless flown or walked over by magic.)
+    const afloat = legs ? (i === start ? h.boat !== undefined : water(i) && !pass[i]) : h.boat !== undefined;
+    const m = afloat ? seaM : footM;
+    // Several exits (a whirlpool, a monolith of many): the journey goes on from each the player knows.
+    const many = legs && (i !== start || !!legs.revisit) && !pass[i] && (!guardedBy[i] || !!through?.(i, cost)) ? teleportMany.get(i) : undefined;
+    if (many)
+      for (const e of many) {
+        if (done[e] === g || (explored && unknown(e)) || heroAt[e] || outside(e)) continue;
+        if (seen[e] !== g || cost < costOf[e]) (reach(e, cost, i, false), open.push(cost, e));
+      }
+    // A shipyard's gate: on from the water its boat is put on, the day after.
+    const spot = !afloat ? legs?.yards?.get(i) : undefined;
+    if (spot !== undefined && done[spot] !== g && !(explored && unknown(spot))) {
+      const c = legs!.dayEnd(cost) + (legs!.yardCost ?? 0);
+      if (seen[spot] !== g || c < costOf[spot]) (reach(spot, c, i, false), open.push(c, spot));
+    }
+    // Only to an exit the player has seen (VCMI: a channel's exits as the player knows them), and onto a hero there only
+    // where going in meets them (exitPassable: an enemy's is fought from the entrance, one's own met at a gate): the
+    // route ends on that hero, so the far side's cursor tells the fight before the click, as VCMI's TELEPORT_BATTLE.
+    const exitOk = exit >= 0 && !(explored && unknown(exit)) && (!heroAt[exit] || exitPassable(s, w, h, objects[visitBy[i] - 1], exit));
+    if (exitOk && done[exit] !== g && !outside(exit)) {
       if (seen[exit] !== g || cost < costOf[exit]) {
         reach(exit, cost, i, false);
         open.push(cost, exit);
       }
     }
     // Boarding or coming ashore ends a path (unless walking on water by magic); an airship flies on.
-    if (i !== start && !h.airship && (h.boat !== undefined) !== isWater(w, i) && !pass[i]) continue;
+    if (!legs && i !== start && !h.airship && (h.boat !== undefined) !== water(i) && !pass[i]) continue;
     // Carried out of a teleport (and no guard there): the hero walks on from its exit as from the start.
     const prev = prevOf[i];
-    const arrived = beyond && i !== start && prev >= 0 && w.teleportTo[prev] - 1 === i && !w.guardedBy[i];
+    const arrived = beyond && i !== start && prev >= 0 && (teleportTo[prev] - 1 === i || (!!legs && !!teleportMany.get(prev)?.includes(i))) && !guardedBy[i] && !heroAt[i];
+    // (Aboard the boat that lay here: its tile is no stop to the journey, but for a guard that watches it.)
+    const boarded = !!legs && afloat && i !== start && !heroAt[i] && !!boatAt(w, s, i);
     // Stops end a path; from a guarded tile you can still step into its guard to attack.
-    const guard = i !== start && !arrived && !h.airship && isStop(w, s, i) && !through?.(i) ? w.guardedBy[i] : -1;
+    // (A hero on ground the owner hasn't seen isn't known: the route goes over it, as a player's does (the walk stops
+    // when the hero comes into sight: rules.ts moveHero). Darwin's Prize seed 1, day 110, 2026-11-06: a rival's hero
+    // stood unseen in a one-tile pass under a Cover of Darkness, and every move toward the rival's town was refused.)
+    const guard = i !== start && !arrived && !h.airship && (boarded ? !!guardedBy[i] : isStop(w, s, i)) && !unseenHero(w, s, h, i) && !through?.(i, cost) ? guardedBy[i] : -1;
     if (guard === 0) continue;
-    const x = i % w.size;
-    const y = Math.floor(i / w.size) % w.size;
-    const z = Math.floor(i / (w.size * w.size));
+    // (Only from the bare ground of the zone: a pickup, a building's entrance or a hero that stands in it ends the route
+    // like any other. Battle of the Sexes, the owner's note 2026-11-06 23:18: the route to 30 Halberdiers ran over a pile of
+    // Wood beside them, "should not allow walk over logs".)
+    if (guard > 0 && visitBy[i] !== guard && (heroAt[i] || (visitBy[i] && objects[visitBy[i] - 1]?.type !== EVENT))) continue;
+    const x = i % size;
+    const y = Math.floor(i / size) % size;
+    const z = Math.floor(i / (size * size));
+    const rate = afloat ? seaRate : footRate;
+    const passed = pass[i] && !h.airship;
+    const entrance = !h.airship && !!visitBy[i];
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
         if (!dx && !dy) continue;
         const j = w.index(x + dx, y + dy, z);
         if (j < 0 || done[j] === g) continue;
-        if (explored && !isRevealed(s, h.owner, j)) continue;
-        const over = passOnly(w, s, h, j);
-        if ((!over || h.airship) && !enterable(w, s, h, j)) continue;
-        // (Over water or an obstacle the hero can't stop, so nor visit, fight or meet from there: moveHero turns back.)
-        if (pass[i] && isStop(w, s, j) && !h.airship) continue;
+        if (explored && unknown(j)) continue;
+        if (outside(j)) continue;
+        const over = passOver(m, j);
+        if ((!over || h.airship) && !enterable(w, s, m.h, j)) continue;
+        // (Over water or an obstacle the hero can't stop, so nor visit, fight or meet from there: moveHero turns back. But it
+        // may land on bare ground in a monster's zone and fight there: wiki Fly, HotA 1.3.4 "to trigger a guarded object
+        // while flying or water walking you will now have to first land on an adjacent tile and fight". A player's note
+        // 2026-11-15 19:58, Crag Hack's second scenario: Water Walk to the beach the Firebirds watch was refused.)
+        if (passed && isStop(w, s, j) && !landsIntoFight(w, s, j)) continue;
         // Most objects can't be entered from the three tiles above them, nor left upwards from their entrance
         // (VCMI's CMap::canMoveBetween checks the step both ways: a hero who visited the Alchemist's Lab walked on
         // up over its roof, the owner's note 2026-11-01 21:51). A hero standing on the entrance changes nothing.
-        if (!h.airship && ((dy === 1 && closedAbove(w, s, j)) || (dy === -1 && closedAbove(w, s, i)))) continue;
-        if (guard > 0 && w.visitBy[j] !== guard) continue;
-        const c = cost + moveCost(w, s, h, { x, y, z }, { x: x + dx, y: y + dy, z });
+        if (!h.airship && ((visitBy[j] && closedFrom(w, s, j, -dx, -dy)) || (entrance && closedFrom(w, s, i, dx, dy)))) continue;
+        if (guard > 0 && visitBy[j] !== guard) continue;
+        let c = cost + stepOf(m, i, j, dx !== 0 && dy !== 0, over) * rate;
+        // (Boarding a boat or coming ashore takes the rest of the day: the journey goes on the next.)
+        if (legs && (afloat ? !water(j) : water(j) && !over && !!boatAt(w, s, j))) c = legs.dayEnd(c);
+        // (A computer's search (`through` given, the hero the computer's; A player's `through` is only their own garrisons,
+        // EXTRAS throughGarrisons, and a player may go through to the fight: a player's notes 2026-11-15 19:39 and 19:55,
+        // Crag Hack's second scenario, a green monolith and a Subterranean Gate whose far sides monsters watch did nothing
+        // with that switch on): not onto a monolith or gate whose far side a guard watches unless the
+        // hero passes that guard. Carried into its zone, the hero can only fight it or stand. The Five Rings seed 1,
+        // 2026-11-07: Teal's main hero went through a two-way monolith on day 1, landed before 15 Yetis it couldn't
+        // beat (won 0/4) and stood in a pocket of 13 tiles for the rest of the game; the town's garrison grew to 10,700.)
+        const far = watchFar ? teleportTo[j] - 1 : -1;
+        if (far >= 0 && guardedBy[far] && !through!(far, c)) continue;
         if (seen[j] !== g || c < costOf[j]) {
           reach(j, c, i, over);
           open.push(c, j);
@@ -406,6 +573,18 @@ export function fightStep(w: Pick<World, "guardedBy">, path: readonly number[]):
  * Tiles where movement has to stop: objects to visit, monster guard zones, other heroes. Not a map
  * event: it's invisible, so routes run over it as over bare ground (the walk stops there if it fires).
  */
+/** A hero on this tile the owner can't see (the tile unrevealed to them), and nothing else there to stop at. */
+export function unseenHero(w: World, s: AdventureState, h: Hero, i: number): boolean {
+  if (!w.heroAt[i] || w.visitBy[i] || w.guardedBy[i]) return false;
+  const r = s.players[h.owner]?.revealed;
+  return !!r?.length && !isRevealed(s, h.owner, i);
+}
+
+/** Bare ground in a monster's zone (no object, no hero): a hero over water or an obstacle (Fly / Water Walk) may land there, and the monster attacks. */
+export function landsIntoFight(w: World, s: AdventureState, i: number): boolean {
+  return !!w.guardedBy[i] && !w.heroAt[i] && (!w.visitBy[i] || s.objects[w.visitBy[i] - 1]?.type === EVENT) && !isWater(w, i);
+}
+
 export function isStop(w: World, s: AdventureState, i: number): boolean {
   return (!!w.visitBy[i] && s.objects[w.visitBy[i] - 1]?.type !== EVENT) || !!w.guardedBy[i] || !!w.heroAt[i];
 }
@@ -420,37 +599,7 @@ export function boatAt(w: World, s: AdventureState, i: number) {
 
 const isWater = (w: World, i: number) => w.map.tiles[i].terrain === Terrain.WATER;
 
-/**
- * Objects entered from above too (VCMI's isOnVisitableFromTopList: OBJECTS.TXT's classes 2-5): monsters, heroes,
- * artifacts, resources, Pandora's Box and the Treasure Chest, and these sea and road-side objects. Everything else only from the side or below.
- */
-const FROM_TOP = new Set([
-  54, 71, 72, 73, 74, 75, 162, 163, 164, // monsters
-  34, 70, // heroes
-  5, 65, 66, 67, 68, 69, 93, // artifacts, spell scrolls
-  76, 79, // resources
-  // Pandora's Box and the Treasure Chest: OBJECTS.TXT puts them in the artifacts' and resources' classes (4, 5), which
-  // VCMI's list takes whole (2026-10-28: a chest on Arrogance reachable only from above could not be picked up).
-  6, 101,
-  // HotA's pickups (Ancient Lamp, Sea Barrel, Jetsam, Vial of Mana): class 5 in HotA's maps, "visitableFrom" every way in
-  // the HotA mod's configs.
-  145,
-  29, 82, 86, 11, 59, 8, 111, 33, 219, 81, 12, 9, 212, 215, 22,
-  26, // map events (invisible: from any side)
-]);
-export const visitableFromTop = (o: { type: number }) => FROM_TOP.has(o.type);
-
-/**
- * Is this tile an entrance closed to the three tiles above it: no step down into it from them, and none up out of it to
- * them (the original's rule both ways; VCMI's CMap::canMoveBetween). Every map object's entrance in the original's and
- * HotA's maps is also one of its blocked tiles, so VCMI's "blocking objects only" leaves nothing out.
- */
-export function closedAbove(w: World, s: AdventureState, i: number): boolean {
-  const id = w.visitBy[i];
-  if (!id) return false;
-  const o = s.objects[id - 1];
-  return !!o && !visitableFromTop(o);
-}
+export { closedAbove, closedFrom, visitableFromTop } from "./entranceSides.ts";
 
 /**
  * Objects visited from the tile beside them, the hero never standing on them (VCMI's blockVisit /
@@ -482,11 +631,17 @@ function enterable(w: World, s: AdventureState, h: Hero, i: number): boolean {
   if (h.airship) return w.map.tiles[i].terrain !== Terrain.ROCK && !w.heroAt[i];
   if (w.blocked(i)) return false;
   if (h.boat !== undefined) {
-    // At sea: water without another boat, or clear land to come ashore.
+    // At sea: water without another boat, or land to come ashore: clear, or watched by a monster, whose fight then
+    // comes as on any step into its zone (VCMI's LayerTransitionRule: "can disembark only on accessible tiles or tiles
+    // guarded by monsters"; The owner, 2026-11-10: the one free shore tile of a Carpe Diem island lay beside its guard and
+    // the boat could not land at all). Never straight onto an object: ashore first.
     if (isWater(w, i)) return !boatAt(w, s, i);
-    if ((w.visitBy[i] && s.objects[w.visitBy[i] - 1]?.type !== EVENT) || w.guardedBy[i]) return false;
+    if (w.visitBy[i] && s.objects[w.visitBy[i] - 1]?.type !== EVENT) return false;
     // Never into a hole someone dug (heroes.thelazy.net Boat; boarding from one is fine).
     if (s.holes?.includes(i)) return false;
+    // Nor onto a hero standing ashore, an enemy's to fight or a friend's to meet: ashore first (VCMI's LayerTransitionRule,
+    // sail to land: "have to disembark first before visiting objects on land"; a hero is one).
+    if (w.heroAt[i]) return false;
   } else if (isWater(w, i)) {
     // From the shore: board a free boat, meet one of our own heroes sailing beside it (2026-10-28: no trade
     // with a hero on a boat), or attack another's (VCMI's LayerTransitionRule: land to sea onto a boat or a hero;
@@ -499,6 +654,9 @@ function enterable(w: World, s: AdventureState, h: Hero, i: number): boolean {
   if (other && other - 1 !== h.id) return true;
   return true;
 }
+
+/** A step of a route the hero is carried over: from a teleport's entrance (one exit or one of several, a whirlpool's) to its exit. */
+export const carriedOver = (w: World, from: number, to: number) => w.teleportTo[from] - 1 === to || !!w.teleportMany.get(from)?.includes(to);
 
 export function mapPathTo(paths: Map<number, PathNode>, target: number): number[] {
   if (!paths.has(target)) return [];
@@ -514,6 +672,11 @@ class MinHeap {
 
   get size() {
     return this.keys.length;
+  }
+
+  clear() {
+    this.keys.length = 0;
+    this.vals.length = 0;
   }
 
   push(key: number, val: number) {
@@ -532,9 +695,15 @@ class MinHeap {
     vals[i] = val;
   }
 
-  pop(): [number, number] {
+  /** The least key, of the entry pop() takes next. */
+  topKey(): number {
+    return this.keys[0];
+  }
+
+  /** Takes the entry with the least key and gives its value. */
+  pop(): number {
     const { keys, vals } = this;
-    const top: [number, number] = [keys[0], vals[0]];
+    const top = vals[0];
     const key = keys.pop()!;
     const val = vals.pop()!;
     if (keys.length) {

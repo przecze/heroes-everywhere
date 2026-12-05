@@ -4,7 +4,7 @@
 // behind the walls if it can), recruits what the towns offer and ends the turn. It never fights,
 // builds or spends on anything else, so the friend comes back to their own plans.
 import { aiSeesAll, onView } from "./aiView.ts";
-import { act } from "./ai.ts";
+import { act } from "./aiAct.ts";
 import { inReach, power } from "./aiThreat.ts";
 import { recruitAll } from "./aiTowns.ts";
 import { findPaths } from "./movement.ts";

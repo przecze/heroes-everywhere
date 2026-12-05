@@ -153,6 +153,16 @@ export function adventureCursor(kind: number, days = 1): string {
   return css(adventure[i]);
 }
 
+/**
+ * The arrow for the map scrolling toward (dx, dy) at the screen's edge, as the original's (heroes.thelazy.net Cursors;
+ * The owner 2026-11-20: "missing arrow cursors on edge scroll").
+ */
+export function scrollCursor(dx: number, dy: number): string {
+  const DIRS = ["0,-1", "1,-1", "1,0", "1,1", "0,1", "-1,1", "-1,0", "-1,-1"];
+  const i = DIRS.indexOf(`${Math.sign(dx)},${Math.sign(dy)}`);
+  return i < 0 ? adventureCursor(AdvCursor.Pointer) : css(adventure[AdvCursor.Scroll + i]);
+}
+
 /** CRDEFLT.DEF frame 0: the original's arrow, the cursor everywhere off the adventure map and battle field. */
 let arrow: Frame | undefined;
 
@@ -196,6 +206,9 @@ export async function installDefaultCursor(events: { cursorStyles: Record<string
 
 /** What the cursor carries instead of the arrow (an artifact picked up), or null. */
 let held: string | null = null;
+let heldArt: { id: number; f: Frame } | null = null;
+/** The artifact in hand as a picture (a controller has no cursor to carry it: pad/ floats it at the highlight). */
+export const heldArtifact = () => heldArt && { id: heldArt.id, w: heldArt.f.canvas.width, h: heldArt.f.canvas.height, image: () => heldArt!.f.canvas.toDataURL() };
 let applyCursor = () => {};
 
 /** ARTIFACT.DEF, decoded once for the cursors. */
@@ -220,6 +233,7 @@ export async function holdArtifactCursor(id: number | null) {
   const mine = ++holding;
   if (id === null || id < 0) {
     held = null;
+    heldArt = null;
     return applyCursor();
   }
   const def = await artifactCursors();
@@ -228,5 +242,6 @@ export async function holdArtifactCursor(id: number | null) {
   const raw = def?.groups.get(0)?.[id];
   if (!f && raw && def) artifactFrames.set(id, (f = frameOf(raw, def.palette, Math.floor(raw.width / 2), Math.floor(raw.height / 2))));
   held = f ? css(f) : null;
+  heldArt = f ? { id, f } : null;
   applyCursor();
 }

@@ -144,23 +144,31 @@ export function cover(h: RoomsHost, room: Room): boolean {
 }
 
 /**
- * The last player left a running game: it waits for them, as it stands. The computer gives back the
+ * The last player left a running game: it waits for them, as it stands. The computer stops playing the
  * colours it stood in for (with nobody there it would race through the whole game alone) and the
- * clock stops (it would end everyone's turns, day after day).
+ * clock stops (it would end everyone's turns, day after day). Who it stood in for is kept (`away`):
+ * the first one back has the computer playing them again at once (reopened).
  */
 export function emptied(h: RoomsHost, room: Room) {
   if (room.clients.size || !room.server) return;
   room.clockWait?.();
   room.clockWait = undefined;
   for (const seat of room.info.away ?? []) room.server.setController(seat, "human");
-  if (room.info.away?.length) (room.info.away = []), h.save(room);
+  if (room.info.away?.length) h.save(room);
 }
 
-/** The first player is back in an empty game: the clock goes on from here, and whoever is still away is waited for. */
+/**
+ * The first player is back in an empty game: the clock goes on from here. Whoever the computer stood in for
+ * when the room emptied is played by it again right away (2026-11-13: a reload of the page, three
+ * seconds away, had the game stand still for the three minutes a player gone is waited for, in the middle of
+ * a battle against the colour the computer was playing); whoever else is still away is waited for.
+ */
 export function reopened(h: RoomsHost, room: Room, name: string) {
   if (!room.server) return;
   room.clock?.resume(h.time.now());
-  for (const p of room.info.players) if (p.name !== name) goneLater(h, room, p.name);
+  const me = seatOf(room, name);
+  for (const seat of room.info.away ?? []) if (seat !== me) room.server.setController(seat, "ai");
+  for (const p of room.info.players) if (p.name !== name && !room.info.away?.includes(p.seat)) goneLater(h, room, p.name);
 }
 
 /** A player with no connection left: if they stay away, the computer plays their colour. */

@@ -8,7 +8,7 @@ import { PLAYED_AT, ago, elsewhere, forgetLocal } from "../cloudSaves.ts";
 import { summarize } from "../gameSummary.ts";
 import { tr, fmt, said } from "../i18n/index.ts";
 import { dayLine, handOverGame, localGame, roomSummary, roomTitle } from "../map/savedGames.ts";
-import { fetchMyGames } from "../mp.ts";
+import { aloneInRoom, fetchMyGames, myMove } from "../mp.ts";
 import { playSound } from "../audio.ts";
 import { YELLOW, loadFonts } from "../text.ts";
 import { gameRow } from "./gameRows.ts";
@@ -16,6 +16,7 @@ import { bigText } from "./mobilePage.ts";
 import { GOLD, panelBack } from "./blocks/menuBlocks.ts";
 import { type MapInfo } from "./newGameModel.ts";
 import { randomMapInfo } from "./newGameParts.ts";
+import { keptText } from "../kept.ts";
 
 export interface Ongoing {
   /** The game as the Your games list has it (its map's card, `game` its summary, `sub` which game it is). */
@@ -28,11 +29,7 @@ export interface Ongoing {
 const blank = (file: string): MapInfo => ({ file, name: file, description: "", size: 0, levels: 1, version: 28, hota: 0, difficulty: 1, victory: -1, loss: -1, players: [] });
 
 const read = (key: string) => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+  return keptText(key);
 };
 
 /**
@@ -54,7 +51,7 @@ export async function latestGame(maps: () => Promise<MapInfo[]>): Promise<Ongoin
   if (room) {
     const g = (await fetchMyGames().catch(() => [])).find((x) => x.room.id === room);
     // (The map page rejoins it on a plain "#map".)
-    if (g && !g.over) return { multiplayer: true, open: () => "#map", info: { ...(await card(g.room.map)), game: roomSummary(g), sub: fmt`${tr("Multiplayer")}: ${roomTitle(g)}`, turn: g.myTurn } };
+    if (g && !g.over) return { multiplayer: true, open: () => "#map", info: { ...(await card(g.room.map)), game: roomSummary(g), sub: aloneInRoom(g) ? roomTitle(g) : fmt`${tr("Multiplayer")}: ${roomTitle(g)}`, turn: myMove(g) } };
   }
   const found = await elsewhere(localGame(), Number(read(PLAYED_AT) ?? 0)).catch(() => null);
   // (This device's game finished on another one: no Continue for it here.)

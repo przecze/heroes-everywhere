@@ -1,5 +1,5 @@
-// Random maps draw their terrain edges as the original maps do: the pictures are learnt from up
-// to 16 classic maps on the first random map of a page (core's learnTerrainLook).
+// Random maps lay their roads as the original maps do: the road pieces are learnt from up to 16 classic maps on the
+// first random map of a page (core's learnTerrainLook). Terrain edges need no maps (core terrainTiles.ts).
 import { type TerrainLook, learnTerrainLook } from "@heroes/core";
 import { type H3Map, parseH3m } from "@heroes/formats";
 import { fetchRetry } from "../net.ts";

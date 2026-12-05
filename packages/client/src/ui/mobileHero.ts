@@ -7,17 +7,20 @@
 // Dismiss, OK) and the player's other heroes.
 // Upright: the head and skills, the doll with the heroes beside it, the army and its buttons, top to bottom.
 // Sideways: three columns, the army and its buttons at the thumb's side (one-handed: that side; else the right).
-import { FRAME_PAD as P, HERO_CELL, SPLIT, fitUpright, heroCell, phoneRoom, placeSideways, playerFlag, sidewaysScale, splitLine } from "./blocks/phoneWindow.ts";
+import { explain } from "./dialogs.ts";
+import { PICKED, TRIM } from "./blocks/palette.ts";
+import { HERO_CELL, SPLIT, fitUpright, heroCell, phoneRoom, placeSideways, playerFlag, sidewaysScale, splitLine } from "./blocks/phoneWindow.ts";
+import { FRAME_PAD as P } from "./blocks/phoneFrames.ts";
 import { heroPortraitHold } from "./heroPortraitHold.ts";
 import type { Hero } from "@heroes/core";
-import { SKILLS } from "@heroes/core";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { heroPortrait } from "../assets.ts";
 import { DefButton } from "./kit.ts";
 import { type Modals } from "./modals.ts";
-import { ArtifactHand, type HandPlace } from "./artifactHand.ts";
+import { ArtifactHand } from "./artifactHand.ts";
 import { setPopupPlayer } from "./creatureInfo.ts";
-import { type HeroScreenOptions, comboOffers, confirmDismiss, heroArmyClicks } from "./heroScreen.ts";
+import { type HeroScreenOptions, dismissable, hasTactics, heroSends } from "./heroModel.ts";
+import { askAssemble, comboOffers, confirmDismiss, heroArmyClicks } from "./heroShared.ts";
 import { BOXES, DOLL, HEAD, SKILLS_PART, heroArmy, heroDoll, heroHead, heroSkills } from "./blocks/heroBlocks.ts";
 import { StackGrid } from "./blocks/stackGrid.ts";
 import { openPage } from "./mobilePage.ts";
@@ -45,11 +48,11 @@ export async function mobileHeroScreen(modals: Modals, player: number, o: HeroSc
   const army = heroArmyClicks(modals, player, o, hero);
   const offerCombos = comboOffers(modals, player, o, hero);
   let bagScroll = 0;
-  const place = (p: HandPlace) => (p.slot !== undefined ? { slot: p.slot } : { backpack: p.backpack });
+  const sends = heroSends(o);
   const hand = new ArtifactHand({
     heroes: () => [hero()],
     artifacts: o.data.artifacts,
-    move: (from, to) => o.send({ type: "equip", hero: hero().id, from: place(from), to: place(to) }),
+    move: (from, to) => sends.equip(hero(), from, to),
     spellbook: () => o.spellbook?.(hero()),
     changed: () => redraw(),
   });
@@ -65,10 +68,10 @@ export async function mobileHeroScreen(modals: Modals, player: number, o: HeroSc
   /** Formation (tight / loose), Tactics, Split: the army's own buttons. */
   const armyButtons = async (h: Hero) => {
     const made = [
-      await button("hsbtns6.def", () => o.send({ type: "heroSettings", hero: h.id, tight: true }), h.tight ? [1, 1, 2, 3] : undefined),
-      await button("hsbtns7.def", () => o.send({ type: "heroSettings", hero: h.id, tight: false }), !h.tight ? [1, 1, 2, 3] : undefined),
+      await button("hsbtns6.def", () => sends.formation(h, true), h.tight ? [1, 1, 2, 3] : undefined),
+      await button("hsbtns7.def", () => sends.formation(h, false), !h.tight ? [1, 1, 2, 3] : undefined),
     ];
-    if ((h.skills ?? []).some(([id]) => id === SKILLS.indexOf("tactics"))) made.push(await button("hsbtns8.def", () => o.send({ type: "heroSettings", hero: h.id, tactics: !!h.noTactics }), h.noTactics ? undefined : [1, 1, 2, 3]));
+    if (hasTactics(h)) made.push(await button("hsbtns8.def", () => sends.tactics(h), h.noTactics ? undefined : [1, 1, 2, 3]));
     made.push(await button("hsbtns9.def", async () => void (await army.splitSelected())));
     return made;
   };
@@ -81,12 +84,12 @@ export async function mobileHeroScreen(modals: Modals, player: number, o: HeroSc
         "hsbtns2.def",
         async () => {
           if (!(await confirmDismiss(modals, player, h))) return;
-          o.send({ type: "dismiss", hero: h.id });
+          sends.dismiss(h);
           done();
         },
         undefined,
-        o.canDismiss ? !o.canDismiss(h) : false,
-      ).then((b) => b.explain(modals, player, () => o.dismissWhy?.(h))),
+        !dismissable(o, h),
+      ).then((b) => explain(b, modals, player, () => o.dismissWhy?.(h))),
     );
     return made;
   };
@@ -130,7 +133,7 @@ export async function mobileHeroScreen(modals: Modals, player: number, o: HeroSc
       pic.on("pointertap", (e) => e.button !== 2 && show());
       heroPortraitHold(pic, show);
       c.addChild(pic);
-      if (other.id === current) c.addChild(new Graphics().rect(pic.x - 1, pic.y - 1, 50, 34).stroke({ color: 0xffff00, width: 2 }));
+      if (other.id === current) c.addChild(new Graphics().rect(pic.x - 1, pic.y - 1, 50, 34).stroke({ color: PICKED, width: 2 }));
     }
     return c;
   };
@@ -148,6 +151,7 @@ export async function mobileHeroScreen(modals: Modals, player: number, o: HeroSc
         bagScroll: () => bagScroll,
         setBagScroll: (n) => (bagScroll = n),
         disassemble: (slot) => o.send({ type: "disassemble", hero: h.id, slot }),
+        assemble: (combo) => void askAssemble(modals, player, o, hero, combo),
         redraw: () => redraw(),
       }),
       button("hsbtns.def", () => done()),
@@ -176,7 +180,7 @@ export async function mobileHeroScreen(modals: Modals, player: number, o: HeroSc
       side.position.set(P + iw - side.width, y + Math.round((HEAD.h - side.height) / 2));
       root.addChild(side);
       const lines = new Graphics();
-      const divide = (at: number) => lines.rect(P, at, iw, 2).fill({ color: 0xc8a046, alpha: 0.9 });
+      const divide = (at: number) => lines.rect(P, at, iw, 2).fill({ color: TRIM, alpha: 0.9 });
       // The doll, the heroes beside it.
       y += SHEET.h + GAP;
       divide(y);

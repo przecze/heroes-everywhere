@@ -1,18 +1,13 @@
 // The phone windows' shared frame and fit (the hero, exchange, tavern and marketplace pages, the Thieves' Guild, the
 // spellbook, the Mage Guild upright): each part in the minimap's ornate frame, and the whole as big as the page allows,
 // under the page's own buttons (☰, Feedback) upright, clear of a sideways phone's navigation bar.
-import { Container, Graphics, Sprite, TilingSprite } from "pixi.js";
-import { loadDef, loadImage } from "../../assets.ts";
-import { windowFrame } from "../kit.ts";
+import { TRIM } from "./palette.ts";
+import { Container, Graphics, Sprite } from "pixi.js";
+import { loadDef } from "../../assets.ts";
 import { pageButtons } from "../screen.ts";
 import { pageScale, pageSize, rightRoom, titleBand } from "../mobilePage.ts";
-import { advOrnate } from "./advFrame.ts";
-import { HEROSCR4, TOWNSCRN, part, tiledPart, windowRim } from "./windowParts.ts";
-import { block } from "./block.ts";
-
-/** The ornate frame's own scale on a phone (thinner than the desktop's) and the room it takes round a part. */
-export const FRAME_K = 0.6;
-export const FRAME_PAD = 20;
+import { FRAME_PAD } from "./phoneFrames.ts";
+import { HEROSCR4, part } from "./windowParts.ts";
 
 /**
  * The room between two parts of one phone window, a gold line along its middle (2026-10-26: "one dialogue rather
@@ -27,36 +22,7 @@ export function splitLine(root: Container, x: number, y: number, len: number, do
   g.label = "window: gold line";
   if (down) g.rect(x + SPLIT / 2 - 1, y, 2, len);
   else g.rect(x, y + SPLIT / 2 - 1, len, 2);
-  root.addChildAt(g.fill({ color: 0xc8a046, alpha: 0.9 }), 0);
-}
-
-/** The phone windows' and pages' frame over `fw` x `fh` (its outside): the windows' rim, the minimap's ornament only without the picture. */
-export async function phoneFrame(fw: number, fh: number, player: number): Promise<Container> {
-  return (await windowRim(fw, fh, player)) ?? (await advOrnate(fw, fh, player, FRAME_K));
-}
-
-/**
- * A small phone window of its own (the battle's hero popup): the windows' leather (DIBOXBCK) in that rim, as the
- * pages are; the desktop's dialog frame without the pictures.
- */
-export async function leatherWindow(w: number, h: number, player: number): Promise<Container> {
-  const [leather, rim] = await Promise.all([loadImage("diboxbck.pcx").catch(() => null), windowRim(w, h, player)]);
-  if (!leather || !rim) return windowFrame(w, h, player);
-  const c = new Container();
-  c.addChild(new TilingSprite({ texture: leather, width: w, height: h }), rim);
-  return block(c, "leatherWindow");
-}
-
-/**
- * A phone screen's panel as the desktop's town panel (TOWNSCRN): the owner's colour inside the windows' rim with its
- * knots, for a screen of panels whose places (slots, boxes) are leather, as the desktop's are.
- */
-export async function colourWindow(w: number, h: number, player: number): Promise<Container> {
-  const [ground, rim] = await Promise.all([tiledPart(TOWNSCRN, "colour", player, w, h), windowRim(w, h, player)]);
-  if (!ground || !rim) return leatherWindow(w, h, player);
-  const c = new Container();
-  c.addChild(ground, rim);
-  return block(c, "colourWindow");
+  root.addChildAt(g.fill({ color: TRIM, alpha: 0.9 }), 0);
 }
 
 /**
@@ -99,24 +65,33 @@ const SHEET_KEEP = 70;
  * screen's own (so the resources stay in sight and its buttons come near the thumb), a little smaller where that makes
  * it fit there; taller than that, as big as fits under the page's buttons.
  */
-export function fitSheet(root: Container, dh: number): number {
+export function fitSheet(root: Container, dh: number, o: { /** A window to look at (the Puzzle Map): in the middle of the room under the page's buttons, not down by the thumb (2026-11-04 21:47). */ middle?: boolean } = {}): number {
   const { W, H, top } = phoneRoom();
   const k0 = (W - 8) / SHEET_W;
   const low = Math.min(k0, (H - SHEET_KEEP - top) / dh);
   const k = low >= 0.85 * k0 ? low : Math.min(k0, (H - top - 6) / dh);
   root.scale.set(k);
-  const y = low >= 0.85 * k0 ? H - SHEET_KEEP - dh * k : top + (H - top - dh * k) / 2;
+  const y = o.middle ? top + Math.max(0, (H - SHEET_KEEP - top - dh * k) / 2) : low >= 0.85 * k0 ? H - SHEET_KEEP - dh * k : top + (H - top - dh * k) / 2;
   root.position.set(Math.round((W - SHEET_W * k) / 2), Math.round(y));
   return k;
 }
 
-/** An upright window's foot: its buttons spread along SHEET_IN at `y` (the first at the left, the last at the right), each `k` times bigger. */
-export function sheetFoot(root: Container, buttons: Container[], y: number, k = 1.6): number {
+/** Upright: how tall a sheet may be (in its own SHEET_W-wide units) and still sit over the screen's foot at its full width. */
+export function sheetRoom(): number {
+  const { W, H, top } = phoneRoom();
+  return Math.floor((H - SHEET_KEEP - top) / ((W - 8) / SHEET_W));
+}
+
+/**
+ * An upright window's foot: its buttons spread along SHEET_IN at `y` (the first at the left, the last at the right), each
+ * `k` times bigger. `x0` / `w`: another column's (a sideways window's side).
+ */
+export function sheetFoot(root: Container, buttons: Container[], y: number, k = 1.6, x0 = FRAME_PAD, w = SHEET_IN): number {
   let h = 0;
   for (const b of buttons) b.scale.set(k), (h = Math.max(h, b.height));
-  const free = SHEET_IN - buttons.reduce((s, b) => s + b.width, 0);
+  const free = w - buttons.reduce((s, b) => s + b.width, 0);
   const gap = buttons.length > 1 ? free / (buttons.length - 1) : 0;
-  let x = FRAME_PAD + (buttons.length === 1 ? SHEET_IN - buttons[0].width : 0);
+  let x = x0 + (buttons.length === 1 ? w - buttons[0].width : 0);
   for (const b of buttons) {
     b.position.set(Math.round(x), Math.round(y + (h - b.height) / 2));
     root.addChild(b);

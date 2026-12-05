@@ -1,5 +1,6 @@
 // The town walls in a siege battle, drawn like VCMI's BattleSiegeController: each piece of
 // the walls is a picture at a fixed spot, sorted with the creatures by the hex it stands on.
+import { LIT } from "../ui/blocks/palette.ts";
 import { type BattleState, type Unit, type WallPart, TOWER_POS, gateOpen as bridgeDown, hexCol, hexRow } from "@heroes/core";
 import { Container, Sprite, Texture } from "pixi.js";
 import { loadImage, loadPng, setArrowTowerPortrait, textureCanvas } from "../assets.ts";
@@ -195,7 +196,7 @@ export class SiegeView {
   mark(part: WallPart | null) {
     PIECES.forEach((p, i) => {
       const sp = this.sprites.get(i);
-      if (sp) sp.tint = part && p.part === part ? 0xffe070 : 0xffffff;
+      if (sp) sp.tint = part && p.part === part ? LIT : 0xffffff;
     });
   }
 

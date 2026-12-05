@@ -3,12 +3,14 @@
 import { type AdventureState, type AdvObject, type Hero } from "./types.ts";
 import type { World } from "./world.ts";
 import { reveal } from "./world.ts";
-import { B, build, cannotBuild, townInfo } from "./town.ts";
+import { build, cannotBuild } from "./town.ts";
+import { B, townInfo } from "./buildings.ts";
 import { SLOT, SPELLBOOK_ARTIFACT } from "./artifacts.ts";
 import { experienceForLevel } from "./experience.ts";
 import { cheatOutcome } from "./conditions.ts";
 import { gainExperience } from "./combat.ts";
 import { CREATURE_INFO } from "../creatureData.ts";
+import { isBookSpell } from "../spells.ts";
 
 const creatureId = (key: string) => Number(Object.entries(CREATURE_INFO).find(([, c]) => c.key === key)?.[0] ?? -1);
 
@@ -53,7 +55,7 @@ export function applyCheat(s: AdventureState, w: World, player: number, code: st
       if (!hero) return "Select a hero first.";
       hero.equipped ??= [];
       hero.equipped[SLOT.SPELLBOOK] = SPELLBOOK_ARTIFACT;
-      hero.spells = (w.data.spells ?? []).filter((sp) => sp && sp.level >= 1 && sp.level <= 5).map((sp) => sp.id);
+      hero.spells = (w.data.spells ?? []).filter((sp) => sp && isBookSpell(sp.id) && sp.level >= 1 && sp.level <= 5).map((sp) => sp.id);
       hero.mana = 999;
       msg = "";
       break;

@@ -1,141 +1,25 @@
 // Original-art interface pieces: player-coloured images, DEF buttons, window frames. (The window stack is ui/modals.ts,
 // the message windows ui/dialogs.ts.)
+import { LIT, PICKED } from "./blocks/palette.ts";
+import { OFF_ALPHA } from "./blocks/standing.ts";
 import { track } from "../usage.ts";
-import { playerPalette } from "@heroes/formats";
 import { Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
-import { type DefTextures, fetchEnglish, fetchRes, loadDef, loadDefPlayer, loadImage } from "../assets.ts";
+import { type DefTextures, fetchEnglish, loadDef, loadDefPlayer, loadImage } from "../assets.ts";
 import { GameText, type FontName, WHITE, YELLOW, formatMetric, legacyRows } from "../text.ts";
 import { playSound } from "../audio.ts";
 import { HELP_IDS } from "./helpIds.ts";
 import { FINGER_CSS, navBarRight, phoneSized, screenSize } from "./screen.ts";
-import { remember } from "../net.ts";
 import { lang, tr, trIn, untr, type Text, type Lang, said, NONE } from "../i18n/index.ts";
 import { packLines } from "./gameText.ts";
 import { extra } from "../settings.ts";
 import { cut as cutPart } from "./blocks/windowParts.ts";
 import { drawnDef } from "./drawnButtons.ts";
 import { block } from "./blocks/block.ts";
-import type { Modals } from "./modals.ts";
 // (Only called at a tap: the dialogs draw with this file's pieces.)
-import { messageBox } from "./dialogs.ts";
 import { fallback as english, noteEnglish } from "../i18n/text.ts";
 
 export const SCREEN_W = 800;
 export const SCREEN_H = 600;
-
-let playersPal: Promise<Uint8Array> | null = null;
-const imageCache = new Map<string, Promise<Texture>>();
-
-/**
- * An 8-bit interface image with the player's colours (palette slots 224-255, like
- * the original's coloured frames), optionally with a transparent hole cut out.
- */
-export function loadImagePlayer(name: string, player: number, hole?: { x: number; y: number; w: number; h: number }): Promise<Texture> {
-  const key = `${name.toLowerCase()}#${player}#${hole ? Object.values(hole).join(",") : ""}`;
-  let p = imageCache.get(key);
-  if (!p) {
-    playersPal ??= fetchRes("players.pal");
-    p = Promise.all([fetchRes(name.toLowerCase()), playersPal]).then(([bytes, players]) => {
-      if (name.toLowerCase().endsWith(".bmp")) return bmpPlayer(bytes, players, player);
-      if (name.toLowerCase().endsWith(".png")) return pngPlayer(bytes, players, player);
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const size = view.getUint32(0, true);
-      const width = view.getUint32(4, true);
-      const height = view.getUint32(8, true);
-      const n = width * height;
-      const data = bytes.subarray(12);
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const img = new ImageData(width, height);
-      if (size === n * 3) {
-        for (let i = 0; i < n; i++) img.data.set([data[i * 3 + 2], data[i * 3 + 1], data[i * 3], 255], i * 4);
-      } else {
-        const raw = data.subarray(n, n + 768);
-        const base = new Uint8Array(256 * 4);
-        for (let i = 0; i < 256; i++) base.set([raw[i * 3], raw[i * 3 + 1], raw[i * 3 + 2], 255], i * 4);
-        const pal = player >= 0 && player < 8 ? playerPalette(base, players, player) : base;
-        for (let i = 0; i < n; i++) {
-          const c = data[i] * 4;
-          img.data.set([pal[c], pal[c + 1], pal[c + 2], 255], i * 4);
-        }
-      }
-      if (hole) {
-        for (let y = hole.y; y < hole.y + hole.h; y++) for (let x = hole.x; x < hole.x + hole.w; x++) img.data[(y * width + x) * 4 + 3] = 0;
-      }
-      canvas.getContext("2d")!.putImageData(img, 0, 0);
-      return Texture.from(canvas);
-    });
-    remember(imageCache, key, p);
-  }
-  return p;
-}
-
-/** An indexed PNG (the HotA mod's halls, e.g. the Factory's) with the player's colours in its palette's slots 224-255. */
-async function pngPlayer(bytes: Uint8Array, players: Uint8Array, player: number): Promise<Texture> {
-  const out = bytes.slice();
-  const v = new DataView(out.buffer);
-  for (let at = 8; at + 12 <= out.length; ) {
-    const n = v.getUint32(at);
-    const type = String.fromCharCode(...out.subarray(at + 4, at + 8));
-    if (type === "PLTE" && n === 768 && player >= 0 && player < 8) {
-      const base = new Uint8Array(256 * 4);
-      for (let i = 0; i < 256; i++) base.set([out[at + 8 + i * 3], out[at + 9 + i * 3], out[at + 10 + i * 3], 255], i * 4);
-      const pal = playerPalette(base, players, player);
-      for (let i = 0; i < 256; i++) out.set([pal[i * 4], pal[i * 4 + 1], pal[i * 4 + 2]], at + 8 + i * 3);
-      v.setUint32(at + 8 + n, crc32(out.subarray(at + 4, at + 8 + n)));
-    }
-    at += 12 + n;
-  }
-  const bitmap = await createImageBitmap(new Blob([out], { type: "image/png" }));
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
-  return Texture.from(canvas);
-}
-
-let crcTable: Uint32Array | null = null;
-function crc32(bytes: Uint8Array): number {
-  crcTable ??= Uint32Array.from({ length: 256 }, (_, n) => {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    return c >>> 0;
-  });
-  let c = 0xffffffff;
-  for (const b of bytes) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-/** An 8-bit BMP (e.g. HD mod's windows) with the player's colours in place of the palette's. */
-function bmpPlayer(bytes: Uint8Array, players: Uint8Array, player: number): Texture {
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const offset = v.getUint32(10, true);
-  const header = v.getUint32(14, true);
-  const width = v.getInt32(18, true);
-  const rawH = v.getInt32(22, true);
-  const height = Math.abs(rawH);
-  const base = new Uint8Array(256 * 4);
-  for (let i = 0; i < 256; i++) {
-    const at = 14 + header + i * 4;
-    base.set([bytes[at + 2], bytes[at + 1], bytes[at], 255], i * 4);
-  }
-  const pal = player >= 0 && player < 8 ? playerPalette(base, players, player) : base;
-  const stride = (width + 3) & ~3;
-  const img = new ImageData(width, height);
-  for (let y = 0; y < height; y++) {
-    const row = offset + (rawH > 0 ? height - 1 - y : y) * stride;
-    for (let x = 0; x < width; x++) {
-      const c = bytes[row + x] * 4;
-      img.data.set([pal[c], pal[c + 1], pal[c + 2], 255], (y * width + x) * 4);
-    }
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  canvas.getContext("2d")!.putImageData(img, 0, 0);
-  return Texture.from(canvas);
-}
 
 /**
  * A button from an original DEF: frame 0 normal, 1 pressed, 2 disabled, 3 highlighted
@@ -250,7 +134,6 @@ export function withHelp<T extends DefButton>(b: T, id: number, ours: string, on
  * position (local to `target`), e.g. a volume bar's step.
  */
 export function hoverHelp(target: Container, at: (x: number, y: number) => { hover: Text; help: Text }, onHint?: (text: Text) => void) {
-  let hideHelp: (() => void) | null = null;
   const local = (e: { getLocalPosition: (c: Container) => { x: number; y: number } }) => {
     const p = e.getLocalPosition(target);
     return at(p.x, p.y);
@@ -258,12 +141,8 @@ export function hoverHelp(target: Container, at: (x: number, y: number) => { hov
   target.on("pointerover", (e) => onHint?.(local(e).hover));
   target.on("pointermove", (e) => onHint?.(local(e).hover));
   target.on("pointerout", () => onHint?.(said("")));
-  target.on("rightdown", (e) => {
-    if (!DefButton.showHelp) return;
-    hideHelp = DefButton.showHelp(local(e).help, e.global.x, e.global.y);
-  });
-  const up = () => (hideHelp?.(), (hideHelp = null));
-  target.on("pointerup", up).on("pointerupoutside", up);
+  // (It goes as untilReleased says: at the release, or a finger's at the next touch, EXTRAS holdStays.)
+  target.on("rightdown", (e) => void (DefButton.showHelp && DefButton.showHelp(local(e).help, e.global.x, e.global.y)));
 }
 
 /**
@@ -304,6 +183,10 @@ export class FingerArea extends Rectangle {
   }
 }
 
+/** The original's buttons that answer a window, by their art: OK / Buy / Recruit / Begin, and Cancel / Back. */
+const CONFIRM_ART = /^(iokay|iok6432|ibuy30|iby6432|tptav01|scnrbeg|cbbegib|mubchck)\b/;
+const CANCEL_ART = /^(icancel|icn6432|cbcancb|mubcanc|scnrback)\b/;
+
 /**
  * Buttons whose pictures come raised in frame 1 and sunk in frame 0 (VCMI's settings and battle options windows give
  * them imageOrder [1, 0, 2, 3]): the option windows' gold word buttons. Drawn in their own order they looked pressed in
@@ -328,6 +211,18 @@ export class DefButton extends Container {
   /** Right-click text, when not the DEF's own HELP.TXT row (a DEF used by different windows). */
   help: Text = NONE;
   readonly def: string;
+  /**
+   * What the button is to its window: the one Enter presses ("confirm": OK, Buy, Recruit, Begin) or the one Escape
+   * does ("cancel"), from its art (ANSWERS) unless a window says otherwise. A controller's focus starts on the first
+   * and ✕ / ○ carry their glyphs on the two (map/padKeys.ts), whatever the window.
+   */
+  get answers(): "confirm" | "cancel" | null {
+    return this.answer !== undefined ? this.answer : CONFIRM_ART.test(this.def) ? "confirm" : CANCEL_ART.test(this.def) ? "cancel" : null;
+  }
+  set answers(v: "confirm" | "cancel" | null) {
+    this.answer = v;
+  }
+  private answer?: "confirm" | "cancel" | null;
   /** Resolves once the art is in (its size known). */
   readonly ready: Promise<void>;
   /** The art is in (or failed): `ready` has resolved. */
@@ -394,13 +289,14 @@ export class DefButton extends Container {
           return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height;
         },
       };
-    let hideHelp: (() => void) | null = null;
     // Right button (a finger held still, touch.ts): what this button does, while held (as in the original), greyed or
     // not. As "rightdown", the hold's own event, so a HUD widget that moves when held leaves it be (map/hud/arrange.ts).
+    // It goes as untilReleased says (the release; a finger's stays till the next touch, EXTRAS holdStays): hiding it
+    // here at the button's own pointerup too took the finger's away as it lifted, on every button.
     this.on("rightdown", (e) => {
       // The original's right-click text first, else ours.
       const text = this.help || buttonHelp(this.def)?.help || this.hint || buttonWords(this.def);
-      if (text && DefButton.showHelp) hideHelp = DefButton.showHelp(text, e.global.x, e.global.y);
+      if (text && DefButton.showHelp) DefButton.showHelp(text, e.global.x, e.global.y);
     });
     this.on("pointerdown", (e) => {
       if (!this.enabled || e.button !== 0) return;
@@ -410,8 +306,6 @@ export class DefButton extends Container {
       this.paint();
     });
     const up = () => {
-      hideHelp?.();
-      hideHelp = null;
       this.down = false;
       this.paint();
     };
@@ -432,15 +326,9 @@ export class DefButton extends Container {
     return this.hint || buttonHelp(this.def)?.hover || buttonWords(this.def) || this.def.replace(/\.def$/i, "");
   }
 
-  /**
-   * Why the button is greyed, told by a tap on it (a message box with OK): the build window's "Cannot build", the
-   * Upgrade's "Not enough resources"... `reason` is asked at the tap; nothing is said when it returns nothing.
-   */
-  explain(modals: Modals, player: number, reason: () => Text | null | undefined): this {
-    this.whyNot = () => {
-      const t = reason();
-      if (t) void messageBox(modals, t, player);
-    };
+  /** What a tap on the greyed button does (EXTRAS greyedWhy): ui/dialogs.ts `explain` says why in a message box. */
+  whenGreyed(tapped: () => void): this {
+    this.whyNot = tapped;
     return this;
   }
 
@@ -487,9 +375,16 @@ export function label(text: Text, font: FontName = "medfont", color: readonly [n
 }
 
 /**
- * A stack's count in its portrait's bottom-right corner, as every army slot of the original
- * (VCMI's CGarrisonSlot: BOTTOMRIGHT, the tiny font on small portraits). `w` x `h`: the slot.
+ * A line written over a picture (a count on a portrait): the text with a dark rim all round, so it reads on a
+ * light picture as on a dark one. The game's own 1-pixel shadow only darkens below and to the right, and a white
+ * 7 on the Black Dragons' yellow went unseen (2026-11-11 21:25). The size is the text's own.
  */
+export function labelOnPicture(text: Text, font: FontName = "medfont", color: readonly [number, number, number] = WHITE): Container & { width: number; height: number } {
+  const c = new Container();
+  for (const [x, y] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) c.addChild(Object.assign(label(text, font, [0, 0, 0]), { x, y }));
+  c.addChild(label(text, font, color));
+  return c;
+}
 /**
  * The original's frame round a picked stack: TWCRPORT's frame 1 over a big portrait (58x64),
  * CPRSMALL's over a small one (32x32), as VCMI's CGarrisonSlot draws it.
@@ -498,11 +393,15 @@ export async function armySelection(size: "large" | "small"): Promise<Container>
   const f = (await loadDef(size === "large" ? "twcrport.def" : "cprsmall.def").catch(() => null))?.get(0)?.[1];
   if (f) return Object.assign(new Sprite(f.texture), { x: f.x, y: f.y });
   const [w, h] = size === "large" ? [58, 64] : [32, 32];
-  return new Graphics().rect(0, 0, w, h).stroke({ color: 0xffff00, width: 2 });
+  return new Graphics().rect(0, 0, w, h).stroke({ color: PICKED, width: 2 });
 }
 
-export function slotCount(count: number, w: number, h: number, font: FontName = "smalfont"): GameText {
-  const n = label(said(formatMetric(count)), font, WHITE);
+/**
+ * A stack's count in its portrait's bottom-right corner, as every army slot of the original
+ * (VCMI's CGarrisonSlot: BOTTOMRIGHT, the tiny font on small portraits). `w` x `h`: the slot.
+ */
+export function slotCount(count: number, w: number, h: number, font: FontName = "smalfont"): Container {
+  const n = labelOnPicture(said(formatMetric(count)), font, WHITE);
   n.position.set(w - 2 - n.width, h - (font === "tiny" ? 10 : 15));
   return n;
 }
@@ -674,7 +573,7 @@ export async function textButton(text: Text, width: number, height: number, onTa
       b.position.set(Math.round((width - b.width) / 2), Math.round((height - b.height) / 2));
       b.hint = text;
       // A picked tab: the original's gold selection round the art.
-      const pick = held ? new Graphics().rect(b.x - 2, b.y - 2, b.width + 4, b.height + 4).stroke({ color: 0xffe070, width: 2 }) : null;
+      const pick = held ? new Graphics().rect(b.x - 2, b.y - 2, b.width + 4, b.height + 4).stroke({ color: LIT, width: 2 }) : null;
       b.onClick = () => {
         track(`text:${text}`);
         onTap();
@@ -709,7 +608,7 @@ export async function textButton(text: Text, width: number, height: number, onTa
   const press = (on: boolean) => ((pressed.visible = on || held), (up.visible = !(on || held)), (t.y = Math.round((height - t.height) / 2) + (on || held ? 1 : 0)));
   press(false);
   // ... framed in the original's gold selection (a held button alone hardly shows).
-  if (held) c.addChild(new Graphics().rect(1, 1, width - 2, height - 2).stroke({ color: 0xffe070, width: 2 }));
+  if (held) c.addChild(new Graphics().rect(1, 1, width - 2, height - 2).stroke({ color: LIT, width: 2 }));
   c.on("pointerdown", () => press(true));
   c.on("pointerup", () => press(false));
   c.on("pointerupoutside", () => press(false));
@@ -725,7 +624,7 @@ export async function textButton(text: Text, width: number, height: number, onTa
 export function setEnabled(button: Container, on: boolean) {
   const art = button.children.find((c): c is DefButton => c instanceof DefButton);
   if (art) art.disabled = !on;
-  else button.alpha = on ? 1 : 0.5;
+  else button.alpha = on ? 1 : OFF_ALPHA;
 }
 
 /**
@@ -779,6 +678,6 @@ export function slotAt<T>(slots: { c: Container; ref: T }[], x: number, y: numbe
 
 /**
  * The original windows' small numbers and notes (prices, counts): SMALFONT, and on a phone the medium font, readable at
- * the phone's size (EXTRAS phoneNumbers). One place for the Recruit, Build, Blacksmith, Shipyard, Tavern and Hill Fort.
+ * the phone's size. One place for the Recruit, Build, Blacksmith, Shipyard, Tavern and Hill Fort.
  */
-export const smallFont = (): FontName => (screenSize.touch && phoneSized() && extra("phoneNumbers") ? "medfont" : "smalfont");
+export const smallFont = (): FontName => (screenSize.touch && phoneSized() ? "medfont" : "smalfont");

@@ -1,4 +1,4 @@
-import type { ChatLine, HostClientMessage, HostServerMessage, Look, MyGame, RoomInfo, SeatClock } from "../../host/src/protocol.ts";
+import type { BackTo, ChatLine, HostClientMessage, HostServerMessage, Look, MyGame, RoomInfo, SeatClock } from "../../host/src/protocol.ts";
 import type { GameReport, ReplayStep } from "@heroes/server";
 import type { Connection } from "./connection.ts";
 import { lang } from "./i18n/index.ts";
@@ -31,6 +31,9 @@ export class MpLink implements Connection {
   /** Where an ally is looking, and an ally's battle to watch (following their turn: map/follow.ts). */
   onLook: ((seat: number, look: Look) => void) | null = null;
   onWatch: ((seat: number, msg: import("@heroes/server").ServerMessage) => void) | null = null;
+  /** The room's host asks to take the game back (answered with mpBackAnswer); the game went back. */
+  onBackAsk: ((from: string, to: BackTo, day: number) => void) | null = null;
+  onBackDone: ((to: BackTo, day: number) => void) | null = null;
 
   constructor() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -54,6 +57,8 @@ export class MpLink implements Connection {
       else if (m.t === "mpRecap") this.onRecap?.(m.reports, m.since, m.replay);
       else if (m.t === "mpLook") this.onLook?.(m.seat, m.look);
       else if (m.t === "mpWatch") this.onWatch?.(m.seat, m.msg);
+      else if (m.t === "mpBackAsk") this.onBackAsk?.(m.from, m.to, m.day);
+      else if (m.t === "mpBackDone") this.onBackDone?.(m.to, m.day);
       else if (m.t === "game") for (const h of this.gameHandlers) h(m.msg);
     });
     // Out of sight (another tab, the phone locked, the app in the background), the host tells us of our turn
@@ -93,6 +98,14 @@ export class MpLink implements Connection {
     this.ws.close();
   }
 }
+
+/**
+ * A room nobody else joined: the computer's colours are all there is to it, so "your turn" says nothing (2026-11-20:
+ * "why is only one in single player games marked with this your turn"); it is told as a room with nobody else yet.
+ */
+export const aloneInRoom = (g: MyGame) => !g.room.players.some((p) => p.seat !== g.seat);
+/** Whether a room waits for my move while friends wait on me: the hourglass and "your turn" (not in a room of my own). */
+export const myMove = (g: MyGame) => g.myTurn && !g.over && !aloneInRoom(g);
 
 /** The multiplayer games I'm in (by who I am), asked of the host once; none when it can't be reached in time. */
 export function fetchMyGames(timeoutMs = 3000): Promise<MyGame[]> {

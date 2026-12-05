@@ -12,8 +12,9 @@ import { B, garrisonHero, townInfo } from "./town.ts";
 import { type AdvObject, type AdventureState, type ArmySlot, type Hero } from "./types.ts";
 import { type World, isRevealed, visitTile } from "./world.ts";
 import { traitsOf } from "./aiPersonality.ts";
-import { WORTH } from "./aiValues.ts";
-import { type Consider, act } from "./ai.ts";
+import { WORTH, aiEnv } from "./aiValues.ts";
+import type { Consider } from "./ai.ts";
+import { act } from "./aiAct.ts";
 
 /** @wiki principle/army-strength An army's strength: what its creatures are worth, summed. */
 export const army = (w: World, slots: (ArmySlot | null)[]) => slots.reduce((a, x) => a + (x ? x.count * (w.creatures[x.creature]?.aiValue ?? 0) : 0), 0);
@@ -411,7 +412,7 @@ export function dangerFor(s: AdventureState, w: World, h: Hero) {
  * 10-27 game: its town lost, two heroes hid in a pocket by it for days while the deadline ran).
  */
 export function desperateFor(s: AdventureState, w: World, h: Hero, goal: number): boolean {
-  if (goal < 0 || s.players[h.owner].townlessSince === undefined) return false;
+  if (goal < 0 || !s.players[h.owner].noTown) return false;
   const o = w.visitBy[goal] ? s.objects[w.visitBy[goal] - 1] : undefined;
   return !!o?.town && o.owner !== h.owner;
 }
@@ -508,3 +509,34 @@ export function homeDefence(s: AdventureState, w: World, h: Hero, paths: Map<num
     if (mine > 0.8 * worst && node.cost <= h.movement + h.maxMovement) consider(gate, WORTH.defendHome, node.cost);
   }
 }
+
+/**
+ * With three or more sides left, the leading rival (towns and armies) is worth more to beat: the
+ * others gang up on it, as players do, instead of picking off the weakest while the leader runs away.
+ */
+const leaderCache = new WeakMap<AdventureState, { key: string; leader: number }>();
+export function leaderBonus(s: AdventureState, w: World, player: number, owner: number): number {
+  if (owner < 0 || owner === player || allied(s, owner, player)) return 1;
+  const key = `${s.day}:${player}`;
+  let c = leaderCache.get(s);
+  if (!c || c.key !== key) {
+    const score = new Map<number, number>();
+    for (const p of s.players) if (p.alive && p.color !== player && !allied(s, p.color, player)) score.set(p.color, 0);
+    for (const o of s.objects) if (o.town && !o.removed && score.has(o.owner)) score.set(o.owner, score.get(o.owner)! + 15000 + army(w, o.town.garrison));
+    for (const h of s.heroes) if (!h.removed && score.has(h.owner)) score.set(h.owner, score.get(h.owner)! + army(w, h.army));
+    const sides = new Set([...score.keys()].map((p) => s.players[p].team ?? -1 - p));
+    const top = [...score].sort((a, b) => b[1] - a[1])[0];
+    leaderCache.set(s, (c = { key, leader: sides.size >= 2 && top ? top[0] : -1 }));
+  }
+  return owner === c.leader || (c.leader >= 0 && allied(s, owner, c.leader)) ? LEADER_BONUS : 1;
+}
+const LEADER_BONUS = 1.3;
+
+/**
+ * @wiki principle/beat-weaker-rivals A rival hero beaten: its army's worth, and the hero itself (worth 20,000 when it
+ * carries its side's army, a scout only what hiring another costs: main armies spent days chasing 300-strong scouts
+ * across Realm of Chaos while their town was taken, 2026-11-01). Nothing at a Sanctuary, where no one can attack it
+ * (a 15-million army walked at two heroes resting in Sanctuaries every day for months, and the game never ended).
+ */
+export const heroPrize = (s: AdventureState, w: World, e: Hero) => (w.visitable(s, w.index(e.x, e.y, e.z))?.type === SANCTUARY ? 0 : (SCOUTS_CHEAP && !carriesArmy(s, w, e) ? WORTH.beatScout : WORTH.beatHero) + army(w, e.army));
+const SCOUTS_CHEAP = aiEnv("AI_SCOUT") !== "0";

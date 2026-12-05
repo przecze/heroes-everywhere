@@ -7,6 +7,7 @@
 // sideButtons.ts (a tablet's big buttons beside it), phone.ts (what the phone arrangements share), phoneFrame.ts (the
 // phone's frame, the default), phoneFloating.ts (EXTRAS townFloating), phoneLayout.ts (the phones' sizes, numbers
 // only); heroSlot.ts (a hero's place, every layout) and barIcons.ts (the buttons' pictures).
+import { wantsWarming, warm } from "../ui/warm.ts";
 import { claimFKey } from "../feedback/index.ts";
 import { centre, onLayout, phoneSized, screenSize, toGame } from "../ui/screen.ts";
 import { onPinch } from "../touch.ts";
@@ -21,19 +22,21 @@ import {
   canPay,
   type World,
   buildingName,
-  visitingHero, garrisonHero, upperArmy, townUpgrade, heroMoraleLuckParts } from "@heroes/core";
+  visitingHero, garrisonHero, upperArmy, townUpgrade, heroMoraleLuckParts, ownTowns } from "@heroes/core";
 import { type Application, Container, Graphics, Sprite } from "pixi.js";
 import { type GameText } from "../text.ts";
 import { Modals } from "../ui/modals.ts";
 import { extra } from "../settings.ts";
-import { type TownCtx, buildingClicked, massRecruit } from "./windows.ts";
+import { buildingClicked, buildingInfo, lastTownWindow, openTownWindow } from "./windows.ts";
+import { massRecruit } from "./recruiting.ts";
+import { type TownCtx, armyRef, buildingIcons } from "./townParts.ts";
+import { type FrameTexture, textureCanvas } from "../assets.ts";
 import { splitWindow } from "../ui/split.ts";
-import { ArmyClicks, type StackRef } from "../ui/armyClicks.ts";
-import { stackWindow } from "../ui/stackWindow.ts";
-import { tr, type Text, said, NONE } from "../i18n/index.ts";
+import { ArmyClicks } from "../ui/armyClicks.ts";
+import { askedDismiss, stackWindow, upgradeText } from "../ui/stackWindow.ts";
+import { type Text, said, tr, NONE } from "../i18n/index.ts";
 import { steadyTick } from "../ui/frameRate.ts";
 import { stackInfo } from "../ui/stackBreakdown.ts";
-import { resourceAmount } from "../ui/resourceNames.ts";
 import { TownScene } from "./scene.ts";
 import { TownPanel } from "./panel.ts";
 import { TownSideButtons } from "./sideButtons.ts";
@@ -97,6 +100,19 @@ export class TownScreen {
       case " ":
         this.send({ type: "swapGarrison", town: o.id });
         return true;
+      // The town list's previous / next town, round the list (VCMI's CCastleInterface::keyPressed: up / down select in
+      // its CTownList; The owner's note 2026-11-22).
+      case "arrowup":
+      case "arrowdown": {
+        const s = this.state;
+        const w = this.world;
+        if (!s || !w) return false;
+        const towns = ownTowns(s, o.owner);
+        const at = towns.findIndex((x) => x.id === o.id);
+        const next = towns[(at + (key === "ArrowUp" ? -1 : 1) + towns.length) % towns.length];
+        if (next && next.id !== o.id) void this.show(s, w, next.id);
+        return true;
+      }
       // VCMI's townOpenHero / townOpenHeroExchange: the visiting hero's screen (else the garrison's), the two heroes' exchange.
       case "h":
       case "e": {
@@ -111,6 +127,70 @@ export class TownScreen {
       }
     }
     return false;
+  }
+
+  /**
+   * A controller's L1 / R1 over the town's windows (2026-11-16: "shoulder navigate between key buildings like
+   * tabs", so the tavern, then the market, then building need no hunting on the picture): the next built one after
+   * the window shown last, through the original's own hotkeys.
+   */
+  tab(step: 1 | -1) {
+    const open = this.tabList();
+    const at = open.findIndex((x) => x.kind === lastTownWindow);
+    const from = at >= 0 ? at : step > 0 ? -1 : open.length;
+    const next = open[(from + step + open.length) % open.length];
+    // (In place of the window open now, which stays until this one shows: Modals.swap.)
+    if (next) this.modals.swap(() => void this.hotkey(next.key));
+  }
+
+  /** Those tabs: the town's built buildings with a window of their own, in the order L1 / R1 page through them. */
+  private tabList(): { kind: string; key: string; label: Text; id: number }[] {
+    const t = this.town()?.town;
+    if (!t) return [];
+    const has = (id: number) => t.built.includes(id);
+    const guild = [4, 3, 2, 1, 0].find((k) => has(B.MAGE_GUILD_1 + k)) ?? -1;
+    const tabs: [string, string, Text, boolean, number][] = [
+      ["hall", "b", tr("Town hall"), true, B.VILLAGE_HALL + Math.max(0, hallLevel(t.built))],
+      ["fort", "f", tr("Fort"), fortLevel(t.built) > 0, B.FORT + Math.max(0, fortLevel(t.built) - 1)],
+      ["mageGuild", "g", tr("Mage guild"), guild >= 0, B.MAGE_GUILD_1 + guild],
+      ["market", "m", tr("Marketplace"), has(B.MARKETPLACE), B.MARKETPLACE],
+      ["tavern", "t", tr("Tavern"), has(B.TAVERN), B.TAVERN],
+      ["blacksmith", "l", tr("Blacksmith"), has(B.BLACKSMITH), B.BLACKSMITH],
+      ["shipyard", "y", tr("Shipyard"), has(B.SHIPYARD), B.SHIPYARD],
+    ];
+    return tabs.filter((x) => x[3]).map(([kind, key, label, , id]) => ({ kind, key, label, id }));
+  }
+
+  /** The tab row while one of those windows is up (a controller draws it on the window's top edge), else null. */
+  tabs(): { label: string; on: boolean; image?: string }[] | null {
+    if (!this.modals.open || !openTownWindow) return null;
+    const list = this.tabList();
+    if (!list.some((x) => x.kind === openTownWindow)) return null;
+    const pic = this.tabPicture();
+    return list.map((x) => ({ label: x.label, on: x.kind === openTownWindow, image: pic(x.id) }));
+  }
+  /**
+   * The tabs' pictures: each building's own from the hall's icons (2026-11-22: "make the tabs on top a bit
+   * prettier ... use symbols rather than words"), made once per town; none until they have loaded.
+   */
+  private tabPictures: { town: number; urls: Map<number, string | undefined>; icon: ((id: number) => FrameTexture | undefined) | null } | null = null;
+  private tabPicture(): (id: number) => string | undefined {
+    const o = this.town();
+    if (!o) return () => undefined;
+    if (this.tabPictures?.town !== o.id) {
+      const own: NonNullable<typeof this.tabPictures> = { town: o.id, urls: new Map(), icon: null };
+      this.tabPictures = own;
+      void buildingIcons(o).then((f) => void (own.icon = f)).catch(() => {});
+    }
+    const p = this.tabPictures;
+    return (id) => {
+      if (!p.icon) return undefined;
+      if (!p.urls.has(id)) {
+        const t = p.icon(id)?.texture;
+        p.urls.set(id, t ? textureCanvas(t).toDataURL() : undefined);
+      }
+      return p.urls.get(id);
+    };
   }
 
   /** The town on screen, as the last state has it. */
@@ -130,17 +210,18 @@ export class TownScreen {
       return [upperArmy(this.state, o), visitingHero(this.state, this.world, o)?.army ?? []];
     },
     move: (from, to, count) => this.send({ type: "moveStack", town: this.townId, from: armyRef(from), to: armyRef(to), count }),
-    upgradeAll: () => {
-      const o = this.town();
-      return o ? this.upgradeAll(o) : { can: () => false, run: () => {} };
-    },
     split: (creature, left, right, minLeft, quick) => (this.world ? splitWindow(this.modals, Math.max(0, this.town()?.owner ?? 0), this.world.creatures[creature], left, right, minLeft, quick) : Promise.resolve(null)),
     details: (ref) => {
       const o = this.town();
       if (o) void this.stackWindow(o, armyRef(ref));
     },
+    info: (ref) => {
+      const o = this.town();
+      return o ? this.stackInfoOf(o, armyRef(ref))?.info : undefined;
+    },
     // The visiting hero, and a garrison hero, can't be left without an army.
     keepsOne: (who) => who === 1 || (!!this.state && !!this.town() && !!garrisonHero(this.state, this.town()!)),
+    dismiss: (ref) => askedDismiss(this.modals, Math.max(0, this.town()?.owner ?? 0), this.dismissOf(armyRef(ref))),
   });
   /** Windows that want to redraw when the state changes (the marketplace). */
   private listeners = new Set<() => void>();
@@ -148,11 +229,16 @@ export class TownScreen {
   onClose: ((townId: number) => void) | null = null;
   /** A hero's screen over the town (a click on the picked portrait, H), in the town's window layer. */
   onHero: ((heroId: number, modals: Modals) => void) | null = null;
+  /** The player at the screen (the town may be an ally's). */
+  viewer: (() => number) | null = null;
   /** The two heroes' exchange window (E, as the original's town). */
   onExchange: ((a: number, b: number, modals: Modals) => void) | null = null;
 
   // The parts.
-  private readonly picture = new TownScene(this);
+  private readonly picture = new TownScene(this, {
+    clicked: (id) => void buildingClicked(this.ctx(), id),
+    info: (id) => void buildingInfo(this.ctx(), id, true),
+  });
   private readonly desktop = new TownPanel(this);
   private readonly side = new TownSideButtons(this);
   readonly phone = new TownPhone(this);
@@ -178,7 +264,7 @@ export class TownScreen {
         this.body.position.set(z === base.k ? base.x : p.x - lx * z, z === base.k ? base.y : p.y - ly * z);
         last = p;
       },
-      () => (last = null),
+      () => ((last = null), this.stopGlide()),
       () => this.open && !this.modals.open,
     );
     onLayout(() => {
@@ -222,7 +308,15 @@ export class TownScreen {
           return this.open && hit !== undefined ? buildingClicked(this.ctx(), hit) : undefined;
         },
       });
-    await this.render(s, w);
+    // (Drawn before it is shown, its new pictures sent to the graphics card a few a frame, ui/warm.ts: a town's first
+    // opening stalled a slow device for the frame that sent them all, the owner 2026-11-21 on his phone.)
+    this.root.renderable = false;
+    try {
+      await this.render(s, w);
+      if (this.open && wantsWarming(this.app, this.root)) await warm(this.app, this.root, 1500);
+    } finally {
+      this.root.renderable = true;
+    }
   }
   /** Opens building `id`'s window as a click on it would (the UI catalog's views of the towns' windows). */
   openBuilding(id: number) {
@@ -231,6 +325,7 @@ export class TownScreen {
 
   close() {
     if (!this.open) return;
+    this.stopGlide();
     this.root.visible = false;
     const id = this.townId;
     this.townId = -1;
@@ -259,7 +354,60 @@ export class TownScreen {
     const l = phoneLayout();
     return { k: l.k, x: l.picX, y: l.picY };
   }
+  /**
+   * Phones: the view that shows a box of the picture (the scene's pixels) big in the picture's box, the picture still
+   * covering the whole box (a new building's moment, scene.ts).
+   */
+  viewOf(r: { x: number; y: number; width: number; height: number }) {
+    const base = this.baseView();
+    const W = 800 * base.k;
+    const H = 374 * base.k;
+    const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    const k = clamp(Math.min((0.7 * W) / r.width, (0.7 * H) / r.height), base.k, 2.2 * base.k);
+    return {
+      k,
+      x: Math.round(clamp(base.x + W / 2 - (r.x + r.width / 2) * k, base.x + W - 800 * k, base.x)),
+      y: Math.round(clamp(base.y + H / 2 - (r.y + r.height / 2) * k, base.y + H - 374 * k, base.y)),
+    };
+  }
+  /** The view now (the picture's zoom and place). */
+  view() {
+    return { k: this.body.scale.x, x: this.body.x, y: this.body.y };
+  }
+  private glideGen = 0;
+  /** A glide under way stops where it is (a finger took the picture, the layout changed, the town closed). */
+  stopGlide() {
+    this.glideGen++;
+  }
+  /**
+   * The picture glides to a view over `ms`, eased in and out. Resolves true when it got there, false when it was
+   * stopped on the way (stopGlide).
+   */
+  glide(to: { k: number; x: number; y: number }, ms: number): Promise<boolean> {
+    const gen = ++this.glideGen;
+    const from = this.view();
+    let t = 0;
+    return new Promise((resolve) => {
+      const step = (tk: { deltaMS: number }) => {
+        if (gen !== this.glideGen || this.root.destroyed || !this.open) {
+          this.app.ticker.remove(step);
+          return resolve(false);
+        }
+        t = Math.min(ms, t + tk.deltaMS);
+        const u = t / ms;
+        const e = u * u * (3 - 2 * u);
+        const k = from.k + (to.k - from.k) * e;
+        this.body.scale.set(k);
+        this.body.position.set(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
+        if (t < ms) return;
+        this.app.ticker.remove(step);
+        resolve(true);
+      };
+      this.app.ticker.add(step);
+    });
+  }
   private resetView() {
+    this.stopGlide();
     const v = this.baseView();
     this.body.scale.set(v.k);
     this.body.position.set(v.x, v.y);
@@ -331,6 +479,7 @@ export class TownScreen {
     return {
       modals: this.modals,
       player: Math.max(0, this.state?.objects[this.townId]?.owner ?? 0),
+      viewer: this.viewer?.(),
       state: () => this.state!,
       world: () => this.world!,
       town: () => this.state!.objects[this.townId],
@@ -350,59 +499,49 @@ export class TownScreen {
     if (import.meta.env.DEV) Object.assign(window, { __status: text });
   }
 
-  /** Upgrade all: every stack of the garrison and the visiting hero this town can upgrade, when all can be paid together. */
-  private upgradeAll(o: AdvObject): { can: () => boolean; run: () => void } {
-    const list = () => {
-      const s = this.state;
-      const w = this.world;
-      if (!s || !w) return [];
-      const out: { who: "garrison" | "hero"; slot: number; cost: number[] }[] = [];
-      for (const who of ["garrison", "hero"] as const)
-        for (let slot = 0; slot < 7; slot++) {
-          const up = townUpgrade(s, w, o, who, slot);
-          if (up?.cost) out.push({ who, slot, cost: up.cost });
-        }
-      return out;
-    };
-    return {
-      can: () => {
-        const all = list();
-        const total = all.reduce((t, u) => t.map((n, i) => n + (u.cost[i] ?? 0)), new Array(7).fill(0));
-        return all.length > 0 && canPay(total, this.state?.players[o.owner]?.resources ?? []);
-      },
-      run: () => list().forEach((u) => this.send({ type: "upgradeInTown", town: o.id, who: u.who, slot: u.slot })),
-    };
+  /** A stack of the garrison or the visiting hero, and what its window and pop-up show (its hero's numbers). */
+  private stackInfoOf(o: AdvObject, ref: ArmyRef) {
+    const s = this.state;
+    const w = this.world;
+    if (!s || !w) return null;
+    const hero = visitingHero(s, w, o);
+    const stack = (ref.who === "garrison" ? upperArmy(s, o) : hero?.army)?.[ref.slot];
+    const c = stack && w.creatures[stack.creature];
+    if (!stack || !c) return null;
+    const owner = ref.who === "hero" ? hero : garrisonHero(s, o);
+    return { hero, c, info: { count: stack.count, ...(owner ? stackInfo(owner, c, w.data, heroMoraleLuckParts(s, w, owner)) : {}) } };
   }
 
   /** A stack's window: the creature card, and Upgrade with its price when this town (or the hero's specialty) allows. */
   private async stackWindow(o: AdvObject, ref: ArmyRef) {
     const s = this.state;
     const w = this.world;
-    if (!s || !w) return;
-    const hero = visitingHero(s, w, o);
-    const stack = (ref.who === "garrison" ? upperArmy(s, o) : hero?.army)?.[ref.slot];
-    const c = stack && w.creatures[stack.creature];
-    if (!stack || !c) return;
+    const st = this.stackInfoOf(o, ref);
+    if (!s || !w || !st) return;
+    const { hero, c, info } = st;
     const player = Math.max(0, o.owner);
     const up = townUpgrade(s, w, o, ref.who, ref.slot);
     const to = up?.to;
     const cost = up?.cost ?? null;
-    const res = s.players[o.owner]?.resources ?? [];
+    // (The hero in the gate pays for its own stacks: an ally's guest from its own player's gold.)
+    const res = s.players[ref.who === "hero" ? (hero?.owner ?? o.owner) : o.owner]?.resources ?? [];
     const afford = !!cost && canPay(cost, res);
-    const priceText = cost ? tr("Upgrade to %1: %2", w.creatures[to!]?.plural ?? "", cost.map((n, i) => (n ? resourceAmount(i, n) : "")).filter(Boolean).join(", ") || tr("free")) : NONE;
-    const army = ref.who === "garrison" ? upperArmy(s, o) : (hero?.army ?? []);
-    // A hero's last stack stays (the garrison's may all go).
-    const owner = ref.who === "hero" ? hero : garrisonHero(s, o);
-    const canDismiss = !owner || army.filter((a) => a).length > 1;
+    const priceText = cost ? upgradeText(w.creatures[to!], cost) : NONE;
     await stackWindow(this.modals, player, c, {
-      info: { count: stack.count, ...(owner ? stackInfo(owner, c, w.data, heroMoraleLuckParts(s, w, owner)) : {}) },
+      info,
       upgrade: cost ? { text: priceText, cost, afford, apply: () => this.send({ type: "upgradeInTown", town: o.id, who: ref.who, slot: ref.slot }) } : undefined,
-      dismiss: canDismiss ? () => this.send(owner ? { type: "dismissStack", hero: owner.id, slot: ref.slot } : { type: "dismissStack", town: o.id, slot: ref.slot }) : undefined,
+      dismiss: this.dismissOf(ref),
     });
   }
-}
 
-/** The town's army places as the shared clicks number them: the garrison 0, the visiting hero 1. */
-export function armyRef(r: StackRef): ArmyRef {
-  return { who: r.who === 0 ? "garrison" : "hero", slot: r.slot };
+  /** Dismissing a stack of the town's rows: a hero's last stack stays (the garrison's may all go). */
+  private dismissOf(ref: ArmyRef): (() => void) | undefined {
+    const o = this.town();
+    if (!o || !this.state || !this.world) return undefined;
+    const hero = visitingHero(this.state, this.world, o);
+    const army = ref.who === "garrison" ? upperArmy(this.state, o) : (hero?.army ?? []);
+    const owner = ref.who === "hero" ? hero : garrisonHero(this.state, o);
+    if (!army[ref.slot] || (owner && army.filter((a) => a).length <= 1)) return undefined;
+    return () => this.send(owner ? { type: "dismissStack", hero: owner.id, slot: ref.slot } : { type: "dismissStack", town: o.id, slot: ref.slot });
+  }
 }

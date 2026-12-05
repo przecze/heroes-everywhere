@@ -1,6 +1,7 @@
 // Player settings, kept in this browser: the game's own (System Options, the combat options), the page's
 // (☰ → Settings) and the switches of the additions beyond HotA (EXTRAS, ☰ → Settings → Additions).
 import { onPageEnd } from "./pages.ts";
+import { keep as keepStored, keptText } from "./kept.ts";
 /** Player settings; the additions' switches (EXTRAS) are settings too, by their keys. */
 export interface Settings extends Record<Extra, boolean> {
   /** Own heroes' walking speed: 0 slow .. 3 instant. */
@@ -68,7 +69,7 @@ export interface Settings extends Record<Extra, boolean> {
 
 /** Where an addition acts, in the order the Additions window lists its boxes. */
 // i18n-keys (the Additions window shows them through `tr`)
-export const AREAS = ["Advanced Options and Random Map", "Battle", "Chat", "Creatures", "Feedback", "Game consoles", "Hero list", "Info box", "Load Game", "Loading screen", "Main menu", "Map", "Menu", "Multiplayer", "New Game", "Random Map", "Sieges", "Spells", "Town", "Windows", "Everywhere"] as const;
+export const AREAS = ["Advanced Options and Random Map", "Battle", "Chat", "Controller", "Creatures", "Feedback", "Hero list", "Info box", "Load Game", "Loading screen", "Main menu", "Map", "Menu", "Multiplayer", "New Game", "Random Map", "Sieges", "Spells", "Town", "Windows", "Everywhere"] as const;
 
 export interface ExtraDef {
   /** Its short name, as the original's System Options names its switches ("Show Move Path"). */
@@ -95,7 +96,7 @@ export const EXTRAS = {
   routeCost: { name: "Movement left at the route's end", area: "Map", help: "Map: movement left at the end of the route" },
   guardedRoute: { name: "Red arrow on a guarded step", area: "Map", on: false, help: "Map: the route's step into a monster's guard (a fight) marked with a red arrow" },
   listGarrisoned: { name: "Garrisoned heroes listed", area: "Hero list", help: "Hero list: garrisoned heroes too (dimmed)" },
-  advancedStarts: { name: "Advanced starts", area: "New Game", help: "New Game: advanced starts (mid / late game)" },
+  advancedStarts: { name: "Advanced starts", area: "New Game", on: false, help: "New Game: advanced starts (mid / late game)" },
   deviceOffer: { name: "Offer another device's newer game", area: "Everywhere", help: "Offer the newer game from another device" },
   otherDevices: { name: "Other devices' games", area: "Load Game", help: "Load Game: your other devices' games too, behind a button (the original lists only this computer's)" },
   visitToasts: { name: "Visit messages as toasts", area: "Map", on: false, help: "Map: short visit messages as toasts, not windows to confirm" },
@@ -103,6 +104,9 @@ export const EXTRAS = {
   ambientNearOnly: { name: "Ambient sounds only on a visit", area: "Map", help: "Map: an object's ambient loop only while the selected hero stands at it, on your turn (otherwise every object up to three tiles from the selected hero or town)" },
   railNextHero: { name: "Next hero over End turn", area: "Map", touchOnly: true, help: "Map (touch): the buttons' block is More and Next hero over a wide End turn and the week's days, the spellbook in More's grid, More drawn as tiles (otherwise the spellbook and Adventure Options over End turn)" },
   emptyFindSound: { name: "Empty find sound", area: "Map", help: "Map: an empty sea chest or junk flotsam sounds like bad luck, not like a find" },
+  backpackWindow: { name: "The whole backpack in one window", area: "Windows", help: "Hero screen: a button under the backpack opens every artifact in it at once; a click on one brings it to the front of the row" },
+  openTakenTown: { name: "A town taken in a siege opens", area: "Town", help: "Map: after a won siege the town's screen opens once the battle's windows are read (the hero still stands before the gate, as in the original, and walks in from there)" },
+  townDate: { name: "Date in the town screen", area: "Town", help: "Town screen: the date in the resource bar's empty right-hand end, as on the adventure map" },
   hallCosts: { name: "Costs in a building's popup", area: "Town", help: "Town Hall: a building's right-click (long tap) popup shows what it costs" },
   monsterRange: { name: "Numbers beside a monster's size word", area: "Map", help: "Map: a monster's status-bar size word shows its numbers too (A pack (10-19) of ...)" },
   heroListPanel: { name: "Right-click opens the hero panel", area: "Hero list", help: "Hero list: right-click your hero for the battle's hero panel" },
@@ -111,7 +115,7 @@ export const EXTRAS = {
   battleColours: { name: "Coloured targets and hexes", area: "Battle", help: "Battle: the pointed-at target, the spot you'd strike from and spell targets lit in colour, the active stack's hexes gold (the original only shades hexes)" },
   sideCounts: { name: "Stack counts rimmed in the player's colour", area: "Battle", help: "Battle: each stack's count box rimmed in its player's flag colour (grey for monsters), to tell whose is whose in a crowd; the inside keeps the original's spell colours (the original rims them all gold)" },
   flagsOnTop: { name: "Owners' flags never hidden", area: "Map", help: "Map: an owned mine's or dwelling's flag drawn over the mountains and trees in front of it (the original lets them hide it)" },
-  routeFightSword: { name: "Crossed swords where a route ends in a fight", area: "Map", help: "Map, touch screens: a route that ends in a battle (a monster, its guard, an enemy hero or town) shows the attack cursor's crossed swords at its end, as the mouse pointer does on a desktop" },
+  routeFightSword: { name: "Swords, boat or anchor where a route ends", area: "Map", help: "Map, touch screens: a route's end shows what the mouse pointer would on a desktop: the attack cursor's crossed swords where it ends in a battle (a monster, its guard, an enemy hero or town), the boat where the hero boards, the anchor where it lands" },
   stopAtNewGuard: { name: "Stop when a monster comes into sight", area: "Map", help: "Map: a hero walking a route with no fight on it stops when a step uncovers a monster whose zone the rest of the route crosses; the route is shown again with the fight on it" },
   padTwoHands: { name: "Touchpad held in both hands", area: "Battle", touchOnly: true, help: "Battle (a phone sideways in both hands): the touchpad on the right, the buttons in a row under it, as one-handed" },
   moveWidgets: { name: "Move the map's panels", area: "Map", touchOnly: true, help: "Map (touch): the more button's Move the panels lets you drag the hero's panel, the hero and town list, the buttons and the resource bar where you want them (kept for each way of holding the phone)" },
@@ -123,13 +127,15 @@ export const EXTRAS = {
   holdStays: { name: "Held pop-ups stay", area: "Everywhere", touchOnly: true, help: "Touch: what a held finger shows stays up after the finger lifts, beside the finger, not under it; the next touch takes it away" },
   throughGarrisons: { name: "Walk through your garrisons", area: "Map", help: "Map: a route may run through your own garrisons; your hero walks on instead of stopping there (the original stops at each one)" },
   artifactEffect: { name: "What a map artifact does", area: "Map", help: "Map: an artifact's popup also says what it does, its class and price, and whether your hero can wear it at once" },
+  dwellingNoAsk: { name: "Dwellings open their recruit window", area: "Map", help: "Map: a dwelling or camp that sells creatures opens the recruit window at once, without asking first; free creatures are asked about and then join at once, without the window" },
+  visitCost: { name: "What a visit costs", area: "Map", help: "Map: the status bar also says when a visit spends the rest of the hero's day (the Swan Pond: +2 luck, but no more moves today)" },
   monsterDetails: { name: "A monster's level and kind", area: "Map", help: "Map: a monster's popup also says its level and whether it flies or shoots" },
   arrowsScroll: { name: "Arrow keys scroll the map", area: "Map", help: "Map: the arrow keys scroll the map; Shift + an arrow walks the selected hero a tile (the original walks the hero with the arrows and scrolls with Ctrl + an arrow)" },
   wasdScroll: { name: "W, A, S, D scroll the map", area: "Map", on: false, help: "Map: W, A, S and D scroll the map as the arrows do; their original hotkeys (W wake the hero, A adventure options, S save, D dig) are then only on the buttons" },
   cyclicPortals: { name: "Monoliths' exits in turn", area: "Map", help: "Map: a colour's monoliths and one-way portals send your heroes to their exits one after another, in order across the map, not at random, so you know when you have seen them all" },
+  portalConfirm: { name: "Town Portal asks first", area: "Map", help: "Map: Town Portal cast with no town list (below Advanced Earth Magic, or one town) names the town it goes to, lit on the minimap, and asks before casting (the original casts at once)" },
   portalLinks: { name: "Where a portal leads", area: "Map", help: "Map: holding (or right-clicking) a monolith, a one-way portal or a subterranean gate draws lines to its exits and entrances you have found, the next one in turn marked" },
   tapObject: { name: "Tap anywhere on an object", area: "Map", help: "Map: a tap on any part of an object walks to its entrance (the original only on the entrance tile itself)" },
-  phoneNumbers: { name: "Bigger numbers on phones", area: "Windows", touchOnly: true, help: "Windows (phones): the prices and notes the original writes small (Recruit, Build, Blacksmith, Shipyard, Tavern, Hill Fort) in the medium font" },
   greyedWhy: { name: "Greyed buttons say why", area: "Windows", help: "A tap on a greyed button (build, buy, upgrade, dismiss, trade...) tells why it can't be pressed now" },
   portraitHold: { name: "Hold a portrait for the hero screen", area: "Map", help: "Wherever your hero's portrait shows (the level-up, the hero list, the kingdom...): a long press or right click opens the hero's screen" },
   leaveAsk: { name: "Back asks whether to leave", area: "Map", touchOnly: true, help: "Map (phone's Back): with nothing open, a small question (Main Menu, Quit, Return) instead of System Options" },
@@ -151,6 +157,7 @@ export const EXTRAS = {
   fastAuto: { name: "Auto combat twice as fast", area: "Battle", help: "Battle: auto combat plays twice as fast as the animation speed set (the original plays it at that speed)" },
   listHoverStats: { name: "Movement and spell points on hover", area: "Hero list", help: "Hero list: the pointed-at hero's movement and spell points on the status bar (the original: its name and class)" },
   asyncGames: { name: "Games with friends by notification", area: "Multiplayer", help: "Multiplayer: play by notification with friends, and My games (your games with friends, kept or past a week); Load Game lists only those of other devices' games, and the 3 newest in progress" },
+  recruitAllNoFort: { name: "Recruit all without a Fort", area: "Town", help: "Town: the panel's fort picture recruits from every dwelling also before the Fort stands; without a Fort it shows the Fort with a red cross" },
   townExchange: { name: "Exchange button", area: "Town", help: "Town: a button (and on phones a tab) opens the garrison and visiting heroes' exchange window, for their troops and artifacts (the original: the E key only)" },
   installPrompt: { name: "Install card", area: "Main menu", help: "Main menu: a card offers to install the game on the home screen (on an iPhone, how), and the ☰ menu keeps the item" },
   keepMusic: { name: "Music in the background", area: "Everywhere", on: false, help: "Keep the music playing in the background (else it pauses when you switch apps or take a call)" },
@@ -165,19 +172,23 @@ export const EXTRAS = {
   stackBonus: { name: "Stack bonuses", area: "Creatures", help: "Creatures: base value, bonus and total (7 +1 = 8) in their windows, and a list of where the bonuses come from" },
   spellHotkeys: { name: "Spell hotkeys 0-9", area: "Spells", help: "Spells: hotkeys as in the HD mod (in the spellbook press 0-9 over a spell; in battle or on the map that key casts it)" },
   aiPersonality: { name: "Computer players' personalities", area: "Advanced Options and Random Map", help: "Advanced Options and Random Map: each computer player's personality (Warrior, Builder, Explorer; the original takes the map's AI tactic)" },
+  aiMapNote: { name: "How the computer plays a map", area: "New Game", help: "New Game: on the scenario's card, under the description, how well the computer players play this map in our test games (play well, slow to attack, weak)" },
   gameRules: { name: "Game rules in New Game", area: "New Game", help: "New Game: game rules on the scenario's card and in the multiplayer room (play without Horn of the Abyss content; take back its rule changes: dwellings' stock, arrow towers, the moat, war machines)" },
   iconMenu: { name: "Icon tiles", area: "Menu", help: "Menu: ☰ as one panel of icons (else the list of words)" },
   pageSwap: { name: "Into a game without a reload", area: "Menu", help: "Menu: the main menu gives way to the game (a new game, a saved one, multiplayer, a campaign) without reloading the page, its music going on (off: the page reloads in between)" },
   menuViews: { name: "Views over the game", area: "Menu", help: "Menu: what ☰ opens that isn't the game (the UI catalog, Completeness, the owner's pages) comes up over the game with a tick back to it (off: each is its own page, the game reloads after)" },
   hotSeatSwap: { name: "Hand a colour to the computer", area: "Menu", help: "Menu: in a hot seat game, Players hands a colour to the computer when someone has to leave (or back to a person)" },
   timeline: { name: "Games as timelines", area: "Load Game", help: "Load Game: your games as timelines instead of saved games (points taken by themselves each day and at big happenings; Load lists your games, tap a point to go back, playing on from it makes a branch; off: the classic Save and Load)" },
+  shortGames: { name: "Short games apart", area: "Load Game", help: "Load Game: games left within their first 3 days (a quick try, a test) under their own button, Short games, so the games you are playing stand out (off: all in one list)" },
   followAllies: { name: "Follow allies' turns live", area: "Multiplayer", help: "Multiplayer: while the others move, the view follows your allies live (their walks, the town screen they open, their battles); drag the map to look around freely, then Follow (the info box, or the button by End Turn on a phone) to go back to them" },
+  roomBack: { name: "A way back in games with friends", area: "Multiplayer", help: "Multiplayer: the room's host can ask to take the game back to before the last battle or to the start of the day; it goes back once every other player here agrees (off: a room's game is never taken back)" },
   absentFriends: { name: "Allies, caretaker and vacations", area: "Multiplayer", help: "Multiplayer: in games by notification, allied computer colours, a soft turn deadline after which a cautious caretaker plays an absent friend's turn, and vacations" },
   firstSteps: { name: "First steps", area: "Main menu", help: "Main menu: the first Quick game is a small map with a few weak monsters by your town and a checklist of first goals (move, fight, build, recruit, end the turn, send a note)" },
   notifyAsk: { name: "Offer notifications after the first turn", area: "Map", help: "Map: after your first turn ends, offer notifications on this device once (invitations, your turn in games with friends)" },
   loadSteps: { name: "Loading checklist", area: "Loading screen", help: "Loading screen: a live checklist of the real loading steps (spinner, then a tick and the milliseconds; steps that ran side by side are marked as parallel)" },
-  padHud: { name: "Big resource bar on a TV", area: "Game consoles", help: "Game consoles: the map's resource bar half as tall again, in the bigger font, the amounts short (1.2k) and the date as three numbers (month, week, day), so it reads from the sofa" },
-  padPrompts: { name: "Controller prompts", area: "Game consoles", help: "Game consoles (a PlayStation's browser, ?pad=1): a bar of what the controller's buttons do along the foot of the screen, and each button's glyph beside the on-screen button it presses" },
+  padHud: { name: "Big resource bar on a TV", area: "Controller", help: "Controller: the map's resource bar half as tall again, in the bigger font, the amounts short (1.2k) and the date as three numbers (month, week, day), so it reads from the sofa" },
+  padRestInfo: { name: "Info window where the aim rests", area: "Controller", help: "Controller, on the map: when the aim rests on monsters or on another player's hero or town, their info window shows by itself, as with the right mouse button held, until the next move or press" },
+  padPrompts: { name: "Controller prompts", area: "Controller", help: "Controller (?pad=1): a bar of what the controller's buttons do along the foot of the screen, and each button's glyph beside the on-screen button it presses" },
   netStatus: { name: "Connection status", area: "Everywhere", help: "Everywhere: say when the connection is lost and when it is back, an \"offline\" tag on Feedback with the notes kept on the device, and what needs the connection (the chat, multiplayer, voice notes) greyed, a press saying why" },
   loadingNote: { name: "Loading note in the corner", area: "Everywhere", help: "While game files are still loading (a town, a battle, a window): a small note in the corner names them, with a bar" },
 } satisfies Record<string, ExtraDef>;
@@ -188,11 +199,11 @@ export const extra = (key: Extra): boolean => !current.classic && current[key];
 
 const DEFAULTS: Settings = {
   ...(Object.fromEntries(Object.entries(EXTRAS).map(([key, e]) => [key, (e as ExtraDef).on ?? true])) as Record<Extra, boolean>),
-  heroSpeed: 1, enemySpeed: 1, battleSpeed: 1, battleSpeedFine: 1, battleGrid: true, battleMoveShadow: true, battleMouseShadow: true, autoCreatures: true, autoSpells: true, autoCatapult: true, autoBallista: true, autoFirstAid: true, creatureInfo: "all", scrollSpeed: 1, moveReminder: true, showPath: true, quickCombat: false, subtitles: true, videoQuality: "high", townOutlines: true, spellbookAnimation: true, wideScreen: true, uiSize: "fit", touchLayout: "auto", sideways: "portrait", v: 6, classic: false, language: "auto", oneHand: "off", camera: "middle",
+  heroSpeed: 1, enemySpeed: 1, battleSpeed: 1, battleSpeedFine: 1, battleGrid: true, battleMoveShadow: true, battleMouseShadow: true, autoCreatures: true, autoSpells: true, autoCatapult: true, autoBallista: true, autoFirstAid: true, creatureInfo: "all", scrollSpeed: 1, moveReminder: true, showPath: true, quickCombat: false, subtitles: true, videoQuality: "high", townOutlines: true, spellbookAnimation: true, wideScreen: true, uiSize: "fit", touchLayout: "auto", sideways: "portrait", v: 7, classic: false, language: "auto", oneHand: "off", camera: "middle",
 };
 let current: Settings = { ...DEFAULTS };
 try {
-  const stored = JSON.parse(localStorage.getItem("heroes.settings") ?? "{}");
+  const stored = JSON.parse(keptText("heroes.settings") ?? "{}");
   // Before version 2 "on" (turned sideways) was the default; before 3 a Turn the screen tap that
   // couldn't turn the phone saved it (and every game screen stayed sideways): held upright now means
   // the upright layout. Before 4 the turn note and Layouts… kept "on" too, and every visit opened turned sideways
@@ -204,7 +215,11 @@ try {
   // Before 6 the battle's speed slider (and its "x1") was on by default: the original's three buttons are, the slider
   // stays in Additions (2026-10-27: "what is this 1x slider doing here"); its fine speed goes back to 1.
   if ((stored.v ?? 1) < 6) (delete stored.speedSlider), (stored.battleSpeedFine = 1);
-  current = { ...DEFAULTS, ...stored, v: 6 };
+  // Before 7 the advanced starts (the mid and late game test maps) were on by default, kept on top of New Game's list:
+  // off now, on in Additions for whoever wants them (2026-11-20: "stop showing this mid and late game test maps on
+  // top of the list we don't need it any more").
+  if ((stored.v ?? 1) < 7) delete stored.advancedStarts;
+  current = { ...DEFAULTS, ...stored, v: 7 };
 } catch {
   // defaults
 }
@@ -246,11 +261,8 @@ export function setSetting<K extends keyof Settings>(key: K, value: Settings[K],
   current = { ...current, [key]: value };
   if (!keep) return void [...listeners].forEach((fn) => fn());
   kept = { ...kept, [key]: value };
-  try {
-    localStorage.setItem("heroes.settings", JSON.stringify(kept));
-  } catch {
-    // not persisted
-  }
+  // not persisted
+  keepStored("heroes.settings", kept);
   for (const fn of [...listeners]) fn();
 }
 

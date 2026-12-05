@@ -307,8 +307,8 @@ const CHECKS: Record<string, Check> = {
   106: service("buying a ballista", (c) => ({ type: "buyMachineAt", hero: c.h.id, object: c.o.id, artifact: 4 }), (c) => (c.h.equipped ?? []).includes(4)),
   213: service("selling a stack", (c) => ({ type: "sellStack", hero: c.h.id, object: c.o.id, slot: 0, count: 1 }), (c, was, now) => now.resources[6] > was.resources[6] && now.armyCount < was.armyCount),
   221: service("a trade", (c) => ({ type: "trade", from: 0, to: 6, lots: 1 }), (c, was, now) => now.resources[6] > was.resources[6] && now.resources[0] < was.resources[0]),
-  // HotA's Cannon Yard: only the cannon, in the ballista's slot.
-  "106:1": service("buying a cannon", (c) => ({ type: "buyMachineAt", hero: c.h.id, object: c.o.id, artifact: 146 }), (c, was, now) => c.h.equipped?.[SLOT.MACH1] === 146 && now.resources[6] === was.resources[6] - 4000),
+  // HotA's Cannon Yard: only the cannon (HotA: 3000 gold, heroes.thelazy.net War Machine), in the ballista's slot.
+  "106:1": service("buying a cannon", (c) => ({ type: "buyMachineAt", hero: c.h.id, object: c.o.id, artifact: 146 }), (c, was, now) => c.h.equipped?.[SLOT.MACH1] === 146 && now.resources[6] === was.resources[6] - 3000),
   "144:1": service("the transformer", (c) => ({ type: "transform", hero: c.h.id, object: c.o.id, slots: [0] }), (c) => c.h.army.some((a) => a?.creature === 56)),
   "144:7": market,
   "144:9": service("a one-for-one trade", (c) => ({ type: "trade", from: 1, to: 3, lots: 1 }), (c, was, now) => now.resources[3] === was.resources[3] + 1 && now.resources[1] === was.resources[1] - 1),

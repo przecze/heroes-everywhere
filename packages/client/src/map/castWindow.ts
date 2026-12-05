@@ -2,10 +2,11 @@
 // (TPGATE, JKTEXT 40 / 41). A spell aimed at a tile (Dimension Door, Scuttle Boat) is handed back
 // to wait for the map click; any other is cast at once.
 import { spellText } from "../ui/spellText.ts";
-import { type Hero, type SpellInfo, TARGETED, castRefusal, heroMastery, heroSpellEstimate, heroSpells, portalTowns, skillLevel } from "@heroes/core";
+import { type Hero, type SpellInfo, TARGETED, castRefusal, heroMastery, heroSchoolLevel, heroSpellEstimate, heroSpells, portalChoices, visitTile } from "@heroes/core";
 import { loadDef } from "../assets.ts";
 import { resolveText, textTable } from "../ui/gameText.ts";
-import { messageBox as dialog } from "../ui/dialogs.ts";
+import { messageBox as dialog, YES_NO } from "../ui/dialogs.ts";
+import { extra } from "../settings.ts";
 import { objectListWindow } from "../ui/objectList.ts";
 import { spellbookWindow } from "../ui/spellbook.ts";
 import { type AdvContext, colorOf } from "./context.ts";
@@ -33,7 +34,7 @@ export async function castWindow(ctx: AdvContext, h: Hero, pick?: number): Promi
   // The right-click adds what a damage spell would do (GENRLTXT 343, as VCMI's SpellArea).
   const gen = await textTable("genrltxt");
   const estimate = (x: SpellInfo) => {
-    const n = heroSpellEstimate(h, x);
+    const n = heroSpellEstimate(w, h, x);
     return n ? gen(343, tr(`\nDoes %1 points of damage.`, n), n) : "";
   };
   const sp = await spellbookWindow(modals, player, {
@@ -42,29 +43,51 @@ export async function castWindow(ctx: AdvContext, h: Hero, pick?: number): Promi
     mana: h.mana ?? 0,
     combat: false,
     isCombat: (x) => x.id >= 10,
-    cost: (x) => x.cost[heroMastery(h, x)],
-    mastery: (x) => heroMastery(h, x),
-    schoolLevel: (_x, sc) => skillLevel(h.skills, `${sc}Magic`),
+    cost: (x) => x.cost[heroMastery(w, h, x)],
+    mastery: (x) => heroMastery(w, h, x),
+    schoolLevel: (_x, sc) => heroSchoolLevel(w, h, sc),
     wrongKind: (x) => x.id >= 10,
     blocked: (x) => (x.id >= 10 ? tr("That spell can only be cast in battle.") : (reasons.get(x.id) ?? null)),
-    describe: (x) => spellText(x, heroMastery(h, x), estimate(x)),
+    describe: (x) => spellText(x, heroMastery(w, h, x), estimate(x)),
     onMessage: (t) => void dialog(modals, t, player),
   });
   if (!sp) return null;
   if (TARGETED.has(sp.id)) return { hero: h.id, spell: sp.id, name: sp.name };
   let target: number | undefined;
   if (sp.id === 9) {
-    const towns = portalTowns(s, w, h, heroMastery(h, sp));
-    if (towns.length > 1) {
+    // Every allied town, those it can't reach now in yellow, the one picked lit on the minimap (HotA; A player's note
+    // 2026-11-18 15:02). Below Advanced the spell goes to the nearest town, no list.
+    const m = heroMastery(w, h, sp);
+    const choices = portalChoices(s, w, h, m);
+    if (m >= 2 && choices.length > 1) {
+      const at = (i: number) => {
+        const g = visitTile(w, choices[i].town);
+        return g < 0 ? null : { x: g % w.size, y: Math.floor(g / w.size) % w.size, z: Math.floor(g / (w.size * w.size)) };
+      };
       // The original's list (TPGATE, JKTEXT 40 / 41) with the spell's picture.
       const i = await objectListWindow(modals, player, {
         title: (await resolveText({ file: "jktext", id: 40 })) ?? fallback("Town Portal"),
         description: (await resolveText({ file: "jktext", id: 41 })) ?? fallback("Select a town to go to."),
-        items: towns.map((o) => o.name ?? fallback("Town")),
+        items: choices.map((c) => c.town.name ?? fallback("Town")),
+        closed: choices.map((c) => !c.open),
+        onChoose: (row) => ctx.markMinimap?.(at(row)),
         picture: (await loadDef("spellscr.def").catch(() => null))?.get(0)?.[sp.id]?.texture,
       });
+      ctx.markMinimap?.(null);
       if (i < 0) return null;
-      target = towns[i].id;
+      target = choices[i].town.id;
+    } else if (extra("portalConfirm")) {
+      // No list to pick from (below Advanced, or one town): the town it will go to, lit on the minimap, and a question
+      // before the spell points go (EXTRAS portalConfirm; A player, 2026-11-24).
+      const to = choices.find((c) => c.open);
+      if (to) {
+        const g = visitTile(w, to.town);
+        if (g >= 0) ctx.markMinimap?.({ x: g % w.size, y: Math.floor(g / w.size) % w.size, z: Math.floor(g / (w.size * w.size)) });
+        const answer = await dialog(modals, tr("%1 will go to %2. Cast %3?", h.name, to.town.name ?? fallback("Town"), sp.name), player, { buttons: YES_NO });
+        ctx.markMinimap?.(null);
+        if (answer !== "yes") return null;
+        target = to.town.id;
+      }
     }
   }
   ctx.send({ type: "castSpell", hero: h.id, spell: sp.id, target });

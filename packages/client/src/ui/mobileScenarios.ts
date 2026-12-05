@@ -8,14 +8,16 @@ import { extra } from "../settings.ts";
 import { WHITE, YELLOW } from "../text.ts";
 import { DefButton } from "./kit.ts";
 import { type Modals } from "./modals.ts";
-import { K, gspButton, menuRooms, panelBack, panelBox, rowLine } from "./blocks/menuBlocks.ts";
+import { GOLD, K, gspButton, menuRooms, panelBack, panelBox, rowLine } from "./blocks/menuBlocks.ts";
 import { bigText, pageScale, scrollList } from "./mobilePage.ts";
 import { gameCard, gameRow } from "./gameRows.ts";
-import { type TimelinePoint, layout, nowPoint } from "../timeline/model.ts";
+import { type TimelineGame, type TimelinePoint, layout, nowPoint, withNow } from "../timeline/model.ts";
 import { points as tlPoints } from "../timeline/store.ts";
-import { NOW, pointCard, timelineStrip } from "./timelineStrip.ts";
+import { joinPoints, scenarioOf } from "../timeline/campaigns.ts";
+import { NOW, PICKED_RGB, pointCard, timelineStrip } from "./timelineStrip.ts";
 import { type MapInfo, SIZES, type ScenarioChoice } from "./newGameModel.ts";
 import { newGameBackdrop } from "./newGameParts.ts";
+import { SaveList } from "./saveList.ts";
 import { onLayout, screenSize } from "./screen.ts";
 
 /**
@@ -23,14 +25,12 @@ import { onLayout, screenSize } from "./screen.ts";
  * comes), the chosen one's map, and Load, or for saving a name box filled from the tapped row
  * (the same name again overwrites that save, as in the original) and Save.
  */
-export async function mobileSaveLoad(modals: Modals, saves: MapInfo[], mode: "save" | "load", name = "", initial?: string, overMenu = false): Promise<ScenarioChoice | null> {
+export async function mobileSaveLoad(modals: Modals, saves: MapInfo[], mode: "save" | "load", name = "", initial?: string, overMenu = false, pointsOf: (game: string) => Promise<TimelinePoint[]> = tlPoints): Promise<ScenarioChoice | null> {
   // (Over the main menu: its own picture stays behind the panels, as HotA's.)
   const [bg, sizeIcons] = await Promise.all([overMenu ? Promise.resolve(Texture.EMPTY) : loadPng(newGameBackdrop()).catch(() => loadImage("gamselb0.pcx")), loadDef("scnrmpsz.def"), loadDef("scnrlod.def"), loadDef("scnrsav.def"), loadDef("scnrback.def"), loadDef("gspbutt.def")]);
-  // Loading: this device's games; other devices' (cloud:) behind a button, or straight away with none here.
-  const mine = saves.filter((x) => !x.file.startsWith("cloud:"));
-  const others = mode === "load" ? saves.filter((x) => x.file.startsWith("cloud:")) : [];
-  let showOthers = !mine.length;
-  const shown = () => (mode === "load" && others.length ? (showOthers ? others : mine) : saves);
+  // Loading: this device's games; other devices' behind a button, or straight away with none here (saveList.ts).
+  const saveList = new SaveList(saves, mode);
+  const shown = () => saveList.shown();
   let chosen = mode === "load" ? (shown().find((x) => x.file === initial) ?? shown()[0]) : undefined;
   // A game's timeline: its points (asked for once) and the point picked in it.
   const points = new Map<string, Promise<TimelinePoint[]>>();
@@ -59,7 +59,7 @@ export async function mobileSaveLoad(modals: Modals, saves: MapInfo[], mode: "sa
   let input: HTMLInputElement | null = null;
   const done = (v: ScenarioChoice | null) => (input?.remove(), close(), resolveIt(v));
   const go = () => {
-    if (mode === "load") return chosen && done({ file: chosen.file, difficulty: 1, ...(chosen.timeline ? { point: picked.get(chosen.timeline.game.id) } : {}) });
+    if (mode === "load") return chosen && done({ file: chosen.file, difficulty: 1, ...(chosen.timeline ? { point: picked.get(chosen.file) } : {}) });
     const n = typed.trim();
     if (n) done({ file: chosen?.file ?? "", difficulty: 1, name: n });
   };
@@ -77,9 +77,23 @@ export async function mobileSaveLoad(modals: Modals, saves: MapInfo[], mode: "sa
     left.addChild(title);
     let headH = title.height + 14;
     // The other devices' games, a bar of the original's under the title.
-    if (others.length && mine.length) {
-      const b = await gspButton(showOthers ? tr("This device's games") : tr(`Other devices' games (%1)`, others.length), () => {
-        showOthers = !showOthers;
+    if (saveList.switchable) {
+      const b = await gspButton(saveList.showOthers ? tr("This device's games") : tr(`Other devices' games (%1)`, saveList.others.length), () => {
+        saveList.toggle();
+        chosen = shown()[0];
+        listOffset = 0;
+        void drawList();
+        void drawCard();
+      });
+      b.scale.set(Math.min(K, (L.w - 28) / (b.width || 1)));
+      b.position.set(L.x + 14, L.y + headH + 4);
+      left.addChild(b);
+      headH += b.height + 10;
+    }
+    // The short games left early (saveList.ts), a bar of their own: the games being played stand out.
+    if (saveList.shortCount()) {
+      const b = await gspButton(saveList.showShort ? tr("Games being played") : tr(`Short games (%1)`, saveList.shortCount()), () => {
+        saveList.toggleShort();
         chosen = shown()[0];
         listOffset = 0;
         void drawList();
@@ -163,28 +177,50 @@ export async function mobileSaveLoad(modals: Modals, saves: MapInfo[], mode: "sa
     }
     if (m?.timeline && mode === "load") {
       const g = m.timeline.game;
+      const camp = m.timeline.campaign;
       const title = bigText(said(m.name), "bigfont", YELLOW, 1.25, { w });
       title.position.set(x, bodyTop);
       card.addChild(title);
-      if (!points.has(g.id)) points.set(g.id, tlPoints(g.id).catch(() => []));
-      const pts = await points.get(g.id)!;
+      // A campaign: its scenarios' games as one tree, each scenario's start hung where the one before was won.
+      const games = camp?.games ?? [g];
+      for (const x of games) if (!points.has(x.id)) points.set(x.id, pointsOf(x.id).catch(() => []));
+      const own = await Promise.all(games.map((x) => points.get(x.id)!));
       if (gen !== cardGen || card.destroyed) return;
-      const head = g.head && pts.some((p) => p.id === g.head) ? g.head : [...pts].sort((a, b) => b.at - a.at)[0]?.id;
-      const sel = picked.get(g.id) ?? (m.timeline.now ? NOW : head) ?? NOW;
-      picked.set(g.id, sel);
+      const joined = camp ? joinPoints({ key: m.file, file: "", run: "", games }, new Map(games.map((x, i) => [x.id, own[i]]))) : null;
+      const pts = joined?.points ?? own[0];
+      const gamePts = camp ? pts.filter((p) => p.game === g.id) : pts;
+      const head = g.head && gamePts.some((p) => p.id === g.head) ? g.head : [...gamePts].sort((a, b) => b.at - a.at)[0]?.id;
+      const sel = picked.get(m.file) ?? (m.timeline.now ? NOW : head) ?? NOW;
+      picked.set(m.file, sel);
       const k = screenSize.touch ? Math.max(1, 46 / (screenSize.css * pageScale()) / 50) : 1;
-      const placed = layout(pts);
-      const headPlaced = placed.find((p) => p.point.id === head);
-      const lanes = Math.max(1, ...placed.map((p) => p.lane + 1)) + (m.timeline.now && headPlaced && placed.some((p) => p.parent === headPlaced) ? 1 : 0);
-      const stripY = bodyTop + title.height + 8;
-      const stripH = Math.round(24 * k + Math.min(lanes, 2.5) * 62 * k);
-      const strip = await timelineStrip({ points: pts, head, selected: sel, now: m.timeline.now, color: g.color, faction: g.faction, w, h: stripH, k, onPick: (id) => (picked.set(g.id, id), void drawCard()) });
+      const live = m.timeline.live;
+      const headDay = pts.find((p) => p.id === head)?.day;
+      const nowDay = live?.day ?? headDay ?? g.day;
+      const placed = layout(m.timeline.now ? withNow(pts, head, live?.day) : pts);
+      const lanes = Math.max(1, ...placed.map((p) => p.lane + 1));
+      let stripY = bodyTop + title.height + 8;
+      // A campaign: its scenarios as a row of numbered boxes, a tap goes to that scenario's last point on the strip.
+      if (joined) {
+        const row = scenarioRow(joined.points, games, sel === NOW ? g.id : pts.find((p) => p.id === sel)?.game, k, w, (id) => (picked.set(m.file, id), void drawCard()));
+        row.position.set(x, stripY);
+        card.addChild(row);
+        stripY += row.height + 8;
+      }
+      // (A short card, a sideways phone's: one lane at least, and room left under it for what the picked point is.)
+      const stripH = Math.round(Math.max(24 * k + 62 * k, Math.min(24 * k + Math.min(lanes, joined ? 2 : 2.5) * 62 * k, footY - stripY - 130 * k)));
+      // (Each scenario's first point carries its number.)
+      const marks = joined ? new Map([...joined.firsts].map(([id, x]) => [id, String(scenarioOf(x) + 1)])) : undefined;
+      const strip = await timelineStrip({ points: pts, head, selected: sel, now: m.timeline.now, nowDay, color: g.color, faction: g.faction, w, h: stripH, k, ...(marks ? { marks } : {}), onPick: (id) => (picked.set(m.file, id), void drawCard()) });
       if (gen !== cardGen || card.destroyed) return;
       strip.position.set(x, stripY);
       card.addChild(strip);
-      const point = sel === NOW ? nowPoint(NOW, g.day) : (pts.find((p) => p.id === sel) ?? null);
+      const point = sel === NOW ? nowPoint(NOW, nowDay) : (pts.find((p) => p.id === sel) ?? null);
       const body = new Container();
-      body.addChild(await pointCard(point, { color: g.color, w: w - 8, branches: !!point && pts.some((p) => p.parent === point.id), now: m.timeline.now }));
+      // (In a campaign: which scenario the point is in, and that going back there undoes what was won after it.)
+      const inGame = camp ? (games.find((x) => x.id === (sel === NOW ? g.id : point?.game)) ?? g) : undefined;
+      const scenario = inGame ? fmt`${tr("Scenario %1", scenarioOf(inGame) + 1)}: ${said(inGame.name)}` : undefined;
+      const later = !!inGame && inGame !== g && scenarioOf(inGame) !== scenarioOf(g);
+      body.addChild(await pointCard(point, { color: g.color, w: w - 8, branches: !!point && pts.some((p) => p.parent === point.id), now: m.timeline.now, ...(live ? { live } : {}), ...(scenario ? { scenario } : {}), later }));
       const glance = await gameCard(m, w - 8);
       if (glance) body.addChild(Object.assign(glance, { y: body.height + 16 }));
       if (gen !== cardGen || card.destroyed) return;
@@ -263,4 +299,40 @@ export async function mobileSaveLoad(modals: Modals, saves: MapInfo[], mode: "sa
       },
     });
   });
+}
+
+/**
+ * A campaign's scenarios in a row of boxes (the timeline strip's own boxes, its number in each): the one the picked point
+ * is in framed in yellow; a tap picks that scenario's newest point (its last try's).
+ */
+function scenarioRow(points: TimelinePoint[], games: TimelineGame[], at: string | undefined, k: number, w: number, pick: (id: string) => void): Container {
+  const row = new Container();
+  row.label = "scenarios";
+  const box = Math.round(36 * k);
+  const gap = Math.round(8 * k);
+  const byScenario = new Map<number, TimelineGame[]>();
+  for (const g of games) byScenario.set(scenarioOf(g), [...(byScenario.get(scenarioOf(g)) ?? []), g]);
+  const here = games.find((g) => g.id === at);
+  let x = 0;
+  for (const [sc, list] of [...byScenario].sort((a, b) => a[0] - b[0])) {
+    const ids = new Set(list.map((g) => g.id));
+    const last = points.filter((p) => ids.has(p.game)).sort((a, b) => b.at - a.at)[0];
+    if (!last) continue;
+    if (x + box > w) break;
+    const on = !!here && scenarioOf(here) === sc;
+    const b = new Container();
+    b.addChild(new Graphics().rect(0, 0, box, box).fill({ color: 0x000000, alpha: 0.7 }).stroke({ color: on ? PICKED_RGB : GOLD, width: on ? Math.max(2, Math.round(3 * k)) : 1, alignment: 1 }));
+    const t = bigText(said(String(sc + 1)), "medfont", on ? YELLOW : WHITE, 1.25 * Math.max(1, k * 0.8), { w: box, center: true });
+    t.y = Math.round((box - t.height) / 2);
+    b.addChild(t);
+    b.position.set(x, 0);
+    b.label = `button: Scenario ${sc + 1}`;
+    b.eventMode = "static";
+    b.cursor = "pointer";
+    b.hitArea = { contains: (px: number, py: number) => px >= -gap / 2 && px <= box + gap / 2 && py >= -6 && py <= box + 6 };
+    b.on("pointertap", () => pick(last.id));
+    row.addChild(b);
+    x += box + gap;
+  }
+  return row;
 }

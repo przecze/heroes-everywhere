@@ -2,26 +2,28 @@
 // events; effects, colour muxers, the floating numbers. All timing on the battle's one clock (anim/clock.ts).
 import type { BattleView } from "./view.ts";
 import { showBattleResult } from "./result.ts";
-import { extra } from "../settings.ts";
-import { LOG, COMBAT_SPELLS, SPELL, SPELL_ART, type BattleEvent, type BattleState, type Unit, alive, effectOf, hexRow, stats, unitHexes, gatewayHexes, WALL_HEX, TOWER_POS, defendBonus, stackName, updateGate } from "@heroes/core";
-import { phoneSized, screenSize } from "../ui/screen.ts";
-import { Container, Graphics, Sprite, Texture } from "pixi.js";
-import { label } from "../ui/kit.ts";
+import { LOG, COMBAT_SPELLS, SPELL, SPELL_ART, type BattleEvent, type BattleState, type Unit, type WallPart, alive, canFly, effectOf, hexRow, stats, unitHexes, gatewayHexes, WALL_HEX, TOWER_POS, defendBonus, stackName, updateGate } from "@heroes/core";
 import * as pace from "./anim/pace.ts";
-import { creaturePortrait, loadDef, loadImage } from "../assets.ts";
+import { loadDef } from "../assets.ts";
 import { playMusic, playSound, playSoundLooped } from "../audio.ts";
-import { CREATURE_ANCHOR, SCREEN_W, hexCenter, CROP_X, CROP_W, depthOf } from "./layout.ts";
+import { CREATURE_ANCHOR, SCREEN_W, hexCenter, depthOf } from "./layout.ts";
 import { shotOrigin } from "./shotOrigins.ts";
 import { walkTime } from "./walkTimes.ts";
 import type { EffectPlace } from "./fx.ts";
 import { type LookPart, lookOf, muxAt, muxLength } from "./anim/looks.ts";
 import type { AttackEvent } from "./blows.ts";
 import { SHOT_HITS } from "./shotHits.ts";
-import { CMNUMWIN, plateStrip } from "../ui/blocks/windowParts.ts";
 import { quick, setQuick } from "../speed.ts";
 import { Anim, UnitSprite } from "./unitSprite.ts";
-import { tr, fmt, type Text, said } from "../i18n/index.ts";
+import { tr, fmt, said, fallback } from "../i18n/index.ts";
 import { PART_NAMES } from "./texts.ts";
+
+/** Where a stone strikes a wall part on the screen (the catapult's aim, Earthquake's shake). */
+function wallSpot(part: WallPart): { x: number; y: number } {
+  const wall = hexCenter(WALL_HEX[part]);
+  return { x: wall.x - 20, y: wall.y - 62 };
+}
+import { FloatNumbers } from "./floats.ts";
 
 /** Creatures with a sound as they set off and as they land (VCMI's creature configs' startMoving / endMoving: xxxxEXT1 / EXT2). */
 const MOVE_EXT_SOUNDS = new Set(["DEVL", "ADVL", "VAMP", "NOSF", "WORM", "NIMP"]);
@@ -30,6 +32,7 @@ export class BattleAnimator {
   private readonly v: BattleView;
   constructor(v: BattleView) {
     this.v = v;
+    this.floats = new FloatNumbers(v);
   }
 
   async animate(ev: BattleEvent, final: BattleState, splash: AttackEvent[] = []) {
@@ -51,7 +54,7 @@ export class BattleAnimator {
         s.units[ev.unit] = structuredClone(now);
         this.sfx("ANIMDEAD");
         await this.v.syncSprites();
-        this.floatOver(s.units[ev.unit], 0, 0, 0, now.count);
+        this.floats.over(s.units[ev.unit], 0, 0, 0, now.count);
         const from = s.units[ev.from];
         this.v.say(tr(`%1 %2 rise from the fallen%3.`, now.count, stackName(s, now), from ? ` ${stats(s, from).plural}` : ""));
         break;
@@ -70,28 +73,13 @@ export class BattleAnimator {
         sp?.holdOn(climax);
         if (sp) await sp.untilFrame(climax);
         const at = hexCenter(u.pos);
-        const wall = hexCenter(WALL_HEX[ev.part]);
-        const hit = { x: wall.x - 20, y: wall.y - 62 };
+        const hit = wallSpot(ev.part);
         await this.v.fx.lob(stats(s, u).missile, { x: at.x, y: at.y - 70 }, hit);
         sp?.release();
-        this.sfx(ev.damage ? "WALLHIT" : "WALLMISS");
-        // effectAt centres the picture 20 px above the point it's given.
-        const blast = this.v.fx.effectAt(ev.damage ? "sgexpl.def" : "csgrck.def", hit.x, hit.y + 20);
-        await this.delay(150);
-        if (s.siege) s.siege.walls[ev.part] = Math.max(0, (s.siege.walls[ev.part] ?? 0) - ev.damage);
         const what = PART_NAMES[ev.part];
         const by = u.machine ? tr("The catapult") : tr("The %1", stackName(s, u));
         const v = (verb: string, es = "s") => verb + (u.machine ? es : "");
-        this.v.say(ev.damage ? tr(`%1 %2 the %3.`, by, v(ev.destroyed ? "destroy" : "damage"), what) : tr(`%1 %2 the %3 to no effect.`, by, v("hit"), what));
-        await this.v.siege.sync(s);
-        // A tower down: its archers go with it at once, not at the next redraw (a 2026-11-02 note: "the sprite of the
-        // unit inside is shortly visible, it should disappear together with the turret").
-        const towerAt = ({ keep: TOWER_POS.keep, bottomTower: TOWER_POS.bottomTower, upperTower: TOWER_POS.upperTower } as Partial<Record<string, number>>)[ev.part];
-        if (towerAt !== undefined && s.siege && !s.siege.walls[ev.part])
-          for (const t of s.units) if (t.machine === "tower" && t.pos === towerAt) {
-            const ts = this.v.sprites.get(t.id);
-            if (ts) ts.visible = false;
-          }
+        const blast = this.wallHit(s, ev.part, ev.damage, hit, () => this.v.say(ev.damage ? tr(`%1 %2 the %3.`, by, v(ev.destroyed ? "destroy" : "damage"), what) : tr(`%1 %2 the %3 to no effect.`, by, v("hit"), what)));
         await Promise.all([blast, throwing]);
         void sp?.play(Anim.Stand, true);
         break;
@@ -132,7 +120,7 @@ export class BattleAnimator {
         const foe = s.sides[1 - u.side]?.hero?.name ?? "";
         if (ev.what === "fear") this.v.say(this.v.texts.line(one ? 710 : 711, who));
         else if (ev.what === "manaDrain") this.v.say(this.v.texts.line(one ? 373 : 374, who, foe));
-        else if (ev.what === "regen") this.floatOver(u, 0, 0, ev.amount ?? 0), this.v.say(this.v.texts.logLine(LOG.ours("regen", [{ cr: u.creature, n: 2 }, ev.amount ?? 0])));
+        else if (ev.what === "regen") this.floats.over(u, 0, 0, ev.amount ?? 0), this.v.say(this.v.texts.logLine(LOG.ours("regen", [{ cr: u.creature, n: 2 }, ev.amount ?? 0])));
         else if (ev.what === "poison") this.v.say(this.v.texts.logLine(LOG.ours("poisonBites", [{ cr: u.creature, n: 2 }])));
         this.sfx(sound);
         // (Fear and regeneration see-through, as VCMI draws them; fear rises from the feet as morale does.)
@@ -143,7 +131,7 @@ export class BattleAnimator {
         const u = s.units[ev.unit];
         u.count += ev.revived;
         this.v.sprites.get(u.id)?.setCount(u.count);
-        this.floatOver(u, 0, 0, ev.amount, ev.revived);
+        this.floats.over(u, 0, 0, ev.amount, ev.revived);
         this.v.say(ev.tent ? tr(`The First Aid Tent heals %1 for %2.`, stackName(s, u), ev.amount) : tr(`%1 drain %2 life%3.`, stats(s, u).plural, ev.amount, ev.revived ? tr(`, %1 rise again`, ev.revived) : ""));
         // The First Aid Tent mends with the regeneration swirl (SP12_, half see-through, REGENER), not the Vampires' green life drain.
         this.sfx(ev.tent ? "REGENER" : "DRAINLIF");
@@ -178,7 +166,7 @@ export class BattleAnimator {
         if (sp.parent !== this.v.unitsLayer) this.v.unitsLayer.addChild(sp);
         void sp.play(Anim.Stand, true);
         sp.setCount(u.count);
-        this.floatOver(u, 0, 0, 0, ev.count);
+        this.floats.over(u, 0, 0, 0, ev.count);
         this.v.say(tr(`%1 %2 rise from the ashes!`, ev.count, stats(s, u).plural));
         await this.effect("c12spe0.def", u);
         break;
@@ -199,7 +187,7 @@ export class BattleAnimator {
         const final2 = structuredClone(final);
         const viewer = human === -1 ? -1 : (human as 0 | 1);
         this.v.result = `Battle over: ${ev.winner === "draw" ? "draw" : won ? "victory" : "defeat"}`;
-        const restartable = this.v.foughtQuick && !!this.v.onRestart && viewer !== -1;
+        const restartable = this.v.foughtQuick && !!this.v.onRestart && this.v.canRestart && viewer !== -1;
         const gen = this.v.generation;
         void this.v.clock.wait(700, true).then(() => gen === this.v.generation && void showBattleResult(this.v.modals, this.v.root, final2, viewer, restartable).then((answer) => ((this.v.result = null), (this.v.ended = true), this.v.bar.ownButtons(), answer === "restart" ? this.v.onRestart?.() : this.v.onResultClosed?.())));
         break;
@@ -257,7 +245,8 @@ export class BattleAnimator {
     if (ext) this.sfx(`${ext}EXT1`);
     // Devils teleport: they vanish where they stood and appear where they land, no flight between (VCMI's
     // ReverseAnimation skips the MovementAnimation for movementTeleporting).
-    const teleports = stats(s, u).abilities.some((a) => a.type === "FLYING" && a.subtype === "movementTeleporting");
+    // (Burrowers walk where they can't dig: canFly.)
+    const teleports = canFly(s, u) && stats(s, u).abilities.some((a) => a.type === "FLYING" && a.subtype === "movementTeleporting");
     if (sp.has(Anim.MoveStart)) await sp.play(Anim.MoveStart);
     // (Sandworms dig in instead: HotA's own groups, no move start or end.)
     if (teleports && sp.has(Anim.Dive)) await sp.play(Anim.Dive);
@@ -288,7 +277,7 @@ export class BattleAnimator {
         // VCMI's MovementAnimation (anim/pace.ts): hex by hex walking, flying straight there by the pixels covered.
         const ms = ev.fly ? pace.flightMs(Math.hypot(b.x - a.x, b.y - a.y), walk) : pace.walkMsPerHex(walk);
         // Drawn in front of or behind the stacks it passes by where it is now, not where it set out from
-        // (2026-10-26T18-34 / 18-35): its depth slides from one hex's to the next's.
+        // (a player's notes 2026-10-26T18-34 / 18-35): its depth slides from one hex's to the next's.
         const [za, zb] = [depthOf(pts[i - 1]), depthOf(pts[i])];
         await this.tween(ms, (t) => {
           sp.position.set(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
@@ -408,7 +397,7 @@ export class BattleAnimator {
       }
     }
     // The shooter's arrows left, floating over it as it fires (the owner: so you see when you are running out).
-    if (!ev.splash && ev.ranged && !a.machine && ac.shots > 0) void this.floatShots(a, ac.shots, final.units[ev.unit]?.shots ?? a.shots);
+    if (!ev.splash && ev.ranged && !a.machine && ac.shots > 0) void this.floats.shots(a, ac.shots, final.units[ev.unit]?.shots ?? a.shots);
     // Where the shot lands: Magogs' fireball, Liches' cloud (with the flinches, as VCMI's HIT stage).
     const landed = !ev.splash && ev.ranged && SHOT_HITS[ac.key];
     const boom = landed ? this.v.fx.shotHit(landed, hexCenter(d.pos).x, hexCenter(d.pos).y) : undefined;
@@ -438,6 +427,30 @@ export class BattleAnimator {
   }
 
   /** A spell: the hero's or a creature's cast, its effect on each stack, summoned stacks arriving, the console's line. */
+  /**
+   * A wall part hit (a catapult's stone, a Cyclops' boulder, Earthquake's shake): the rubble cloud on a hit (SGEXPL)
+   * or the dust of a stone bouncing off (CSGRCK) with its sound, the part's picture redrawn at once, and a fallen
+   * tower's archers gone with it (a 2026-11-02 note: "the sprite of the unit inside is shortly visible, it should
+   * disappear together with the turret"). `told`: the status line, said as the part changes. Resolves with the cloud.
+   */
+  private async wallHit(s: BattleState, part: WallPart, damage: number, at = wallSpot(part), told?: () => void): Promise<void> {
+    this.sfx(damage ? "WALLHIT" : "WALLMISS");
+    // effectAt centres the picture 20 px above the point it's given.
+    const blast = this.v.fx.effectAt(damage ? "sgexpl.def" : "csgrck.def", at.x, at.y + 20);
+    await this.delay(150);
+    if (s.siege) s.siege.walls[part] = Math.max(0, (s.siege.walls[part] ?? 0) - damage);
+    told?.();
+    await this.v.siege.sync(s);
+    const towerAt = ({ keep: TOWER_POS.keep, bottomTower: TOWER_POS.bottomTower, upperTower: TOWER_POS.upperTower } as Partial<Record<string, number>>)[part];
+    if (towerAt !== undefined && s.siege && !s.siege.walls[part])
+      for (const t of s.units)
+        if (t.machine === "tower" && t.pos === towerAt) {
+          const ts = this.v.sprites.get(t.id);
+          if (ts) ts.visible = false;
+        }
+    return blast;
+  }
+
   private async animateSpell(s: BattleState, ev: Extract<BattleEvent, { e: "spell" }>, final: BattleState) {
     const art = SPELL_ART[ev.spell];
     const sp = s.spells?.[ev.spell];
@@ -451,7 +464,8 @@ export class BattleAnimator {
       const what = ev.spell === 39 && ev.summoned ? tr("Raise Demons") : (sp?.name ?? tr("a spell"));
       this.v.say(this.v.texts.line(one ? 565 : 566, who, what).trim());
     }
-    else if (ev.ability) this.v.say(fmt`${said(ABILITY_NAMES[ev.spell]) ?? sp?.name ?? tr("A creature ability")}!`);
+    // (The spell's own name, in the player's language; our English only where the game's files have no such spell.)
+    else if (ev.ability) this.v.say(fmt`${said(sp?.name) ?? (ABILITY_NAMES[ev.spell] ? fallback(ABILITY_NAMES[ev.spell], "battle: a creature's ability") : tr("A creature ability"))}!`);
     else {
       // "%s casts '%s' on the %s." for one target, "%s casts '%s'." otherwise.
       // (Only a spell aimed at one stack names it: an area that caught one stack is still "casts '%s'.", as the rules log it.)
@@ -479,6 +493,8 @@ export class BattleAnimator {
     // A mine going off under a stack (the rules' trigger): the blast and its bang, not the laying's.
     const blast = ev.spell === SPELL.LAND_MINE && !!ev.ability;
     const look = lookOf(blast ? "landMineGoesOff" : (ev.look ?? art?.key));
+    // (The mine itself is spent: its picture goes as the blast comes, not when the whole turn has been shown.)
+    if (blast && ev.hex >= 0) this.v.hazardGone("mine", ev.hex);
     const sound = look?.sound ?? art?.sound;
     const spotHex = ev.hex >= 0 ? ev.hex : targets[0]?.pos;
     const whole = COMBAT_SPELLS[ev.spell]?.shape === "all" || spotHex === undefined || spotHex < 0;
@@ -521,6 +537,16 @@ export class BattleAnimator {
     // Resisting stacks the spell didn't list among its targets, and stacks hurt that weren't (a Fireball's area).
     for (const id of ev.resisted) if (s.units[id] && !targets.some((t) => t.id === id)) shows.push(this.effect("sp09_.def", s.units[id]));
     shows.push(...ev.damage.filter((d) => !targets.some((t) => t.id === d.unit)).map(hurt));
+    // Earthquake: each part it shook, one after another as the ground rolls (VCMI's CatapultAttack with no attacker:
+    // SGEXPL on every part hit). A quake that hit only unbuilt towers says so instead of looking like nothing happened.
+    if (ev.walls) {
+      for (const w of ev.walls) {
+        const said = () => this.v.say(w.destroyed ? tr("Earthquake destroys the %1.", PART_NAMES[w.part]) : tr("Earthquake damages the %1.", PART_NAMES[w.part]));
+        shows.push(this.wallHit(s, w.part, w.damage, undefined, said));
+        await this.delay(250);
+      }
+      if (!ev.walls.length) this.v.say(tr("The earthquake shakes nothing that stands."));
+    }
     await Promise.all(shows);
     // Teleport: the stack fades out where it stood and in where it lands (VCMI's teleportFadeOut / In; TELPTIN).
     if (ev.spell === SPELL.TELEPORT) {
@@ -563,11 +589,10 @@ export class BattleAnimator {
     for (const id of ev.summoned ?? []) {
       const now = final.units[id];
       if (!now || !s.units[id] || s.units[id].creature === now.creature) continue;
+      // (syncSprites puts up the new creature's picture: the stack's creature changed.)
       Object.assign(s.units[id], structuredClone(now));
-      this.v.sprites.get(id)?.destroy();
-      this.v.sprites.delete(id);
       await this.v.syncSprites();
-      this.floatOver(s.units[id], 0, 0, 0, now.count);
+      this.floats.over(s.units[id], 0, 0, 0, now.count);
     }
     // Whoever the spell raised (Resurrection, Animate Dead, Sacrifice, the Archangels', the Mechanics' Repair):
     // how many rose, as every other rising (drain, rebirth, Fangarms) shows it.
@@ -578,7 +603,7 @@ export class BattleAnimator {
       const raised = now.count - was.count;
       was.count = now.count;
       this.v.sprites.get(id)?.setCount(now.count);
-      this.floatOver(was, 0, 0, 0, raised);
+      this.floats.over(was, 0, 0, 0, raised);
     }
     if (ev.damage.length) {
       const total = ev.damage.reduce((a, d) => a + d.damage, 0);
@@ -615,9 +640,15 @@ export class BattleAnimator {
 
   /** The stack's count and the floating numbers once a blow or a spell has landed. */
   private tally(t: Unit, damage: number, killed: number, healed = 0) {
+    // The health bar with the count, not at the next redraw (2026-11-07 21:57): the top creature's hit points
+    // after the blow, from the stack's whole before it.
+    const s = this.v.state;
+    const hp = s ? Math.max(1, stats(s, t).hp) : 0;
+    const whole = hp ? Math.max(0, (t.count - 1) * hp + t.firstHp - damage + healed) : 0;
     t.count = Math.max(0, t.count - killed);
-    this.v.sprites.get(t.id)?.setCount(t.count);
-    this.floatOver(t, damage, killed, healed);
+    if (hp && t.count > 0) t.firstHp = Math.max(1, Math.min(hp, whole - (t.count - 1) * hp));
+    this.v.sprites.get(t.id)?.setCount(t.count, hp && t.count > 0 ? t.firstHp / hp : undefined);
+    this.floats.over(t, damage, killed, healed);
   }
 
   /**
@@ -716,112 +747,9 @@ export class BattleAnimator {
     return { rest };
   }
 
-  /**
-   * A small addition to the original: what a blow did, floating up over the stack and fading
-   * (damage, a skull with the creatures killed, a green plus for life given back).
-   */
-  /** The damage numbers still floating up. */
-  private floats: Container[] = [];
+  /** The numbers floating over a stack (floats.ts). */
+  private readonly floats: FloatNumbers;
 
-  /**
-   * Where something `w` wide floating over the field starts, kept whole on the part of the field shown (upright the
-   * field's sides are cut off: a kill's numbers over a stack at the edge spilled off the screen, the owner 2026-10-27).
-   */
-  private onField(x: number, w: number): number {
-    const [lo, hi] = screenSize.portrait ? [CROP_X, CROP_X + CROP_W] : [0, SCREEN_W];
-    return Math.round(Math.max(lo + 2, Math.min(hi - 2 - w, x)));
-  }
-
-  /** Touch: "5/12" with an arrow floats over a shooter as it fires, red on the last arrow. */
-  private async floatShots(u: Unit, max: number, shotsNow: number) {
-    if (!extra("battleCues") || !this.v.state || quick) return;
-    const left = Math.max(0, shotsNow);
-    const hexes = unitHexes(this.v.state, u);
-    const a = hexCenter(hexes[0]);
-    const b = hexCenter(hexes[hexes.length - 1]);
-    const k = phoneSized() || screenSize.touch ? 1.5 : 1;
-    const plate = await loadImage(CMNUMWIN.file).catch(() => null);
-    if (!this.v.state || this.v.root.destroyed) return;
-    const box = new Container();
-    const l = label(fmt`${left}/${max}`, "medfont", left <= 1 ? [255, 110, 100] : [255, 230, 150]);
-    l.scale.set(k);
-    const arrow = new Graphics().poly([0, 6, 11, 6, 11, 3, 17, 7, 11, 11, 11, 8, 0, 8]).fill(left <= 1 ? 0xff6e64 : 0xffe696);
-    arrow.scale.set(k);
-    arrow.position.set(0, 1 * k);
-    l.x = 20 * k;
-    const w = l.x + l.width;
-    // On the count box's plate (CMNUMWIN), as the blows' numbers.
-    if (plate) box.addChild(Object.assign(plateStrip(plate, w + 8, 18 * k + 4), { x: -4, y: -2 }));
-    box.addChild(arrow, l);
-    const x0 = this.onField((a.x + b.x) / 2 - w / 2, w);
-    const y0 = Math.min(a.y, b.y) - 56;
-    box.position.set(x0, y0);
-    this.v.queueLayer.addChild(box);
-    void this.tween(pace.FLOAT_MS, (t) => {
-      box.y = y0 - 22 * t;
-      box.alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
-    }).then(() => box.destroy({ children: true }));
-  }
-
-  /**
-   * What a blow did, floating over the stack: on the count box's own plate (CMNUMWIN, stretched), the damage
-   * dealt in red, the healing in green, and the troops lost as the creature's own small portrait and a minus.
-   */
-  private async floatOver(u: Unit, damage: number, killed: number, healed = 0, raised = 0) {
-    if (!extra("floatNumbers")) return;
-    if (!this.v.state || quick || (!damage && !killed && !healed && !raised)) return;
-    const hexes = unitHexes(this.v.state, u);
-    const a = hexCenter(hexes[0]);
-    const b = hexCenter(hexes[hexes.length - 1]);
-    const [plate, icon] = await Promise.all([loadImage(CMNUMWIN.file), killed || raised ? creaturePortrait(stats(this.v.state, u), "small") : null]);
-    const k = phoneSized() ? 1.5 : 1;
-    const box = new Container();
-    let x = 0;
-    const h = 18 * k;
-    const add = (t: Text, color: readonly [number, number, number], tint: number, pic?: Texture | null) => {
-      const l = label(t, "medfont", color);
-      l.scale.set(k);
-      const pw = pic ? Math.round(h) + 2 : 0;
-      const w = Math.ceil(l.width) + 10 * k + pw;
-      box.addChild(Object.assign(plateStrip(plate, w, h, tint), { x }));
-      if (pic) {
-        const ps = new Sprite(pic);
-        ps.scale.set((h - 2) / Math.max(pic.width, pic.height));
-        ps.position.set(x + 2, 1);
-        box.addChild(ps);
-      }
-      l.x = x + pw + 5 * k;
-      l.y = Math.round((h - l.height) / 2);
-      box.addChild(l);
-      x += w + 3 * k;
-    };
-    if (healed) add(fmt`+${healed}`, [255, 255, 255], 0x33ff33);
-    if (damage) add(fmt`-${damage}`, [255, 255, 255], 0xff3333);
-    if (killed) add(fmt`-${killed}`, [255, 255, 255], 0x9933ff, icon);
-    // How many rose again (a vampire's drain, a phoenix's rebirth): the creature beside the count.
-    if (raised) add(fmt`+${raised}`, [255, 255, 255], 0x33ff33, icon);
-    x -= 3 * k;
-    const x0 = this.onField((a.x + b.x) / 2 - x / 2, x);
-    let y0 = Math.min(a.y, b.y) - 70;
-    // Stacks hit by the same blow side by side: each one's numbers stacked above the other's.
-    const live = this.floats.filter((f) => !f.destroyed);
-    for (let moved = true; moved; ) {
-      moved = false;
-      for (const f of live) {
-        if (x0 < f.x + f.width && f.x < x0 + x && y0 < f.y + h && f.y < y0 + h) {
-          y0 = f.y - h - 2;
-          moved = true;
-        }
-      }
-    }
-    box.position.set(x0, y0);
-    this.v.queueLayer.addChild(box);
-    this.floats = [...live, box];
-    void this.tween(pace.FLOAT_MS, (t) => {
-      box.y = y0 - 28 * t;
-      box.alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
-    }).then(() => box.destroy({ children: true }));
-  }
 
   /**
    * The missile from `a` to `d`. With the creature's offset (CRANIM.TXT) it leaves from where VCMI's

@@ -2,6 +2,8 @@
 // from which side, shoot, aim at a wall, cast, heal), worked out from the rules alone. The battle
 // screen draws it (marks, the cursor, the status line) and sends its action on a click.
 import {
+  meditating,
+  tacticsSpot,
   type BattleAction,
   type BattleState,
   type SpellInfo,
@@ -13,6 +15,7 @@ import {
   alternateAction,
   areaShooter,
   areaShotTargets,
+  blastRefusal,
   attackApproaches,
   attackPositions,
   hexToward,
@@ -26,9 +29,6 @@ import {
   creatureSpellAt,
   fliesBack,
   healTargets,
-  hexCol,
-  hexRow,
-  isPlayable,
   reachable,
   skillLevel,
   unitAt,
@@ -108,6 +108,9 @@ export function pointingAt(s: BattleState, u: Unit | undefined, at: PointAt): Po
   const spells = (alt && kind === "plain") || (!alt && kind === "power") ? [] : all;
   if (spells.length && all.some((sp) => sp.key.startsWith("heatStroke"))) return { kind: "heatStroke", hex };
   if (spells.length) return { kind: "creatureCast", hex, spells, target: s.units.find((x) => unitHexes(s, x).includes(hex) && !x.machine) };
+  // A meditating Couatl can't be struck or shot until its next turn: pointing at it only looks (the info cursor), never
+  // an attack the rules then refuse (2026-11-22T17-48-35: "reakcja interfejsu jest dziwna").
+  if (other && controlSide(other) !== controlSide(u) && meditating(s, other)) return { kind: "look", target: other, query: true };
   if (other && controlSide(other) !== controlSide(u)) {
     // (The alternate action: shooters walk up and fight hand to hand.)
     if (canShootAt(s, u, other) && !alt) return { kind: "shoot", target: other };
@@ -123,13 +126,27 @@ export function pointingAt(s: BattleState, u: Unit | undefined, at: PointAt): Po
   const reach = reachable(s, u);
   // Wide units: allow pointing at the hex where the tail would go.
   const head = reach.has(hex) ? hex : [...reach.keys()].find((h) => unitHexes(s, u, h).includes(hex));
-  // HotA's Magogs aim at an empty hex beyond their reach (Shift: any empty hex) and the blast catches whoever stands around it.
-  if ((head === undefined || at.shift) && !alt && areaShooter(s, u) && canShoot(s, u) && isPlayable(hexCol(hex), hexRow(hex))) {
+  // HotA's Magogs aim at an empty hex beyond their reach and the blast catches whoever stands around it. Aimed on
+  // purpose (Shift, or the button's blast step) it may land on any empty hex but next to them, friends or nobody in it
+  // (core blastRefusal); a plain click beyond reach blasts only where it catches an enemy.
+  if ((head === undefined || at.shift) && !alt && areaShooter(s, u) && canShoot(s, u) && !blastRefusal(s, u, hex)) {
     const hit = areaShotTargets(s, u, hex);
-    if (hit.some((x) => controlSide(x) !== controlSide(u))) return { kind: "shootHex", hex, hit };
+    if (at.shift || hit.some((x) => controlSide(x) !== controlSide(u))) return { kind: "shootHex", hex, hit };
   }
   if (head !== undefined && head !== u.pos) return { kind: "move", to: head };
   return { kind: "blocked" };
+}
+
+/**
+ * Tactics: where the picked stack's head goes for a pointed hex: the hex itself when it is a free spot, else the spot
+ * whose body covers it (a two-hex stack's back hex is shaded too, and pressing it places the stack there, the owner
+ * 2026-11-10), -1 when none. The one rule for the hover, the tap and the placing.
+ */
+export function tacticsHead(s: BattleState, sel: Unit, hex: number): number {
+  if (hex < 0) return -1;
+  if (tacticsSpot(s, sel, hex)) return hex;
+  for (let h = 0; h < 187; h++) if (tacticsSpot(s, sel, h) && unitHexes(s, sel, h).includes(hex)) return h;
+  return -1;
 }
 
 type Point = { x: number; y: number };

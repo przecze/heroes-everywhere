@@ -14,6 +14,7 @@ import { ES } from "./es.ts";
 import { QUOTED } from "./quoted.ts";
 import { LANGUAGES, isLang, type Lang, type OtherLang } from "./languages.ts";
 import { fallback, knownWords, noteEnglish, setLangSource, setTableSource, type Text } from "./text.ts";
+import { keepText, keptText } from "../kept.ts";
 
 export { type Text, said, num, NONE, fallback, join, fmt, englishShown } from "./text.ts";
 
@@ -23,23 +24,15 @@ const TABLES: Record<OtherLang, Record<string, string>> = { pl: { ...QUOTED.pl, 
 
 /** The player invite's language (from /__whoami), kept so the next page load starts in it. */
 export function setInviteLang(l: string | undefined) {
-  try {
-    if (isLang(l)) localStorage.setItem("heroes.testerLang", l);
-  } catch {
-    // not kept
-  }
+  // not kept
+  if (isLang(l)) keepText("heroes.testerLang", l);
 }
 
 /** The interface's language: the one chosen in Options, else the invite's, else the browser's, else English. */
 export function lang(): Lang {
   const chosen = settings().language;
   if (chosen !== "auto") return chosen;
-  let invite: string | null = null;
-  try {
-    invite = localStorage.getItem("heroes.testerLang");
-  } catch {
-    // none
-  }
+  const invite = keptText("heroes.testerLang");
   if (isLang(invite)) return invite;
   const browser = (typeof navigator === "undefined" ? "" : navigator.language).slice(0, 2);
   return isLang(browser) ? browser : "en";

@@ -1,16 +1,18 @@
 // A stack's own window (the original's creature window from an army): the creature card with its
 // numbers, Dismiss (IVIEWCR2) and Upgrade (IVIEWCR) when they apply, and OK.
+import { GLYPH } from "./blocks/palette.ts";
 import type { CreatureStats } from "@heroes/core";
 import { GameText, WHITE, YELLOW } from "../text.ts";
 import { type CreatureInfo, creatureOnRightClick, creaturePopup } from "./creatureInfo.ts";
 import { componentView, resolveText, englishLine } from "./gameText.ts";
 import { DefButton, label } from "./kit.ts";
 import { type Modals } from "./modals.ts";
-import { YES_NO, messageBox } from "./dialogs.ts";
+import { YES_NO, messageBox, explain } from "./dialogs.ts";
 import { breakdownPanel } from "./stackBreakdown.ts";
 import { extra } from "../settings.ts";
 import { tr, said, fallback, fmt, type Text } from "../i18n/index.ts";
 import { screenSize } from "./screen.ts";
+import { resourceAmount } from "./resourceNames.ts";
 import { type Container, Graphics } from "pixi.js";
 
 export interface StackWindowOptions {
@@ -23,11 +25,24 @@ export interface StackWindowOptions {
 
 const NO_NAMES = { creature: () => undefined, artifact: () => "", spell: () => "" };
 
+/** The Upgrade button's words: "Upgrade to Sharpshooters: 1500 gold" (a town's, or a specialist's anywhere). */
+export function upgradeText(to: CreatureStats | undefined, cost: readonly number[]): Text {
+  return tr("Upgrade to %1: %2", to?.plural ?? "", cost.map((n, i) => (n ? resourceAmount(i, n) : "")).filter(Boolean).join(", ") || tr("free"));
+}
+
+/** The original's question before dismissing a stack (GENRLTXT 12): true on yes. */
+async function askDismissOf(modals: Modals, player: number): Promise<boolean> {
+  const ask = (await resolveText({ file: "genrltxt", id: 12 })) ?? englishLine("genrltxt", 12);
+  return (await messageBox(modals, ask, player, { buttons: YES_NO })) === "yes";
+}
+
+/** A window's dismiss for one stack, asked first as the stack window's Dismiss (undefined: it can't go). */
+export function askedDismiss(modals: Modals, player: number, go: (() => void) | undefined): (() => void) | undefined {
+  return go && (() => void askDismissOf(modals, player).then((yes) => yes && go()));
+}
+
 export async function stackWindow(modals: Modals, player: number, c: CreatureStats, o: StackWindowOptions): Promise<void> {
-  const askDismiss = async () => {
-    const ask = (await resolveText({ file: "genrltxt", id: 12 })) ?? englishLine("genrltxt", 12);
-    return (await messageBox(modals, ask, player, { buttons: YES_NO })) === "yes";
-  };
+  const askDismiss = () => askDismissOf(modals, player);
   // As the original's creature window from an army (VCMI's CCreInfoWindow, left click): the card
   // itself (CRSTKPU) with Dismiss (IVIEWCR2) at 21,237, Upgrade (IVIEWCR) at 76,237 and OK at 216,237,
   // its bottom strip telling what the pointer is over.
@@ -70,7 +85,7 @@ export async function stackWindow(modals: Modals, player: number, c: CreatureSta
     });
     win.addChild(toggle);
     // A small badge in the picture's corner says it opens.
-    const badge = new Graphics().roundRect(23, 50, 16, 16, 3).fill({ color: 0x2a1c10, alpha: 0.85 }).stroke({ color: 0xe5d77b, width: 1 });
+    const badge = new Graphics().roundRect(23, 50, 16, 16, 3).fill({ color: 0x2a1c10, alpha: 0.85 }).stroke({ color: GLYPH, width: 1 });
     const plus = new GameText("smalfont", YELLOW);
     plus.value = said("+");
     plus.position.set(31 - plus.width / 2, 51);
@@ -98,7 +113,7 @@ export async function stackWindow(modals: Modals, player: number, c: CreatureSta
       up.hint = o.upgrade.text;
       hint(up, o.upgrade.text);
       up.disabled = !o.upgrade.afford;
-      up.explain(modals, player, () => tr("Not enough resources."));
+      explain(up, modals, player, () => tr("Not enough resources."));
       up.onClick = async () => {
         const ask = (await resolveText({ file: "genrltxt", id: 207 })) ?? fallback("Do you wish to upgrade?");
         const cost = o.upgrade!.cost;

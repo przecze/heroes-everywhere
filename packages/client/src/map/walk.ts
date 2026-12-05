@@ -15,7 +15,8 @@ import { type MapSession, TERRAIN_MUSIC } from "./session.ts";
 /** The player's own garrisons a route may run through (EXTRAS throughGarrisons; the move sends the same switch). */
 export const ownGarrisons = (w: World, s: AdventureState, h: Hero) => (extra("throughGarrisons") ? (i: number) => garrisonPass(w, s, h, i) : undefined);
 
-type Route = { target: number; path: number[]; today: number; object: number };
+/** `object` / `hero`: what stands at the target (-1 none), whose visit or meeting ends the route. */
+type Route = { target: number; path: number[]; today: number; object: number; hero: number };
 
 export class MapWalk {
   /**
@@ -51,7 +52,7 @@ export class MapWalk {
    * a time: each next step is asked for as the one before is drawn.
    */
   walking: { hero: number; to: number; stop: boolean; clear?: boolean } | null = null;
-  /** The walk's next step, asked for halfway through drawing this one (so a click stops it after the step under way). */
+  /** The walk's next step, asked for as this one's drawing ends (halfway over the network), so a click stops it after the step under way. */
   private nextStep = false;
   /** The hoof beats' loop now playing (animate). */
   private hoofLoop: { name: string; stop: () => void; timer: number } | null = null;
@@ -156,24 +157,27 @@ export class MapWalk {
     }
     // (Stepped as the server will: a last diagonal step can take less than its cost.)
     const today = stepsToday(world, state, h, path);
-    this.planned = { target, path, today, object: (world.blockedBy[target] || world.visitBy[target]) - 1 };
+    this.planned = { target, path, today, object: (world.blockedBy[target] || world.visitBy[target]) - 1, hero: world.heroAt[target] - 1 };
     // HD-style: what the trip costs, at the end of the arrows and in the status bar.
     const cost = paths.get(path[path.length - 1])!.cost;
     const left = Math.max(0, h.movement - cost);
     // (Day by day as the arrows' colours: a day's leftover points don't carry over.)
     const days = turnsAway(world, state, h, path);
     const fight = extra("guardedRoute") ? fightStep(world, path) : -1;
-    // A touch screen has no pointer to turn into swords: the route's end shows them when the walk ends in a battle
-    // (2026-11-02 12:17; EXTRAS routeFightSword).
-    let battle = false;
+    // A touch screen has no pointer to turn into swords: the route's end shows what it would have shown, the swords
+    // when the walk ends in a battle (2026-11-02 12:17), the boat or the anchor where the hero boards or lands
+    // (2026-11-14 22:25; EXTRAS routeFightSword).
+    let endCursor = -1;
     if (extra("routeFightSword")) {
       const end = this.s.tilePos(target);
       const heroId = world.heroAt[target] - 1;
       const objectId = (world.blockedBy[target] || world.visitBy[target]) - 1;
       const at = { hero: heroId >= 0 ? state.heroes[heroId] : undefined, object: objectId >= 0 ? state.objects[objectId] : undefined };
-      battle = fightStep(world, path) >= 0 || mapCursor({ w: world, s: state, me: this.s.me(), hero: h, at, x: end.x, y: end.y, z: end.z, myTurn: true, paths: () => paths }).kind === AdvCursor.Attack;
+      const kind = fightStep(world, path) >= 0 ? AdvCursor.Attack : mapCursor({ w: world, s: state, me: this.s.me(), hero: h, at, x: end.x, y: end.y, z: end.z, myTurn: true, paths: () => paths }).kind;
+      const boards = kind === AdvCursor.SailVisit && at.object?.type === 8 && h.boat === undefined;
+      if (kind === AdvCursor.Attack || kind === AdvCursor.Disembark || boards) endCursor = kind;
     }
-    view.showPath(path.map((i) => this.s.tilePos(i)), today, !extra("routeCost") ? undefined : days === 1 ? said(String(left)) : fmt`${days}d`, fight, stepDays(world, state, h, path), battle);
+    view.showPath(path.map((i) => this.s.tilePos(i)), today, !extra("routeCost") ? undefined : days === 1 ? said(String(left)) : fmt`${days}d`, fight, stepDays(world, state, h, path), endCursor);
     // (Ours, with the route's cost on: the original's status bar says nothing of it.)
     if (extra("routeCost")) this.s.status(days === 1 ? tr("Cost %1, %2 movement points left today.", cost, left) : tr("Cost %1: %2 days away.", cost, days));
     return true;
@@ -266,6 +270,7 @@ export class MapWalk {
         // The arrow ahead goes as the hero sets off onto its tile, eaten as it comes: drawn above the
         // hero, it showed over the hero or boat until halfway (2026-10-31 19:56).
         if (heroId === s.selected) view.passPath(b.x, b.y);
+        const remote = s.lobby.seat >= 0;
         await new Promise<void>((done) => {
           let t = 0;
           let arrived = false;
@@ -279,9 +284,14 @@ export class MapWalk {
             if (t >= 0.5 && !arrived) {
               arrived = true;
               arrive(b.x, b.y, b.z);
-              if (k === path.length - 1 && heroId === this.walking?.hero) this.stepOn();
+              // (Over the network the next step is asked for halfway, so the round trip doesn't show as a pause.)
+              if (remote && k === path.length - 1 && heroId === this.walking?.hero) this.stepOn();
             }
             if (t >= 1) {
+              // At home the next step is asked for as this one ends: asked for halfway, it was already taken when a click
+              // came in the second half, and the hero went on a tile or two past the click (2026-11-08: "stops but
+              // way too late"). The worker answers within a frame.
+              if (!remote && k === path.length - 1 && heroId === this.walking?.hero) this.stepOn();
               app.ticker.remove(step);
               done();
             }
@@ -310,9 +320,12 @@ export class MapWalk {
    */
   noteVisits(events: readonly AdventureEvent[]) {
     const p = this.planned;
-    if (!p || p.object < 0) return;
+    if (!p || (p.object < 0 && p.hero < 0)) return;
     const hero = this.s.selected;
-    if (events.some((e) => "object" in e && e.object === p.object && "hero" in e && e.hero === hero)) {
+    // (Another hero met or fought ends it too: the cross stayed on the other hero after an exchange, the owner's note
+    // 2026-11-07 21:25.)
+    const met = (e: AdventureEvent) => p.hero >= 0 && (("other" in e && e.other === p.hero) || ("defender" in e && e.defender === p.hero));
+    if (events.some((e) => "hero" in e && e.hero === hero && ((p.object >= 0 && "object" in e && e.object === p.object) || met(e)))) {
       this.visitedTarget = true;
       this.routeDue = true;
     }

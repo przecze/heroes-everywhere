@@ -5,35 +5,17 @@
 // opened. The map page hands every state of a game it keeps to record(), which takes the points.
 import { type AdventureState, isSceneFile } from "@heroes/core";
 import { thisDevice } from "../cloudSaves.ts";
+import { myColor } from "../gameSummary.ts";
 import { diff, pack, patch, unpack } from "./delta.ts";
 import { takeMoves } from "./moves.ts";
-import { KEYFRAME, type TimelineGame, type TimelinePoint, describe, gameFor, gameId, newId, pointFor, pointOf } from "./model.ts";
-import { movedDb } from "../movedDb.ts";
+import { type CampaignMark, KEYFRAME, type TimelineGame, type TimelinePoint, battleBegins, describe, gameFor, gameId, newId, pointFor, pointOf } from "./model.ts";
+import { idbStore } from "../offlineStore.ts";
 
-let opening: Promise<IDBDatabase> | null = null;
-const open = () =>
-  (opening ??= movedDb("heroes-timeline").then(() => new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open("heroes-timeline", 1);
-    req.onupgradeneeded = () => {
-      const d = req.result;
-      d.createObjectStore("games", { keyPath: "id" });
-      d.createObjectStore("points", { keyPath: "id" }).createIndex("game", "game");
-      d.createObjectStore("data");
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => ((opening = null), reject(req.error));
-  })));
-
-function req<T>(store: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  return open().then(
-    (d) =>
-      new Promise<T>((resolve, reject) => {
-        const r = fn(d.transaction(store, mode).objectStore(store));
-        r.onsuccess = () => resolve(r.result);
-        r.onerror = () => reject(r.error);
-      }),
-  );
-}
+const req = idbStore("heroes-timeline", (d) => {
+  d.createObjectStore("games", { keyPath: "id" });
+  d.createObjectStore("points", { keyPath: "id" }).createIndex("game", "game");
+  d.createObjectStore("data");
+});
 
 const putGame = (g: TimelineGame) => req("games", "readwrite", (s) => s.put(g));
 const putPoint = (p: TimelinePoint) => req("points", "readwrite", (s) => s.put(p));
@@ -90,6 +72,8 @@ export interface RecordOptions {
   yourMove: boolean;
   /** Take a point now, unless the state is the very one of the point it follows on from (leaving it for another point). */
   here?: boolean;
+  /** A campaign scenario's game: its mark, asked for when its entry is made (the campaign's progress at its start). */
+  campaign?: (s: AdventureState) => CampaignMark | undefined;
 }
 
 /**
@@ -98,13 +82,34 @@ export interface RecordOptions {
  */
 export function record(state: AdventureState, o: RecordOptions): Promise<TimelinePoint | null> {
   if (typeof indexedDB === "undefined" || isSceneFile(state.mapFile)) return Promise.resolve(null);
+  // A battle of yours begins: first a point of the state before it.
+  const before = battleBegins(calm, state) ? calm : null;
+  calm = state.battles[myColor(state)] ? null : state;
+  if (before) void point(before, { ...o, yourMove: false }, "before").catch(() => null);
+  return point(state, o);
+}
+
+/** The last state handed in with no battle of yours: what a battle's "before" point is taken from. */
+let calm: AdventureState | null = null;
+
+function point(state: AdventureState, o: RecordOptions, forced?: "before"): Promise<TimelinePoint | null> {
   return serial(async () => {
     const id = gameId(state);
     let m = await loaded(id);
     let head = m?.game.head ? m.points.get(m.game.head) : undefined;
     // Opened from elsewhere (a saved game, another device, Back in the browser): the point it comes from.
     if (m && (!head || !follows(state, head))) head = pointOf(state, [...m.points.values()]);
-    let take = pointFor(state, head, o.yourMove);
+    // (Whether the line up to the head already has this day's turn start: its start, or a day point of that day.)
+    const turnTaken = (day: number) => {
+      for (let p = head; p; p = p.parent ? m?.points.get(p.parent) : undefined) {
+        if (p.day < day) return false;
+        if (p.day === day && (p.kind === "day" || p.kind === "start")) return true;
+      }
+      return false;
+    };
+    let take = pointFor(state, head, o.yourMove, turnTaken);
+    // (Before a battle: unless the point it follows is this very moment, a day's start say.)
+    if (!take && forced && head && !(last?.point === head.id && moment(last.state) === moment(state))) take = { kind: forced, events: [] };
     if (!take && o.here && head && !(last?.point === head.id && moment(last.state) === moment(state))) take = { kind: "here", events: [] };
     if (!take) {
       if (m && head && m.game.head !== head.id) await putGame((m.game = { ...m.game, head: head.id }));
@@ -122,7 +127,7 @@ export function record(state: AdventureState, o: RecordOptions): Promise<Timelin
       point.moves = moves.length;
     }
     if (!m) {
-      m = { game: gameFor(state, o.name, imports.delete(id)), points: new Map() };
+      m = { game: gameFor(state, o.name, imports.delete(id), o.campaign?.(state)), points: new Map() };
       mem.set(id, m);
     }
     await putData(point.id, bytes);
@@ -275,11 +280,15 @@ export async function games(timeoutMs = 2500): Promise<TimelineGame[]> {
     if (!waiting) forgotten.add(g.id), await forgetHere(g.id).catch(() => {});
   }
   const kept = here.filter((g) => !forgotten.has(g.id));
-  const byId = new Map(kept.map((g) => [g.id, g]));
+  // (How many points each has here: some may not be up yet, others only on the server; the larger count is the nearer.)
+  const counted = await Promise.all(kept.map(async (g) => ({ ...g, points: await req<number>("points", "readonly", (s) => s.index("game").count(g.id)).catch(() => 0) })));
+  const byId = new Map(counted.map((g) => [g.id, g]));
   for (const g of Array.isArray(there) ? there : []) {
     const mine = byId.get(g.id);
+    const points = Math.max(mine?.points ?? 0, g.points ?? 0);
     // (Where this device is in the game stays its own.)
-    if (!mine || g.updatedAt > mine.updatedAt) byId.set(g.id, { ...g, ...(mine?.head ? { head: mine.head } : {}) });
+    if (!mine || g.updatedAt > mine.updatedAt) byId.set(g.id, { ...g, points, ...(mine?.head ? { head: mine.head } : {}) });
+    else byId.set(g.id, { ...mine, points });
   }
   // Test scenes' timelines, taken before scenes were left out: forgotten here and on the server.
   const scenes = [...byId.values()].filter((g) => isSceneFile(g.mapFile));

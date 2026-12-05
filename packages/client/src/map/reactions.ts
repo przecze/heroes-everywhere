@@ -23,7 +23,12 @@ export type Reaction =
   | { r: "pile"; resource: number; amount: number }
   /** The status line once the battle screen has closed. */
   | { r: "battleLine"; text: string }
+  /** The town screen, once the windows before it are dismissed (after a siege: over the adventure map first). */
   | { r: "town"; object: number }
+  /** A town of ours taken in a siege, the hero still before its gate (EXTRAS openTakenTown opens its screen). */
+  | { r: "townTaken"; object: number }
+  /** A hero of ours has levels to take (the original's level-up window, one per level, in the queue). */
+  | { r: "levelUp"; hero: number }
   | { r: "dwelling"; hero: number; object: number }
   /** Select this hero once the update is shown (it came out somewhere else). */
   | { r: "follow"; hero: number }
@@ -35,6 +40,8 @@ export type Reaction =
   | { r: "joiners"; hero: number }
   | { r: "garrison"; hero: number; object: number }
   | { r: "puzzle" }
+  /** The view goes to each of these tiles in turn, then back to the hero (the Hut of the Magi looking through its Eyes). */
+  | { r: "glance"; hero: number; tiles: { x: number; y: number; z: number }[] }
   | { r: "exchange"; heroes: [number, number] }
   /** View Air / View Earth: the world view with what the spell reveals. */
   | { r: "worldView" }
@@ -42,6 +49,8 @@ export type Reaction =
   | { r: "gameOver" }
   /** Another player is out of the game (GENRLTXT 5, "%s has been vanquished!"; A player, 2026-10-28: no word of it). */
   | { r: "vanquished"; player: number }
+  /** We are out of a game that goes on without us (the others still playing it). */
+  | { r: "defeated" }
   /** Someone else's hero fought a monster on the map (no battle screen for us): a beat to see it, before it's gone. */
   | { r: "clash"; hero: number; object: number }
   /** A new day: its jingle (a new week's or month's), the HUD's day, the astrologers on a week's first. */
@@ -57,6 +66,14 @@ export function reactionsFor(prev: AdventureState | null, next: AdventureState, 
   const out: Reaction[] = [];
   const mine = (hero: number) => next.heroes[hero]?.owner === me;
   const heard = sounds.update(prev, next, me);
+  // A battle's follow-ups (the artifacts taken, Eagle Eye, Necromancy, a bank's loot) are windows to confirm, never
+  // toasts: they come after the battle's results, one by one (2026-11-04).
+  let fought = false;
+  // The town screen opens last: after the update's windows and level-ups (a siege's follow-ups over the map first).
+  const towns: Reaction[] = [];
+  const gifts: Reaction[] = [];
+  /** The towns a hero of ours walks into in this update (their own: no siege). */
+  const entered = new Set(next.winner === undefined && !events.some((ev) => ev.e === "battle" || ev.e === "battleResult") ? events.flatMap((ev) => (ev.e === "town" && mine(ev.hero) ? [ev.object] : [])) : []);
   for (const ev of events) {
     // The object's own sound as a hero of ours gets there (with its message, window or question),
     // and its pickup sound as it leaves the map.
@@ -71,8 +88,17 @@ export function reactionsFor(prev: AdventureState | null, next: AdventureState, 
         // Only our own heroes' visits and pickups are told (the others' showed up while we waited).
         if (ev.e === "visit") {
           if (ev.sound) out.push({ r: "sound", name: ev.sound });
-          out.push({ r: "status", text: rules(ev.message, ev.text, "visit"), ref: ev.text, components: ev.components });
-          out.push({ r: "message", text: rules(ev.message, ev.text, "visit"), ref: ev.text, components: ev.components, toast: true });
+          // What a town's buildings give the hero walking in (the Stables' groom, the Battle Academy) is told over the
+          // town's screen, as the original's, not over the map before it (2026-11-12).
+          const to = entered.has(ev.object) ? gifts : out;
+          to.push({ r: "status", text: rules(ev.message, ev.text, "visit"), ref: ev.text, components: ev.components });
+          to.push({ r: "message", text: rules(ev.message, ev.text, "visit"), ref: ev.text, components: ev.components, toast: !fought });
+          // The Hut of the Magi: after its words, the view looks at each Eye of the Magi a moment and comes back, as the
+          // original's (2026-11-07 14:15).
+          if (next.objects[ev.object]?.type === 37) {
+            const tiles = next.objects.filter((o) => o.type === 27 && !o.removed).map((o) => ({ x: o.x, y: o.y, z: o.z }));
+            if (tiles.length) out.push({ r: "glance", hero: ev.hero, tiles });
+          }
         } else {
           // As the original: the pile shows in the info box for a moment, no window
           // (one with its own text from the map is a window: the visit event that follows).
@@ -88,6 +114,7 @@ export function reactionsFor(prev: AdventureState | null, next: AdventureState, 
         if (ev.player === messageSeat) out.push({ r: "scriptAsk", event: ev });
         break;
       case "battleResult": {
+        fought = true;
         // The event is told from the attacker's side.
         const attackerMine = mine(ev.hero);
         const defenderMine = ev.defender !== undefined ? mine(ev.defender) : next.objects[ev.object]?.owner === me && !ev.won;
@@ -98,7 +125,12 @@ export function reactionsFor(prev: AdventureState | null, next: AdventureState, 
         break;
       }
       case "town":
-        if (mine(ev.hero)) out.push({ r: "town", object: ev.object });
+        if (mine(ev.hero)) towns.push({ r: "town", object: ev.object });
+        break;
+      // Taken in a siege, the hero still before its gate: the screen opens for a look (EXTRAS openTakenTown; The owner,
+      // 2026-10-26: "After capturing town open it"), with nobody visiting.
+      case "townTaken":
+        if (mine(ev.hero)) towns.push({ r: "townTaken", object: ev.object });
         break;
       case "dwelling":
         if (mine(ev.hero)) out.push({ r: "dwelling", hero: ev.hero, object: ev.object });
@@ -152,9 +184,17 @@ export function reactionsFor(prev: AdventureState | null, next: AdventureState, 
         ev satisfies never;
     }
   }
+  // Levels gained in this update (a battle's experience, a Learning Stone's, a Tree of Knowledge's): after its windows.
+  // (Those a town's building gave on the way in, the Battle Academy's, after its words, over the town.)
+  const levels: Reaction[] = [];
+  for (const h of next.heroes) if (h.owner === me && !h.removed && (h.levelUps?.length ?? 0) > (prev?.heroes[h.id]?.levelUps?.length ?? 0)) (gifts.length ? levels : out).push({ r: "levelUp", hero: h.id });
   if (next.winner !== undefined && prev?.winner === undefined) out.push({ r: "gameOver" });
   // (The game going on without them: its end says it all otherwise.)
-  else if (prev && next.winner === undefined) next.players.forEach((p, i) => i !== me && prev.players[i]?.alive && !p.alive && out.push({ r: "vanquished", player: i }));
+  else if (prev && next.winner === undefined)
+    next.players.forEach((p, i) => prev.players[i]?.alive && !p.alive && out.push(i === me ? { r: "defeated" } : { r: "vanquished", player: i }));
+  // (A game over opens no town.)
+  if (next.winner === undefined) out.push(...towns);
+  out.push(...gifts, ...levels);
   if (prev && next.day > prev.day) out.push({ r: "newDay", sound: startsMonth(next.day) ? "newmonth" : startsWeek(next.day) ? "newweek" : "newday" });
   return out;
 }

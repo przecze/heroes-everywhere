@@ -6,18 +6,21 @@ import type { AdventureAction, AdventureEvent } from "./rules.ts";
 import { type AdventureState, type AdvObject, type Hero, RESOURCE_NAMES } from "./types.ts";
 import { type World } from "./world.ts";
 import { Refusal } from "../refusal.ts";
-import { B, pay, specialUpgradeOf, townInfo, visitingHero } from "./town.ts";
+import { ownVisitor } from "./armies.ts";
+import { pay, specialUpgradeOf } from "./town.ts";
+import { B, townInfo } from "./buildings.ts";
 import { HERO_CLASSES } from "../heroData.ts";
 import { SKILLS, SKILL_NAMES, skillLevel } from "../skills.ts";
 import { skillAllowed } from "./bans.ts";
 import { UPGRADE_OF } from "./rules.ts";
 import { randInt } from "../rng.ts";
-import { SPECIAL, hasSpecial, offers } from "./townSpecials.ts";
+import { offers } from "./townSpecials.ts";
+import { SPECIAL, hasSpecial } from "./buildings.ts";
 import { CANNON, MACHINE_SLOT, initEquipment, machinePrice, giveArtifact, randomArtifactPool, takeArtifact } from "./artifacts.ts";
 import { useTownGate } from "./advSpells.ts";
 import { maxMana } from "./magic.ts";
 import { maxMovement } from "./movement.ts";
-import { gainExperience } from "./combat.ts";
+import { gainExperience, gainSkill } from "./combat.ts";
 import { BLACK_MARKET_MARKETS, FREELANCER_MAP_MARKETS, JUNKMAN_MARKETS, artifactOffer, creatureOffer, marketCount } from "./market.ts";
 
 const BLACKSMITH: Record<string, number> = {
@@ -192,21 +195,31 @@ function sacrificeCreatures(h: Hero, stacks: [number, number][], worth: (creatur
   return value;
 }
 
-/** The Black Market's seven artifacts (treasure, minor or major), restocked every month. */
+/** The seven artifacts a Black Market or the Artifact Merchants hold: three treasure, three minor, one major (heroes.thelazy.net Black Market, Artifact Merchants). */
+const STOCK_TIERS = "TTTNNNJ";
+
+/** The Black Market's seven artifacts (three treasure, three minor, one major), restocked every month. */
 export function blackMarketStock(s: AdventureState, w: World, o: AdvObject): number[] {
   const month = Math.floor((s.day - 1) / 28);
   if (!Array.isArray(o.data?.stock) || o.data.month !== month) {
     // (Priced artifacts only: the game's table has no price for HotA's own.)
-    const pool = randomArtifactPool(w.data.artifacts, "TNJ", s.banned?.artifacts)
-      .filter((id) => (w.data.artifacts[id]?.cost ?? 0) > 0)
-      .map((id) => ({ id }));
+    const priced = (tiers: string) => randomArtifactPool(w.data.artifacts, tiers, s.banned?.artifacts).filter((id) => (w.data.artifacts[id]?.cost ?? 0) > 0);
+    const pools: Record<string, number[]> = { T: priced("T"), N: priced("N"), J: priced("J") };
+    // A class all banned on the map: a random class instead (the wiki: "relics and combo included"; ours, the priced ones).
+    const any = priced("TNJR");
     // The first month's: what the map chose (HotA 1.7: o.data.chosen, -1 random).
     const chosen = month === 0 ? ((o.data?.chosen as number[] | undefined) ?? []) : [];
     const roll = lookRng(s, o, month);
     const stock: number[] = [];
-    for (let i = 0; i < 7 && pool.length; i++) {
+    for (let i = 0; i < 7; i++) {
       const pick = chosen[i] ?? -1;
-      stock.push(pick >= 0 ? pick : pool.splice(randInt(roll, 0, pool.length - 1), 1)[0].id);
+      if (pick >= 0) {
+        stock.push(pick);
+        continue;
+      }
+      const pool = [pools[STOCK_TIERS[i]], any].find((p) => p.some((id) => !stock.includes(id)))?.filter((id) => !stock.includes(id));
+      if (!pool) break;
+      stock.push(pool[randInt(roll, 0, pool.length - 1)]);
     }
     o.data = { ...(o.data ?? {}), stock, month };
   }
@@ -281,8 +294,8 @@ export function cannotLearnSkill(s: AdventureState, h: Hero, o: AdvObject, skill
     return null;
   }
   if (!offers(o, "university") || !universityOffer(s, o).includes(skill)) return "not taught here";
-  // The Magic University teaches no school banned for the hero's class.
-  if (o.town && w?.data.classSkillOdds?.[h.heroClass]?.[skill] === 0) return `${h.name}'s class can't learn ${SKILL_NAMES[skill]}.`;
+  // No University teaches a skill banned for the hero's class (heroes.thelazy.net University: "Barbarians cannot learn Water magic"), the Magic University's schools too.
+  if ((o.town || o.type === 104) && w?.data.classSkillOdds?.[h.heroClass]?.[skill] === 0) return `${h.name}'s class can't learn ${SKILL_NAMES[skill]}.`;
   const known = skills.find(([k]) => k === skill);
   // The Seafaring Academy also improves a skill the hero has.
   const academy = o.type === 146 && o.subid === 0;
@@ -299,7 +312,7 @@ export function blacksmithMachine(o: AdvObject): number {
 /** Why the town's Blacksmith can't sell its machine right now (or null). */
 export function cannotBuyMachine(s: AdventureState, w: World, o: AdvObject): string | null {
   if (!o.town?.built.includes(B.BLACKSMITH)) return "Build a Blacksmith first.";
-  const hero = visitingHero(s, w, o);
+  const hero = ownVisitor(s, w, o);
   if (!hero) return "Only a visiting hero can receive it.";
   const art = blacksmithMachine(o);
   if (hero.equipped?.[MACHINE_SLOT[art]] === art) return `${hero.name} already has one.`;
@@ -344,8 +357,7 @@ export function learnSkillAt(s: AdventureState, w: World, h: Hero, o: AdvObject,
   }
   const known = skills.find(([k]) => k === skill);
   pay(s.players[player].resources, universityCost(o, skill));
-  if (known) known[1]++;
-  else skills.push([skill, 1]);
+  s.log.push(...gainSkill(s, w, h, skill, (known?.[1] ?? 0) + 1));
   return [];
 }
 

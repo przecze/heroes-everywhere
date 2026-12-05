@@ -1,14 +1,16 @@
 import { SPELL } from "../spells.ts";
 import { maxMana } from "./magic.ts";
 import { cannotCastAdventure, heroMastery, portalTowns, waterNextTo } from "./advSpells.ts";
-import { findPaths, isAirship } from "./movement.ts";
+import { findPaths, inPatrol, isAirship } from "./movement.ts";
 import { type AdventureEvent, allied, battleFor } from "./rules.ts";
 import { B, townInfo } from "./town.ts";
 import { type AdventureState, type AdvObject, type Hero, Obj } from "./types.ts";
 import { type World, isRevealed, tileSpan, visitTile, Terrain } from "./world.ts";
 import { mapHasWater } from "./aiWorth.ts";
 import { weekIndex } from "../calendar.ts";
-import { act, seaBoatAt, chooseTarget } from "./ai.ts";
+import { chooseTarget } from "./ai.ts";
+import { act } from "./aiAct.ts";
+import { seaBoatAt } from "./aiMap.ts";
 import { WALLS, army, inReach, power } from "./aiThreat.ts";
 
 /** Casts an adventure spell if the hero can; the events, or none. */
@@ -16,6 +18,8 @@ export function tryCast(s: AdventureState, w: World, player: number, h: Hero, sp
   const info = w.data.spells?.[spell];
   // (A walk to the spot can end in a fight: that comes first.)
   if (!info || battleFor(s, player) || cannotCastAdventure(s, w, h, info, target)) return [];
+  // A patrolling hero takes no spell out of its patrol (Dimension Door, Town Portal; Fly and Water Walk only widen paths it can't take).
+  if (h.patrol && (spell === SPELL.TOWN_PORTAL || (spell === SPELL.DIMENSION_DOOR && (target === undefined || !inPatrol(s, h, target, w.size))))) return [];
   return act(s, w, player, { type: "castSpell", hero: h.id, spell, ...(target !== undefined ? { target } : {}) }) ?? [];
 }
 
@@ -32,7 +36,7 @@ export function castForKnowledge(s: AdventureState, w: World, player: number, h:
   const cast = (spell: number, key: number) => {
     const info = w.data.spells?.[spell];
     if (!info || !h.spells?.includes(spell) || (h.aiCast?.[spell] ?? -1) === key) return;
-    if ((h.mana ?? 0) < info.cost[heroMastery(h, info)] + maxMana(h) / 5) return;
+    if ((h.mana ?? 0) < info.cost[heroMastery(w, h, info)] + maxMana(h) / 5) return;
     const got = tryCast(s, w, player, h, spell);
     if (got.length) ((h.aiCast ??= {})[spell] = key), out.push(...got);
   };
@@ -52,7 +56,7 @@ export function castForKnowledge(s: AdventureState, w: World, player: number, h:
 export function scuttleBoat(s: AdventureState, w: World, player: number, h: Hero): AdventureEvent[] {
   const info = w.data.spells?.[SPELL.SCUTTLE_BOAT];
   if (!info || !h.spells?.includes(SPELL.SCUTTLE_BOAT) || h.boat !== undefined) return [];
-  if ((h.mana ?? 0) < info.cost[heroMastery(h, info)] + maxMana(h) / 5) return [];
+  if ((h.mana ?? 0) < info.cost[heroMastery(w, h, info)] + maxMana(h) / 5) return [];
   const foes = s.heroes.filter((e) => !e.removed && e.owner !== player && !allied(s, e.owner, player) && e.boat === undefined);
   if (!foes.length) return [];
   const boats = s.objects.filter((o) => !o.removed && o.type === Obj.BOAT && o.carriedBy === undefined && !isAirship(o));
@@ -77,7 +81,7 @@ export function scuttleBoat(s: AdventureState, w: World, player: number, h: Hero
 export function doorToward(s: AdventureState, w: World, player: number, h: Hero, target: number): AdventureEvent[] {
   const info = w.data.spells?.[SPELL.DIMENSION_DOOR];
   if (!info || !h.spells?.includes(SPELL.DIMENSION_DOOR) || h.boat !== undefined || h.movement < 400) return [];
-  if ((h.mana ?? 0) < info.cost[heroMastery(h, info)] + maxMana(h) / 5) return [];
+  if ((h.mana ?? 0) < info.cost[heroMastery(w, h, info)] + maxMana(h) / 5) return [];
   const paths = findPaths(w, s, h);
   const node = paths.get(target);
   if (!node || node.cost <= h.movement) return [];
@@ -106,7 +110,7 @@ export function doorToward(s: AdventureState, w: World, player: number, h: Hero,
 export function doorOver(s: AdventureState, w: World, player: number, h: Hero): AdventureEvent[] {
   const info = w.data.spells?.[SPELL.DIMENSION_DOOR];
   if (!info || !h.spells?.includes(SPELL.DIMENSION_DOOR) || h.boat !== undefined || h.movement < 400) return [];
-  if ((h.mana ?? 0) < info.cost[heroMastery(h, info)] + maxMana(h) / 5) return [];
+  if ((h.mana ?? 0) < info.cost[heroMastery(w, h, info)] + maxMana(h) / 5) return [];
   const paths = findPaths(w, s, h);
   const spots: { i: number; d: number }[] = [];
   for (let dy = -8; dy <= 9; dy++)
@@ -135,7 +139,7 @@ export function portalForTroops(s: AdventureState, w: World, player: number, h: 
   if (h.boat !== undefined || (s.day - 1) % 7 > 1 || s.players[player].resources[6] < 3000) return [];
   const info = w.data.spells?.[SPELL.TOWN_PORTAL];
   if (!info || !h.spells?.includes(SPELL.TOWN_PORTAL)) return [];
-  const m = heroMastery(h, info);
+  const m = heroMastery(w, h, info);
   const mine = army(w, h.army);
   const paths = findPaths(w, s, h);
   for (const t of portalTowns(s, w, h, m)) {
@@ -189,7 +193,7 @@ export function castToReach(s: AdventureState, w: World, player: number, h: Hero
   if (h.boat !== undefined || !h.spells?.length) return [];
   const known = (sp: number) => {
     const info = w.data.spells?.[sp];
-    return !!info && !!h.spells?.includes(sp) && (h.mana ?? 0) >= info.cost[heroMastery(h, info)];
+    return !!info && !!h.spells?.includes(sp) && (h.mana ?? 0) >= info.cost[heroMastery(w, h, info)];
   };
   const spells = [SPELL.WATER_WALK, SPELL.FLY, SPELL.SUMMON_BOAT].filter((sp) => known(sp) && (sp !== SPELL.SUMMON_BOAT || boatToSummon(s, w, h)));
   if (!spells.length || !mapHasWater(w)) return [];
@@ -217,22 +221,30 @@ export function castToReach(s: AdventureState, w: World, player: number, h: Hero
   for (const spell of spells) {
     if (spell === SPELL.FLY ? h.fly?.day === s.day || !opens("fly") : !opens("waterWalk")) continue;
     if (spell === SPELL.WATER_WALK && h.waterWalk?.day === s.day) continue;
-    if (spell === SPELL.SUMMON_BOAT) {
-      // The boat summoned: aboard at once (on foot there's still scouting to do, which would come first).
-      const got = castToGetOut(s, w, player, h, true);
-      if (!got.some((e) => e.e === "spell")) return got;
-      w.refresh(s);
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const i = w.index(h.x + dx, h.y + dy, h.z);
-          if ((dx || dy) && i >= 0 && seaBoatAt(w, s, i)) return [...got, ...(act(s, w, player, { type: "move", hero: h.id, to: i }) ?? [])];
-        }
-      return got;
-    }
+    if (spell === SPELL.SUMMON_BOAT) return summonAboard(s, w, player, h);
     const got = tryCast(s, w, player, h, spell);
     if (got.length) return got;
   }
   return [];
+}
+
+/** Summon Boat cast (walking to the shore first) and the boat boarded at once (on foot there'd be scouting first). */
+export function summonAboard(s: AdventureState, w: World, player: number, h: Hero): AdventureEvent[] {
+  const got = castToGetOut(s, w, player, h, true);
+  if (!got.some((e) => e.e === "spell")) return got;
+  w.refresh(s);
+  for (let dy = -1; dy <= 1; dy++)
+    for (let dx = -1; dx <= 1; dx++) {
+      const i = w.index(h.x + dx, h.y + dy, h.z);
+      if ((dx || dy) && i >= 0 && seaBoatAt(w, s, i)) return [...got, ...(act(s, w, player, { type: "move", hero: h.id, to: i }) ?? [])];
+    }
+  return got;
+}
+
+/** A boat Summon Boat would bring this hero today: the spell known, its points in hand, a free boat (or Advanced). */
+export function canSummonBoat(s: AdventureState, w: World, h: Hero): boolean {
+  const info = w.data.spells?.[SPELL.SUMMON_BOAT];
+  return !!info && h.boat === undefined && !!h.spells?.includes(SPELL.SUMMON_BOAT) && (h.mana ?? 0) >= info.cost[heroMastery(w, h, info)] && boatToSummon(s, w, h);
 }
 
 /**
@@ -243,7 +255,10 @@ export function castToReach(s: AdventureState, w: World, player: number, h: Hero
 export function boatToSummon(s: AdventureState, w: World, h: Hero): boolean {
   const info = w.data.spells?.[SPELL.SUMMON_BOAT];
   if (!info) return false;
-  return heroMastery(h, info) >= 2 || s.objects.some((o) => o.type === Obj.BOAT && !o.removed && o.carriedBy === undefined && !isAirship(o));
+  // (Only our own boats or neutral ones answer (advSpells.ts): Carpe Diem seed 1, 2026-11-08, Purple's main hero cast it
+  // twice a day for a week, "There are no boats to summon", while every free boat on the map was another player's.)
+  const of = (o: AdvObject) => (typeof o.data?.boatOf === "number" ? o.data.boatOf : -1);
+  return heroMastery(w, h, info) >= 2 || s.objects.some((o) => o.type === Obj.BOAT && !o.removed && o.carriedBy === undefined && !isAirship(o) && (of(o) < 0 || of(o) === h.owner));
 }
 
 /** @wiki thing/summon-boat thing/fly thing/water-walk thing/town-portal A hero boxed in with nothing in reach: out by a summoned boat (walking to the shore first), Fly or Water Walk, else Town Portal home. */
@@ -251,15 +266,15 @@ export function castToGetOut(s: AdventureState, w: World, player: number, h: Her
   // Summon Boat is cast at the shore: walk to the nearest free spot by the water first.
   const boatSpell = w.data.spells?.[SPELL.SUMMON_BOAT];
   // (Known and affordable; the water comes with the walk.)
-  const canSummon = !!boatSpell && !!h.spells?.includes(SPELL.SUMMON_BOAT) && (h.mana ?? 0) >= boatSpell.cost[heroMastery(h, boatSpell)] && boatToSummon(s, w, h);
-  if (boatSpell && canSummon && !waterNextTo(w, h).length) {
+  const canSummon = !!boatSpell && !!h.spells?.includes(SPELL.SUMMON_BOAT) && (h.mana ?? 0) >= boatSpell.cost[heroMastery(w, h, boatSpell)] && boatToSummon(s, w, h);
+  if (boatSpell && canSummon && !waterNextTo(w, h, s).length) {
     let shore = -1;
     let cost = Infinity;
     for (const [i, node] of findPaths(w, s, h)) {
       if (node.cost >= cost || node.cost > h.movement || node.passOnly || w.visitBy[i] || w.heroAt[i]) continue;
       const x = i % w.size;
       const y = Math.floor(i / w.size) % w.size;
-      if (waterNextTo(w, { x, y, z: h.z }).length) [shore, cost] = [i, node.cost];
+      if (waterNextTo(w, { x, y, z: h.z }, s).length) [shore, cost] = [i, node.cost];
     }
     if (shore >= 0) {
       const moved = act(s, w, player, { type: "move", hero: h.id, to: shore }) ?? [];
@@ -277,7 +292,7 @@ export function castToGetOut(s: AdventureState, w: World, player: number, h: Her
   const portal = w.data.spells?.[SPELL.TOWN_PORTAL];
   if (portal && h.spells?.includes(SPELL.TOWN_PORTAL)) {
     const paths = findPaths(w, s, h);
-    for (const t of portalTowns(s, w, h, heroMastery(h, portal))) {
+    for (const t of portalTowns(s, w, h, heroMastery(w, h, portal))) {
       const gate = visitTile(w, t);
       if (gate < 0 || paths.has(gate) || gate === w.index(h.x, h.y, h.z)) continue;
       const got = tryCast(s, w, player, h, SPELL.TOWN_PORTAL, t.id);

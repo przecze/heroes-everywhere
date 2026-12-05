@@ -1,3 +1,4 @@
+import { plainCopy } from "../plainCopy.ts";
 import { type CreatureStats, hasAbility } from "../creatures.ts";
 import type { RuleOverrides } from "../adventure/gameRules.ts";
 import { BATTLEFIELDS, type PlacedObstacle, blockedHexes, placeObstacles } from "./fields.ts";
@@ -7,6 +8,7 @@ import { SUMMONED, type SpellInfo } from "../spells.ts";
 import { type SiegeSetup, type SiegeState, TOWER_POS, createSiege, wallBlocked } from "./siege.ts";
 import { SORCERY, skillLevel } from "../skills.ts";
 import type { LogEntry } from "./texts.ts";
+import type { BattleEvent } from "./rules.ts";
 
 const ARROW_TOWER = 149;
 /** Master Genies' spells (kept in sync with creatureMagic.ts). */
@@ -37,8 +39,12 @@ export interface Unit {
   reborn?: boolean;
   /** The round it rose from its ashes: no strike back until that round is over (VCMI's rebirth.lua). */
   rebornRound?: number;
+  /** Counterstrike's extra strikes back, kept to the end of the round it was dispelled in (heroes.thelazy.net Counterstrike). */
+  counterKept?: { round: number; extra: number };
   /** Starting size, for casualty reports. */
   initialCount: number;
+  /** Where the computer's Tactics took it from (the screen shows it stepping over once the battle appears). */
+  tacticsFrom?: number;
   /** HotA Runes: levels gained this battle (attacking +1, being hurt +2, defending +3). */
   runes?: number;
   /** Active spells: rounds left (999 = rest of the battle), mastery and effect value. */
@@ -76,9 +82,11 @@ export interface Unit {
   meditated?: boolean;
   /** Round a Wraith stack last drained the enemy hero's mana in (once a round). */
   drained?: number;
+  /** Round its top creature last regenerated in (as its turn first came up: once a round). */
+  regenerated?: number;
   /** Paralysed when struck: its answer to that attack hits at a quarter (cleared after the attack). */
   numbed?: boolean;
-  /** Bonus strikes owed (HotA Olgoi-Khorkhoi: one per corpse devoured), all spent on its next attack. */
+  /** Bonus strikes owed (HotA Olgoi-Khorkhoi: one per corpse devoured), spent on its next attacks (what a fallen target leaves stays). */
   bonusStrikes?: number;
 }
 
@@ -119,6 +127,11 @@ export interface BattleHero {
   /** Morale and luck from artifacts, for this side and (enemy*) for the other side. */
   morale?: number;
   luck?: number;
+  /** What makes up morale / luck / enemyMorale / enemyLuck, for the creature window's explanation (no rule reads them). */
+  moraleParts?: MoraleLuckPart[];
+  luckParts?: MoraleLuckPart[];
+  enemyMoraleParts?: MoraleLuckPart[];
+  enemyLuckParts?: MoraleLuckPart[];
   enemyMorale?: number;
   /** No morale penalty for mixing towns: "all" (Temple of Loyalty) or "nonEvil" (Angelic Alliance). */
   unitedArmy?: "all" | "nonEvil";
@@ -128,8 +141,26 @@ export interface BattleHero {
   /** The Spirit of Oppression / Hourglass of the Evil Hour: nobody's morale / luck above 0 in this battle. */
   noMorale?: boolean;
   noLuck?: boolean;
+  /** The artifact that does it, for the explanation's "%s suppresses good morale". */
+  noMoraleArtifact?: number;
+  noLuckArtifact?: number;
   /** HotA's Diplomat's Cloak: may retreat or surrender defending a town, surrender to monsters, and ignore the Hit & Run ban. */
   diplomat?: boolean;
+}
+
+/**
+ * One line of a morale or luck explanation (the hero screen's and the creature window's right click, ARRAYTXT's "Current
+ * Morale Modifiers"): an ARRAYTXT line ("\nExpert Leadership +3") by `id` with its `args`, or a source by `name` (an
+ * artifact also by its id, which the screen names in its own language) and what it adds.
+ */
+export interface MoraleLuckPart {
+  id?: number;
+  args?: (string | number)[];
+  name?: string;
+  artifact?: number;
+  /** A battlefield's ground by its key (Fields of Glory), which the screen names. */
+  field?: string;
+  val: number;
 }
 
 export interface BattleSideState {
@@ -144,6 +175,9 @@ export interface BattleSideState {
   /** Morale and luck for the whole side from a besieged town's buildings. */
   morale?: number;
   luck?: number;
+  /** Those buildings by name, for the creature window's explanation. */
+  moraleParts?: MoraleLuckPart[];
+  luckParts?: MoraleLuckPart[];
   /** A Clone was cast this battle (Eovacius' double clone is only the first). */
   cloned?: boolean;
   /** The owner has the Factory's Lightning Rod: the damage it strikes every enemy stack with as the battle opens. */
@@ -156,12 +190,33 @@ export interface BattleSideState {
   deep?: boolean;
   /** The owner's gold: what a surrender can be paid with (the computer's choice between surrender and retreat). */
   gold?: number;
+  /** The owner holds no town: a hero who retreats can't be hired back, so the computer's hero fights to the end. */
+  homeless?: boolean;
+  /**
+   * What the hero is worth to its owner beyond a fresh one from the tavern, in creature value: its experience and the
+   * artifacts it carries (lost to the winner with it). The computer's choice to retreat: a hero worth less than what
+   * its army would still strip from the enemy fights to the end.
+   */
+  stake?: number;
+  /** How this side's computer picks its moves, when set (probes and trials): by the search or by the greedy choice. */
+  thinks?: "search" | "greedy";
 }
 
 export interface BattleState {
+  /** What happened as the first round began, for the screen that opens on the battle after it (the artifacts' opening
+   *  casts): the server shows them with its first update and drops them (server publishBattle). */
+  opening?: BattleEvent[];
+  /** What the fight looked like at its start (battle/aiForesee.ts fightPicture), in the sims' logs only (FR_PICTURE=1). */
+  picture?: Record<string, number>;
   /** Identifies the battle across messages (the setup seed). */
   id: number;
   rng: number;
+  /** The round each side's stacks last walked or struck (-1: not yet): what the enemy has been seen to do (rules.ts applyAction). */
+  came?: [number, number];
+  /** The round a stack was last hurt in (damage.ts takeDamage): a whole round without is a standoff (aiSearch.ts). */
+  hurt?: number;
+  /** A trial copy's even dice (trialCopy, rng.ts); never on a real battle. */
+  dice?: "even";
   round: number;
   sides: [BattleSideState, BattleSideState];
   /** Only the creatures in play, so the state is self-contained (saves, sims, network). */
@@ -218,6 +273,8 @@ export interface Hazard {
   revealed?: boolean;
   /** The ground's own (Dunes): nobody's, hidden from both sides and stopping both. */
   neutral?: boolean;
+  /** A Tower town's moat of mines: they hurt the attackers' snow natives too (heroes.thelazy.net Land Mine). */
+  moat?: boolean;
 }
 
 export interface StackSetup {
@@ -418,8 +475,8 @@ export function createBattle(setup: BattleSetup, table: CreatureStats[], spellTa
     ...(setup.rules ? { rules: setup.rules } : {}),
     round: 1,
     sides: [
-      { name: setup.sides[0].name, controller: setup.sides[0].controller, hero: setup.sides[0].hero, owner: setup.sides[0].owner, lightningRod: setup.sides[0].lightningRod, gold: setup.sides[0].gold },
-      { name: setup.sides[1].name, controller: setup.sides[1].controller, hero: setup.sides[1].hero, owner: setup.sides[1].owner, lightningRod: setup.sides[1].lightningRod, gold: setup.sides[1].gold },
+      { name: setup.sides[0].name, controller: setup.sides[0].controller, hero: setup.sides[0].hero, owner: setup.sides[0].owner, thinks: setup.sides[0].thinks, lightningRod: setup.sides[0].lightningRod, gold: setup.sides[0].gold, stake: setup.sides[0].stake, ...(setup.sides[0].homeless ? { homeless: true } : {}) },
+      { name: setup.sides[1].name, controller: setup.sides[1].controller, hero: setup.sides[1].hero, owner: setup.sides[1].owner, thinks: setup.sides[1].thinks, lightningRod: setup.sides[1].lightningRod, gold: setup.sides[1].gold, stake: setup.sides[1].stake, ...(setup.sides[1].homeless ? { homeless: true } : {}) },
     ],
     creatures,
     spells,
@@ -453,7 +510,7 @@ export function createBattle(setup: BattleSetup, table: CreatureStats[], spellTa
       const formula = dh ? 10 * dh.primary[2] + [25, 25, 50, 100][skillLevel(dh.skills, "fireMagic")] : 0;
       const orb = (dh?.bonuses ?? []).filter((b) => b.type === "SPELL_DAMAGE" && b.subtype === "fire").reduce((a, b) => a + (b.val ?? 0), 0);
       const damage = Math.floor(Math.max(siege.moat.damage, formula) * (1 + SORCERY[skillLevel(dh?.skills, "sorcery")]) * (1 + orb / 100));
-      state.hazards = siege.moat.hexes.map((h) => ({ kind: "mine" as const, hexes: [h], side: 1 as const, rounds: -1, damage }));
+      state.hazards = siege.moat.hexes.map((h) => ({ kind: "mine" as const, hexes: [h], side: 1 as const, rounds: -1, damage, moat: true }));
       // The mines are the spell's: what spares a stack from Land Mines (fire immunity, Protection from Fire) spares it here.
       const mine = spellTable.find((x) => x?.key === "landMine");
       if (mine) state.spells = { ...state.spells, [mine.id]: mine };
@@ -478,25 +535,26 @@ export function createBattle(setup: BattleSetup, table: CreatureStats[], spellTa
  * several times faster: the creature and spell tables, which a battle never changes, are shared, and
  * so are the log's entries (the copy's log is a list of its own).
  */
+/**
+ * A copy of the battle for the AI to try things on, with no dice: every roll on it lands in the middle (rng.ts `dice`),
+ * a blow does its mean damage, morale, luck, a Death Blow or a resistance fire only at better than even odds. A plain
+ * copy carried the battle's next rolls, so a trial played on it knew whether the coming morale, luck, resistance or
+ * damage roll would come up (2026-11-15: "the battle AI plays as if it knows when it will get a morale move").
+ * The guards' search drew most of its edge from that: hero's army lost 58.5% against the greedy guards' 44.8% on 200
+ * benched fights, 44.9% with dice of its own (sim:guards, 2026-11-21). The computer reckons on the odds, as a player does.
+ */
+export function trialCopy(s: BattleState): BattleState {
+  const t = copyBattle(s);
+  t.dice = "even";
+  return t;
+}
+
 export function copyBattle(s: BattleState): BattleState {
   const t = {} as Record<string, unknown>;
   for (const k in s) {
     const v = (s as unknown as Record<string, unknown>)[k];
-    t[k] = k === "creatures" || k === "spells" ? v : k === "log" ? (v as LogEntry[]).slice() : copy(v);
+    t[k] = k === "creatures" || k === "spells" ? v : k === "log" ? (v as LogEntry[]).slice() : plainCopy(v);
   }
   return t as unknown as BattleState;
 }
 
-/** A deep copy of plain data (anything else, structuredClone's). */
-function copy(v: unknown): unknown {
-  if (typeof v !== "object" || v === null) return v;
-  if (Array.isArray(v)) {
-    const a = new Array(v.length);
-    for (let i = 0; i < v.length; i++) if (i in v) a[i] = copy(v[i]);
-    return a;
-  }
-  if (Object.getPrototypeOf(v) !== Object.prototype) return structuredClone(v);
-  const o: Record<string, unknown> = {};
-  for (const k in v) o[k] = copy((v as Record<string, unknown>)[k]);
-  return o;
-}

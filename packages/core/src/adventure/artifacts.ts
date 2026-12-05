@@ -1,7 +1,7 @@
 // Worn artifacts and their bonuses (slots from ARTRAITS.TXT, bonuses from VCMI / the HotA mod).
 import { type ArtifactBonus, ARTIFACT_INFO } from "../artifactData.ts";
 import { HOTA_ARTIFACTS as HOTA_ARTIFACT_DATA } from "../../../vcmi-data/src/hotaArtifacts.ts";
-import type { SpellInfo } from "../spells.ts";
+import { isBookSpell, type SpellInfo } from "../spells.ts";
 import type { Hero } from "./types.ts";
 import { Refusal } from "../refusal.ts";
 import type { CreatureStats } from "../creatures.ts";
@@ -155,9 +155,13 @@ function takeOff(h: Hero, slot: number): number {
  */
 export function takeArtifact(h: Hero, id: number, combos = true): boolean {
   const bi = (h.backpack ?? []).indexOf(id);
-  if (bi >= 0) return void h.backpack!.splice(bi, 1), true;
+  if (bi >= 0) {
+    pullScroll(h, { backpack: bi });
+    return void h.backpack!.splice(bi, 1), true;
+  }
   const ei = (h.equipped ?? []).indexOf(id);
   if (ei < 0 || (!combos && h.combos?.[ei])) return false;
+  pullScroll(h, { slot: ei });
   takeOff(h, ei);
   return true;
 }
@@ -183,6 +187,40 @@ export interface ArtifactPlace {
 export function moveArtifact(artifacts: ArtifactTraits[], src: Hero, from: ArtifactPlace, dst: Hero, to: ArtifactPlace) {
   initEquipment(src);
   initEquipment(dst);
+  // Spell Scrolls take their spells along: the one moved, and one worn in the target slot that changes places with it.
+  const swapped = to.slot !== undefined && !(src === dst && from.slot === to.slot) ? { slot: to.slot } : undefined;
+  const moved = { i: scrollIndex(src, from), spell: scrollSpell(src, from) };
+  const back = { i: swapped ? scrollIndex(dst, swapped) : -1, spell: swapped ? scrollSpell(dst, swapped) : undefined };
+  const went = moveIt(artifacts, src, from, dst, to);
+  // (The higher place first, so the lower one's index still holds; then put back in rising order, for the same reason.)
+  const out = [{ h: src, i: moved.i }, { h: dst, i: back.i }].filter((x) => x.i >= 0).sort((a, b) => b.i - a.i);
+  for (const x of out) x.h.scrolls?.splice(x.i, 1);
+  const into = [{ h: dst, at: went.art, spell: moved.spell }, { h: src, at: went.there, spell: back.spell }]
+    .flatMap((x) => (x.spell !== undefined && x.at ? [{ h: x.h, spell: x.spell, i: scrollIndex(x.h, x.at) }] : []))
+    .sort((a, b) => a.i - b.i);
+  for (const x of into) (x.h.scrolls ??= []).splice(x.i < 0 ? x.h.scrolls.length : x.i, 0, x.spell);
+}
+
+/**
+ * Why moving the artifact at `from` (hero `src`) to `to` (hero `dst`) would be refused, or null when it goes: the move
+ * itself tried on copies, so a screen asks the very rule the move obeys (a combination whose parts find no free slots
+ * on the other hero once lit its slot and was refused by the server: a player's auto note 2026-11-25 14:05).
+ */
+export function artifactMoveRefusal(artifacts: ArtifactTraits[], src: Hero, from: ArtifactPlace, dst: Hero, to: ArtifactPlace): string | null {
+  const copy = (h: Hero): Hero => ({ ...h, equipped: [...(h.equipped ?? [])], backpack: [...(h.backpack ?? [])], combos: structuredClone(h.combos ?? {}) });
+  const a = copy(src);
+  const b = src === dst ? a : copy(dst);
+  try {
+    moveIt(artifacts, a, from, b, to);
+    return null;
+  } catch (e) {
+    if (e instanceof Refusal) return e.message;
+    throw e;
+  }
+}
+
+/** moveArtifact's move itself: where the artifact went, and where what it changed places with went. */
+function moveIt(artifacts: ArtifactTraits[], src: Hero, from: ArtifactPlace, dst: Hero, to: ArtifactPlace): { art: ArtifactPlace; there?: ArtifactPlace } {
   const art = from.slot !== undefined ? (src.equipped![from.slot] ?? -1) : ((src.backpack ?? [])[from.backpack ?? -1] ?? -1);
   if (art < 0) throw new Refusal("nothing there");
   if (from.slot === SLOT.SPELLBOOK || to.slot === SLOT.SPELLBOOK) throw new Refusal("the spellbook stays where it is");
@@ -194,7 +232,7 @@ export function moveArtifact(artifacts: ArtifactTraits[], src: Hero, from: Artif
     const bag = src.backpack ?? [];
     const at = Math.min(to.backpack ?? bag.length, bag.length - 1);
     if (at !== from.backpack) bag.splice(at, 0, ...bag.splice(from.backpack!, 1));
-    return;
+    return { art: { backpack: at } };
   }
   // HotA's Cannon never goes in the pack: it only changes places with another machine slot's cannon or ballista.
   if (art === CANNON && to.slot === undefined) throw new Refusal("the cannon can't go in the backpack");
@@ -206,8 +244,9 @@ export function moveArtifact(artifacts: ArtifactTraits[], src: Hero, from: Artif
     if (to.slot === undefined) {
       // At the backpack's place picked, else its end.
       const bag = (dst.backpack ??= []);
-      bag.splice(Math.min(to.backpack ?? bag.length, bag.length), 0, art);
-      return;
+      const at = Math.min(to.backpack ?? bag.length, bag.length);
+      bag.splice(at, 0, art);
+      return { art: { backpack: at } };
     }
     if (dst.equipped![to.slot] === LOCKED) throw new Refusal("that slot is taken by a combination artifact");
     const there = takeOff(dst, to.slot);
@@ -217,6 +256,7 @@ export function moveArtifact(artifacts: ArtifactTraits[], src: Hero, from: Artif
       else if (!slotsOf(artifacts, there).includes(from.slot) || src.equipped![from.slot] !== -1) throw new Refusal("can't swap those");
       else putOn(artifacts, src, there, from.slot);
     }
+    return { art: { slot: to.slot }, there: there < 0 ? undefined : from.slot === undefined ? { backpack: src.backpack!.length - 1 } : { slot: from.slot } };
   } catch (e) {
     for (const x of saved) {
       x.h.equipped = x.equipped;
@@ -263,10 +303,38 @@ export function equipArtifact(h: Hero, artifacts: ArtifactTraits[], id: number):
 /** Picks up an artifact: worn if a slot is free, else into the backpack. */
 export const SPELL_SCROLL = 1;
 
-/** A Spell Scroll with its spell. */
+/** The places of the hero's Spell Scrolls in the order `Hero.scrolls` lists their spells: worn slots first, then the backpack. */
+function scrollPlaces(h: Hero): ArtifactPlace[] {
+  const out: ArtifactPlace[] = [];
+  (h.equipped ?? []).forEach((a, slot) => a === SPELL_SCROLL && out.push({ slot }));
+  (h.backpack ?? []).forEach((a, backpack) => a === SPELL_SCROLL && out.push({ backpack }));
+  return out;
+}
+
+/** Which of the hero's scrolls is at this place (-1: no scroll there). */
+export function scrollIndex(h: Hero, at: ArtifactPlace): number {
+  return scrollPlaces(h).findIndex((p) => p.slot === at.slot && p.backpack === at.backpack);
+}
+
+/** The spell of the scroll at this place. */
+export function scrollSpell(h: Hero, at: ArtifactPlace): number | undefined {
+  const i = scrollIndex(h, at);
+  return i < 0 ? undefined : h.scrolls?.[i];
+}
+
+/** Takes the spell of the scroll at this place off the hero's list (before the scroll itself goes). */
+function pullScroll(h: Hero, at: ArtifactPlace): number | undefined {
+  const i = scrollIndex(h, at);
+  return i < 0 ? undefined : h.scrolls?.splice(i, 1)[0];
+}
+
+/** A Spell Scroll with its spell, listed where the scroll landed (worn, or the backpack's end). */
 export function giveScroll(h: Hero, artifacts: ArtifactTraits[], spell: number) {
-  (h.scrolls ??= []).push(spell);
+  const worn = [...(h.equipped ?? [])];
   giveArtifact(h, artifacts, SPELL_SCROLL);
+  const slot = (h.equipped ?? []).findIndex((a, i) => a === SPELL_SCROLL && worn[i] !== SPELL_SCROLL);
+  const i = scrollIndex(h, slot >= 0 ? { slot } : { backpack: (h.backpack ?? []).length - 1 });
+  (h.scrolls ??= []).splice(i < 0 ? h.scrolls.length : i, 0, spell);
 }
 
 export function giveArtifact(h: Hero, artifacts: ArtifactTraits[], id: number) {
@@ -410,7 +478,8 @@ export function stackSkillParts(h: Hero, c: CreatureStats): { attack: StackPart[
 /** Spells the hero can cast: the spellbook plus tomes (whole schools) and artifacts granting spells. */
 export function heroSpells(h: Hero, spells: SpellInfo[]): number[] | undefined {
   if (!h.spells) return undefined;
-  const out = new Set(h.spells);
+  // (A book never holds a creature's ability: games begun before the advanced starts asked isBookSpell have Disease in it.)
+  const out = new Set(h.spells.filter(isBookSpell));
   // Titan's Lightning Bolt (57) is special: only Titan's Thunder gives it, never a tome or the Spellbinder's Hat.
   const ordinary = (sp: SpellInfo) => sp.id < 70 && sp.id !== 57;
   for (const b of heroBonuses(h)) {

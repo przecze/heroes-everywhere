@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { MOD_BUILDINGS } from "./modBuildings.ts";
 import { Upstream } from "../../packages/vcmi-data/gen/upstream.ts";
 import { hotaMapIds } from "../../packages/vcmi-data/gen/ids.ts";
 import type { Entries } from "../../packages/vcmi-data/gen/vjson.ts";
@@ -26,6 +27,7 @@ const mod = unpack(find("hota-mod-"), "hota", "*/content/translation/english.jso
 const modEnglish = JSON.parse(readFileSync(resolve(mod, "content/translation/english.json"), "utf8")) as Record<string, string>;
 const KINDS = ["skill", "heroClass", "hero", "spell", "artifact"];
 
+
 for (const [code, word] of LANGS) {
   const pack = unpack(find(`vcmi-${word}-translation`), code, "*/content/config/*/game.json");
   const all = { ...JSON.parse(readFileSync(resolve(pack, `content/config/vcmi-${word}/game.json`), "utf8")), ...JSON.parse(readFileSync(resolve(mod, `content/translation/${word}.json`), "utf8")) } as Record<string, string>;
@@ -39,6 +41,10 @@ for (const [code, word] of LANGS) {
     if (deep && !(deep[2] in out[deep[1]])) out[deep[1]][deep[2]] = v;
     const b = /^building\.(?:core|hota)\.(\w+)(?:\.\1)?\.(\w+)\.name$/.exec(k);
     if (b) (building[b[1]] ??= {})[b[2]] = v;
+    // A HotA sub-mod's building in a classic town (the Conflux's Vault of Ashes: "building.hota.confluxvaultofashes.
+    // conflux.hordePhoenix.name"), under the key the town has it by (ours: horde2, by its id 24).
+    const sm = /^building\.hota\.\w+\.(\w+)\.(\w+)\.name$/.exec(k);
+    if (sm && MOD_BUILDINGS[sm[2]]) (building[sm[1]] ??= {})[MOD_BUILDINGS[sm[2]]] = v;
   }
   // Map objects by their H3 type number: VCMI's object configs say which key is which number.
   const objects: Record<string, string> = {};

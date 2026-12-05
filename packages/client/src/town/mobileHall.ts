@@ -5,14 +5,15 @@
 import { Container, type Texture } from "pixi.js";
 import type { Modals } from "../ui/modals.ts";
 import { contentArea, openPage, pageColumn, scrollList } from "../ui/mobilePage.ts";
-import { type BarState, shopGrid, shopTile, shopTileArt } from "../ui/blocks/shopTiles.ts";
+import { shopGrid, shopTile, shopTileArt } from "../ui/blocks/shopTiles.ts";
 import { type Text } from "../i18n/index.ts";
+import type { Standing } from "../ui/blocks/standing.ts";
 
 export interface HallEntry {
   id: number;
   name: string;
-  /** TPTHBAR's states: 0 built, 1 can be built, 2 not yet, 3 not in this town. */
-  bar: number;
+  /** Built, can be built, not yet, not in this town: the bar's colour. */
+  bar: Standing;
   /** TPTHCHK's mark: 0 built, 1 can't yet, 2 too dear, -1 none. */
   mark: number;
   why: string | null;
@@ -45,12 +46,12 @@ export async function mobileHall(modals: Modals, title: Text, entries: () => Hal
     const content = new Container();
     // Each building in its slot, whatever can be built now (the player: they keep their place).
     for (const [i, e] of entries().entries()) {
-      const tile = shopTile({ label: `hall: ${e.name}`, name: e.name, bar: e.bar as BarState, picture: e.icon, mark: e.mark }, art, k);
+      const tile = shopTile({ label: `hall: ${e.name}`, name: e.name, bar: e.bar, picture: e.icon, mark: e.mark }, art, k);
       tile.position.set((i % cols) * (tileW + gapX), Math.floor(i / cols) * (tileH + gapY));
       // (The reason one can't be built only once its tile is opened: the red bar already says it can't; The owner, 2026-10-26 22:14.)
       tile.eventMode = "static";
       tile.on("rightdown", (ev) => info?.(e));
-      if (e.bar !== 0) {
+      if (e.bar !== "have") {
         // One-handed: a slot of the page's grid, which stays where it is (touchcheck's handGrid).
         (tile as Container & { handGrid?: boolean }).handGrid = true;
         tile.cursor = "pointer";

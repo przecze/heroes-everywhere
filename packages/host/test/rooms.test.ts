@@ -1,7 +1,8 @@
 // The multiplayer host's rooms, driven as two (or three) browsers would: joining, rejoining
 // mid-battle, after a restart, what each is sent, and what a room member may not do.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -488,7 +489,7 @@ test("cheat codes are off in a multiplayer game", async () => {
   assert.match(t.a.errors().at(-1) ?? "", /Cheats are off/);
 });
 
-test("rooms left behind are cleared: a waiting room after an hour, a finished game after a day, any after a month; not while anyone is in", async () => {
+test("rooms left behind are cleared: a waiting room after an hour, a finished game after a day, any after a month; not while anyone is in; played games kept on disk", async () => {
   const time = manualTime();
   const dir = mkdtempSync(join(tmpdir(), "rooms-"));
   const rooms = new Rooms({ data, loadMap, dir, code: () => `C${++codes}`, time, seed: () => 7, rate: null });
@@ -517,11 +518,20 @@ test("rooms left behind are cleared: a waiting room after an hour, a finished ga
   assert.ok(!rooms.rooms.has(waiting.id) && rooms.rooms.has(stays.id), "the empty waiting room went, the one with Ann in it stays");
   assert.ok(!existsSync(join(dir, `${waiting.id}.json`)), "and its save");
   await time.advance(KEEP_MS.finished);
+  rooms.save(rooms.rooms.get(finished.id)!);
   assert.equal(rooms.sweep(), 1);
   assert.ok(!rooms.rooms.has(finished.id) && rooms.rooms.has(playing.id));
+  assert.ok(!existsSync(join(dir, `${finished.id}.json`)), "off the host's list");
+  assert.ok(existsSync(join(dir, "kept/finished", `${finished.id}.json`)), "the finished game kept on disk");
+  rooms.save(rooms.rooms.get(playing.id)!);
   await time.advance(KEEP_MS.any);
   assert.equal(rooms.sweep(), 1);
   assert.ok(!rooms.rooms.has(playing.id) && rooms.rooms.has(stays.id));
+  assert.ok(existsSync(join(dir, "kept/dropped", `${playing.id}.json`)), "an abandoned game kept too");
+  // A restart doesn't bring the kept games back as rooms.
+  const again = new Rooms({ data, loadMap, dir, code: () => `D${++codes}`, time, seed: () => 7, rate: null });
+  await again.restore();
+  assert.ok(!again.rooms.has(finished.id) && !again.rooms.has(playing.id));
 });
 
 test("host restart mid-game: the saves carry the game on (days, turns, chat); a broken save file doesn't stop the others", async () => {
@@ -566,6 +576,97 @@ test("many rooms at once: 40 games played side by side stay apart", async () => 
   }
   assert.equal(new Set(games.map((g) => g.server)).size, 40);
   console.log(`40 rooms x 3 days: ${ms} ms`);
+});
+
+test("the computer standing in, the room empties and reopens: it plays on at once for the one still away (a page reload)", async () => {
+  const t = await timedPlayers(null, 60_000, "simultaneous");
+  const s = () => t.server.state!;
+  t.rooms.disconnect(t.b.c);
+  await t.time.advance(61_000);
+  assert.equal(s().players[1].controller, "ai");
+  // Ann reloads her page: nobody is there for a moment, and the game stands still.
+  t.rooms.disconnect(t.a.c);
+  assert.equal(s().players[1].controller, "human", "nobody there: the computer doesn't play on alone");
+  assert.deepEqual(t.room.info.away, [1], "who it stood in for is kept");
+  const day = s().day;
+  await t.time.advance(3600_000);
+  assert.equal(s().day, day);
+  const a2 = browser(t.rooms);
+  await t.rooms.message(a2.c, { t: "mpJoin", room: t.id, name: "Ann" });
+  assert.equal(s().players[1].controller, "ai", "Ann is back: Blue is the computer's again, with no second wait");
+  assert.equal(s().players[0].controller, "human");
+  await t.rooms.message(a2.c, { t: "game", msg: { t: "advAct", action: { type: "endTurn" } } });
+  assert.equal(s().day, day + 1, "and the days go on");
+  // Bob back first into an empty room: his colour is his.
+  t.rooms.disconnect(a2.c);
+  const b2 = browser(t.rooms);
+  await t.rooms.message(b2.c, { t: "mpJoin", room: t.id, name: "Bob" });
+  assert.equal(s().players[1].controller, "human");
+  assert.deepEqual(t.room.info.away, []);
+});
+
+test("a way back: the host asks, the other player here agrees, and the game is back at the start of the day; a no leaves it", async () => {
+  const t = await timedPlayers(null, 60_000, "simultaneous");
+  const s = () => t.server.state!;
+  const end = (x: Browser) => t.rooms.message(x.c, { t: "game", msg: { t: "advAct", action: { type: "endTurn" } } });
+  await end(t.a);
+  await end(t.b);
+  const day = s().day;
+  assert.ok(day > 1, "a new day, seen beginning by the host");
+  // Ann plays on (ends her turn), then wants the day back.
+  await end(t.a);
+  const moved = JSON.stringify(s());
+  // Only the host may ask while she is here.
+  await t.rooms.message(t.b.c, { t: "mpBack", to: "day" });
+  assert.match(t.b.errors().at(-1) ?? "", /host/);
+  await t.rooms.message(t.a.c, { t: "mpBack", to: "battle" });
+  assert.match(t.a.errors().at(-1) ?? "", /no battle/);
+  // Bob says no: nothing changes.
+  await t.rooms.message(t.a.c, { t: "mpBack", to: "day" });
+  assert.ok(t.b.inbox.some((m) => m.t === "mpBackAsk" && m.from === "Ann" && m.to === "day" && m.day === day), "Bob is asked");
+  assert.ok(!t.a.inbox.some((m) => m.t === "mpBackAsk"), "Ann is not asked herself");
+  await t.rooms.message(t.b.c, { t: "mpBackAnswer", yes: false });
+  assert.equal(JSON.stringify(s()), moved);
+  assert.ok(!t.a.inbox.some((m) => m.t === "mpBackDone"));
+  // Asked again, Bob agrees: the day starts over for both, and both pages are told to open it afresh.
+  await t.rooms.message(t.a.c, { t: "mpBack", to: "day" });
+  await t.rooms.message(t.b.c, { t: "mpBackAnswer", yes: true });
+  assert.equal(s().day, day);
+  assert.notEqual(JSON.stringify(s()), moved, "Ann's ended turn is taken back");
+  assert.ok(t.a.inbox.some((m) => m.t === "mpBackDone") && t.b.inbox.some((m) => m.t === "mpBackDone"));
+  assert.deepEqual(s().players.slice(0, 2).map((p) => p.controller), ["human", "human"]);
+  await end(t.a);
+  await end(t.b);
+  assert.equal(s().day, day + 1, "and the game goes on from there");
+  // Alone in the room (Bob gone, the computer playing Blue): taken back at once, Blue still the computer's.
+  t.rooms.disconnect(t.b.c);
+  await t.time.advance(61_000);
+  assert.equal(s().players[1].controller, "ai");
+  const next = s().day;
+  await end(t.a);
+  await t.rooms.message(t.a.c, { t: "mpBack", to: "day" });
+  assert.equal(s().players[1].controller, "ai");
+  assert.ok(s().day >= next);
+  assert.equal(t.a.inbox.filter((m) => m.t === "mpBackDone").length, 2);
+});
+
+test("a way back: before the last battle, the heroes stand where they stood and nobody is fighting", async () => {
+  const rooms = setup();
+  const t = await twoPlayers(rooms);
+  const { ha, hb } = await fight(rooms, t);
+  const s = () => t.server.state!;
+  assert.ok(Object.keys(s().battles).length, "the battle is on");
+  const stood = [hb.x + 1, hb.y];
+  await rooms.message(t.a.c, { t: "mpBack", to: "battle" });
+  assert.ok(Object.keys(s().battles).length, "Bob is asked first");
+  await rooms.message(t.b.c, { t: "mpBackAnswer", yes: true });
+  assert.equal(Object.keys(s().battles).length, 0, "no battle any more");
+  const back = s().heroes[ha.id];
+  assert.deepEqual([back.x, back.y], stood, "the attacker stands before the move");
+  assert.ok(t.a.inbox.some((m) => m.t === "mpBackDone" && m.to === "battle"));
+  // (Once: the kept state is used up.)
+  await rooms.message(t.a.c, { t: "mpBack", to: "battle" });
+  assert.match(t.a.errors().at(-1) ?? "", /no battle/);
 });
 
 test("everyone gone: the game and its clock wait; back, the clock goes on and the one still away is waited for", async () => {
@@ -630,6 +731,44 @@ test("played by notification: an absent friend's turn waits for them and they're
   assert.equal(s.day, 2);
   assert.deepEqual(notes.at(-1)?.key, "k-ann", "and Ann is told when it comes back to her");
   assert.deepEqual(phone.errors(), []);
+});
+
+test("a way back, played by notification: the friend away is not asked but told, and told of their turn again", async () => {
+  const time = manualTime();
+  const notes: { key: string; title: string; body: string }[] = [];
+  const rooms = new Rooms({ data, loadMap, code: () => `W${++codes}`, time, goneMs: 60_000, seed: () => 7, rate: null, notify: (key, n) => notes.push({ key, ...n }) });
+  const as = (key: string, name: string) => {
+    const b = browser(rooms);
+    b.c.who = { key, name };
+    return b;
+  };
+  const ann = as("k-ann", "Ann");
+  const bob = as("k-bob", "Bob");
+  await rooms.message(ann.c, { t: "mpCreate", name: "Ann", map: MAP });
+  const id = ann.c.room!.info.id;
+  await rooms.message(bob.c, { t: "mpJoin", room: id, name: "Bob" });
+  await rooms.message(ann.c, { t: "mpMode", turnMode: "sequential", async: true });
+  await rooms.message(ann.c, { t: "mpStart" });
+  const room = rooms.rooms.get(id)!;
+  const s = () => room.server!.state!;
+  const end = (x: Browser) => rooms.message(x.c, { t: "game", msg: { t: "advAct", action: { type: "endTurn" } } });
+  // Day 2 begins with both here (the host sees it begin); Bob goes; Ann plays her turn, and Bob is told it's his.
+  await end(ann);
+  await end(bob);
+  assert.equal(s().day, 2);
+  rooms.disconnect(bob.c);
+  await end(ann);
+  assert.equal(s().current, 1);
+  assert.deepEqual(notes.map((n) => [n.key, n.title]), [["k-bob", "Your turn: day 2"]]);
+  // Ann takes the day back: nobody else is here to ask, so at once; Bob hears of it.
+  await rooms.message(ann.c, { t: "mpBack", to: "day" });
+  assert.deepEqual(ann.errors(), []);
+  assert.equal(s().current, 0, "Ann's turn again");
+  assert.equal(s().players[1].controller, "human", "Bob's colour still waits for him");
+  assert.deepEqual(notes.slice(1).map((n) => [n.key, n.title, n.body]), [["k-bob", "The game was taken back: day 2", `Ann took the game back to the start of day 2. Game ${id}.`]]);
+  // She plays it again: Bob is told of his turn once more (the turn he was told of was taken back).
+  await end(ann);
+  assert.deepEqual(notes.slice(2).map((n) => [n.key, n.title]), [["k-bob", "Your turn: day 2"]]);
 });
 
 test("played by notification: the host away is told when a friend joins, and the first turn's note says the game has begun", async () => {
@@ -788,6 +927,31 @@ test("friends allied: the players are one team, the computer players apart, what
   assert.ok(s.conditions?.contested ?? true);
 });
 
+test("the host sets the teams: each colour as the lobby's team column says, and the game won is said in the room", async () => {
+  const rooms = setup();
+  const a = browser(rooms);
+  const b = browser(rooms);
+  await rooms.message(a.c, { t: "mpCreate", name: "Ann", map: "random:36:3:2:1:5" });
+  const id = a.c.room!.info.id;
+  await rooms.message(b.c, { t: "mpJoin", room: id, name: "Bob" });
+  // Ann and the computer on one team, Bob on his own (the friends aren't all allied).
+  await rooms.message(a.c, { t: "mpTeam", seat: 0, team: 0 });
+  await rooms.message(a.c, { t: "mpTeam", seat: 2, team: 0 });
+  await rooms.message(a.c, { t: "mpTeam", seat: 1, team: 1 });
+  // Only the host's to set.
+  await rooms.message(b.c, { t: "mpTeam", seat: 0, team: 3 });
+  assert.deepEqual(rooms.rooms.get(id)!.info.teams, { 0: 0, 1: 1, 2: 0 });
+  await rooms.message(a.c, { t: "mpStart" });
+  const s = rooms.rooms.get(id)!.server!.state!;
+  assert.equal(s.players[0].team, s.players[2].team, "Ann and the computer are allies");
+  assert.notEqual(s.players[1].team, s.players[0].team, "Bob is on his own");
+  // A game won is said in the room itself, so a page stops going back into it.
+  assert.ok(!rooms.rooms.get(id)!.info.over);
+  s.winner = 0;
+  rooms.broadcastRoom(rooms.rooms.get(id)!);
+  assert.equal(a.inbox.flatMap((m) => (m.t === "mpRoom" ? [m.room] : [])).at(-1)?.over, true);
+});
+
 test("following allies: where a friend looks reaches their allies only, and their battles reach the allies following", async () => {
   const rooms = setup();
   const a = browser(rooms);
@@ -900,4 +1064,28 @@ test("the host's own lines: chat as a key the page says in its language, pings i
   assert.deepEqual(notes.filter((n) => n.key === "k-bob").map((n) => n.title).at(-1), `Twoja tura: dzień ${rooms.rooms.get(id)!.server!.state!.day}`, "Bob's page speaks Polish");
   assert.match(notes.filter((n) => n.key === "k-bob").at(-1)!.body, /Twój ruch w grze/);
   assert.deepEqual([...ann.errors(), ...bob.errors()], []);
+});
+
+test("every multiplayer game is recorded day by day, in a timeline's shape, with the players' names, and the record outlives the room", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rooms-"));
+  const rooms = setup(dir);
+  const t = await twoPlayers(rooms);
+  const rec = join(dir, "records", `room-${t.id}`);
+  const index = () => JSON.parse(readFileSync(join(rec, "index.json"), "utf8")) as { game: { seats: { name: string; color: number }[]; day: number; over?: boolean; multiplayer: boolean }; points: { id: string; day: number; kind: string; whole: boolean }[] };
+  assert.deepEqual(index().points.map((p) => [p.kind, p.day]), [["start", 1]]);
+  assert.deepEqual(index().game.seats.map((s) => s.name), ["Ann", "Bob"]);
+  for (let i = 0; i < 4 && t.server.state!.day < 2; i++) {
+    await rooms.message(t.a.c, { t: "game", msg: { t: "advAct", action: { type: "endTurn" } } });
+    await rooms.message(t.b.c, { t: "game", msg: { t: "advAct", action: { type: "endTurn" } } });
+  }
+  assert.equal(t.server.state!.day, 2);
+  assert.deepEqual(index().points.map((p) => [p.kind, p.day]), [["start", 1], ["day", 2]]);
+  const day2 = JSON.parse(gunzipSync(readFileSync(join(rec, "d2.gz"))).toString("utf8")) as AdventureState;
+  assert.equal(day2.day, 2, "a whole state, as a timeline's whole point");
+  t.server.state!.winner = 0;
+  rooms.save(t.room);
+  assert.deepEqual(index().points.at(-1)!.kind, "end");
+  assert.equal(index().game.over, true);
+  rooms.drop(t.room);
+  assert.ok(existsSync(join(rec, "index.json")), "the record stays when the room goes");
 });

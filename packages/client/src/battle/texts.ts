@@ -1,5 +1,6 @@
 // The battle console's words: the log's lines in the game files' words (GENRLTXT, the packs in other languages),
 // the line while nothing is pointed at, a stack described, why a spell can't be cast.
+import { sideName } from "./sideName.ts";
 import type { BattleView } from "./view.ts";
 import { settings } from "../settings.ts";
 import { attackOf, defenseOf, hpOf, speedOf, type SpellInfo, magicBlock, HOTA_ARTIFACTS, type BattleState, type Unit, activeUnit, stats, type WallPart, controlSide, actsByItself, type LogEntry, logText, lineOf, stackName } from "@heroes/core";
@@ -81,7 +82,7 @@ export class BattleTexts {
     const handed = this.v.auto && !!this.v.myActive() && this.v.leftToPlayer(u);
     if (handed && !this.v.casting && u.machine !== "catapult" && u.machine !== "tent") return fmt`${tr("Round %1", s.round)} · ${tr("Auto combat leaves the %1 to you", stackName(s, u))}\n${this.logLine(s.log[s.log.length - 1])}`;
     if (this.v.auto && !handed) return fmt`${tr("Round %1", s.round)} · ${tr("Auto combat: %1", stackName(s, u))}\n${screenSize.touch ? this.logLine(s.log[s.log.length - 1]) : tr("Click the field or press A to take over.")}`;
-    const whose = this.v.mine(controlSide(u)) && !actsByItself(s, u) ? tr("Your turn") : tr("%1 is thinking", s.sides[controlSide(u)].name);
+    const whose = this.v.mine(controlSide(u)) && !actsByItself(s, u) ? tr("Your turn") : tr("%1 is thinking", sideName(s, controlSide(u)));
     if (u.machine === "catapult" && this.v.mine(controlSide(u)) && !actsByItself(s, u)) return fmt`${tr("Round %1", s.round)} · ${whose}: ${tr("Catapult")}\n${screenSize.touch ? tr("Tap the wall, tower or gate to aim at.") : tr("Click the wall, tower or gate to aim at.")}`;
     if (u.machine === "tent" && this.v.mine(controlSide(u))) return fmt`${tr("Round %1", s.round)} · ${whose}: ${tr("First Aid Tent")}\n${screenSize.touch ? tr("Tap a wounded stack to heal it.") : tr("Click a wounded stack to heal it.")}`;
     return fmt`${tr("Round %1", s.round)} · ${whose}: ${said(stackName(s, u))}\n${this.logLine(s.log[s.log.length - 1])}`;

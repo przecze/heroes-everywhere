@@ -1,7 +1,8 @@
 // The Thieves' Guild: how the players rank against each other. A town's guild tells more the
 // more taverns you own; a Den of Thieves tells everything. After VCMI's obtainPlayersStats.
 import { wornArtifacts } from "./artifacts.ts";
-import { B, townIncome } from "./town.ts";
+import { townIncome } from "./town.ts";
+import { B } from "./buildings.ts";
 import { extraGuildLevels } from "./townSpecials.ts";
 import type { AdventureState, Hero } from "./types.ts";
 import type { World } from "./world.ts";

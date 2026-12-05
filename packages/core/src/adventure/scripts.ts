@@ -3,14 +3,17 @@
 // questions, rewards, quests, conditions on the game and the map's own variables.
 import { withLearning } from "../specialty.ts";
 import type { HotaAction, HotaCond, HotaExpr, HotaImage, HotaScripts } from "@heroes/formats";
-import { SKILLS, learnSkill, skillLevel } from "../skills.ts";
+import { SKILLS, skillLevel } from "../skills.ts";
 import { randInt } from "../rng.ts";
 import { giveArtifact, giveScroll, takeArtifact } from "./artifacts.ts";
-import { fight, gainExperience } from "./combat.ts";
-import { FACTIONS } from "./create.ts";
+import { fight, gainExperience, gainSkill } from "./combat.ts";
+import { FACTIONS } from "./heroFactory.ts";
 import { type Quest, activeQuest, questStepDone } from "./quests.ts";
-import { type AdventureEvent, addToArmy } from "./rules.ts";
-import { addToStacks, buildingsFromBits, garrisonHero, townInfo, upperArmy, visitingHero } from "./town.ts";
+import type { AdventureEvent } from "./rules.ts";
+import { offerCreatures, placeStack } from "./offer.ts";
+import { buildingsFromBits, garrisonHero, upperArmy } from "./town.ts";
+import { ownVisitor } from "./armies.ts";
+import { townInfo } from "./buildings.ts";
 import type { AdventureState, AdvObject, Component, Hero } from "./types.ts";
 import type { World } from "./world.ts";
 
@@ -294,11 +297,21 @@ function questHint(c: Ctx, text: string, log: boolean) {
   if (log && !o.visitors?.includes(c.player)) (o.visitors ??= []).push(c.player);
 }
 
-/** The army a reward goes to: the hero's, else (a town's event) the town's upper row. */
+/**
+ * The army a reward goes to: the hero's (offer.ts: they join, or wait in the garrison window), else (a town's event)
+ * the town's upper row, else the hero visiting it. False: a town with no room and nobody there to make some.
+ */
 function giveCreatures(c: Ctx, creature: number, n: number): boolean {
-  if (c.hero) return addToArmy(c.hero, creature, n);
-  if (c.town?.town) return addToStacks(upperArmy(c.s, c.town), creature, n);
-  return false;
+  if (c.hero) {
+    offerCreatures(c.s, c.w, c.hero, creature, n);
+    return true;
+  }
+  if (!c.town?.town) return false;
+  if (placeStack(upperArmy(c.s, c.town), creature, n)) return true;
+  const visitor = ownVisitor(c.s, c.w, c.town);
+  if (!visitor) return false;
+  offerCreatures(c.s, c.w, visitor, creature, n);
+  return true;
 }
 
 function takeCreatures(c: Ctx, creature: number, n: number) {
@@ -415,7 +428,7 @@ function act(c: Ctx, a: HotaAction, path: Step[]) {
     }
     case "secondarySkill":
       if (!h) return;
-      learnSkill(h, a.skill, a.level);
+      s.log.push(...gainSkill(s, w, h, a.skill, a.level));
       return gave(c, { kind: "skill", id: a.skill, level: Math.max(1, Math.min(3, a.level)) }, a.show);
     case "morale":
     case "luck":
@@ -536,7 +549,7 @@ export const scriptOff = (s: AdventureState, key: string) => !!s.scripts?.off.in
 /** A town event's script, at the start of the owner's day: about the hero in the town, if any. */
 export function runTownScript(s: AdventureState, w: World, o: AdvObject, id: number): AdventureEvent[] {
   if (scriptOff(s, `town:${o.id}:${id}`)) return [];
-  const hero = visitingHero(s, w, o) ?? garrisonHero(s, o);
+  const hero = ownVisitor(s, w, o) ?? garrisonHero(s, o);
   return runScript(s, w, "town", id, o.owner, { hero, town: o });
 }
 

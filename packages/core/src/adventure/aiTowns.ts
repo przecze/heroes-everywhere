@@ -6,13 +6,13 @@ import { offers } from "./townSpecials.ts";
 import { TOWNS } from "../townData.ts";
 import { artifactOffer, marketCount, tradeRate } from "./market.ts";
 import { allied, cannotHire, heroesOf, mapHeroesOf } from "./rules.ts";
-import { B, SHORT_OF_RESOURCES, affordableCount, buildingCost, buildableButForCost, cannotBuild, dwellingId, dwellingLevel, levelCount, meets, townIncome, recruitOffers, townInfo, townUpgrade, upperArmy, visitingHero } from "./town.ts";
+import { B, SHORT_OF_RESOURCES, affordableCount, buildingCost, buildableButForCost, cannotBuild, dwellingId, dwellingLevel, levelCount, fullRequirement, meets, townIncome, recruitOffers, townInfo, townUpgrade, upperArmy, visitingHero } from "./town.ts";
 import { type Requirement } from "../townData.ts";
 import { blackMarketStock, cannotLearnSkill, universityCost, universityOffer } from "./trades.ts";
 import { type AdventureState, type AdvObject, type ArmySlot } from "./types.ts";
 import { type World } from "./world.ts";
 import { personalOrder, traitsOf } from "./aiPersonality.ts";
-import { act } from "./ai.ts";
+import { act } from "./aiAct.ts";
 import { army, inReach, power } from "./aiThreat.ts";
 import { aiEnv } from "./aiValues.ts";
 import { SERVICE_RESERVE, artifactWorth, junkStacks, skillWorth, transformable } from "./aiWorth.ts";
@@ -40,9 +40,11 @@ function stepTo(o: AdvObject, id: number, depth = 0): number | undefined {
   if (!b || t.built.includes(id) || t.forbidden?.includes(id) || depth > 8) return undefined;
   if (b.upgrades !== null && !t.built.includes(b.upgrades)) return stepTo(o, b.upgrades, depth + 1);
   const built = new Set(t.built);
-  if (meets(b.requires, built)) return id;
+  // What it needs through what stands too (a map's dwelling without its Fort: the next dwelling waits for the Fort).
+  const needs = fullRequirement(townInfo(o), id);
+  if (meets(needs, built)) return id;
   const missing = (r: Requirement | null): number[] => (r === null || meets(r, built) ? [] : typeof r === "number" ? [r] : r[0] === "any" ? missing(r[1] as Requirement) : r[0] === "none" ? [] : (r.slice(1) as Requirement[]).flatMap(missing));
-  for (const r of missing(b.requires)) {
+  for (const r of missing(needs)) {
     const x = stepTo(o, r, depth + 1);
     if (x !== undefined) return x;
   }
@@ -168,7 +170,7 @@ const WANTED_SPELLS = new Set<number>([SPELL.TOWN_PORTAL, SPELL.DIMENSION_DOOR, 
  * troops into Skeletons, buys a good artifact from the merchants; the Portal of Summoning's creatures
  * are recruited; and with plenty to spare, spell research swaps a dull guild spell for a wanted one.
  */
-function townServices(s: AdventureState, w: World, player: number, o: AdvObject) {
+export function townServices(s: AdventureState, w: World, player: number, o: AdvObject) {
   const res = s.players[player].resources;
   const gold = () => res[6] - SERVICE_RESERVE;
   const v = visitingHero(s, w, o);

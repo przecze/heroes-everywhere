@@ -1,7 +1,7 @@
 // Hero specialties from the generated table (no game files needed).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type AdvObject, type CreatureStats, stackSkills, CREATURE_INFO, doubleClone, enchantSpecialty, healSpecialtyPercent, SKILLS, moveCost, stepCost, stepPrice, spellDurationSpecialty, type Hero, TOWNS, type World, blessSpecialtyPercent, creatureBonus, creatureSpecialtyPercent, dwellingId, schoolDamageSpecialty, spellSpecialtyPercent, specialUpgradeOf, specialtyValue, spellDamageSpecialty, townUpgradeCost, townUpgradeOf } from "../src/index.ts";
+import { type AdvObject, type CreatureStats, stackSkills, CREATURE_INFO, doubleClone, enchantSpecialty, healSpecialtyPercent, SKILLS, moveCost, stepCost, stepPrice, spellDurationSpecialty, type Hero, TOWNS, type World, blessSpecialtyPercent, creatureBonus, creatureSpecialtyPercent, dwellingId, schoolDamageSpecialty, spellSpecialtyPercent, specialUpgradeOf, specialtyValue, spellDamageSpecialty, townUpgradeCost, townUpgradeOf, fieldUpgrade, upgradeSpecial, type AdventureState, HOTA_CREATURES } from "../src/index.ts";
 
 test("level-grown specialties: sea movement +75 a level, sight +1 every 6 levels", () => {
   assert.equal(specialtyValue({ type: 3, level: 1 }, "MOVEMENT", "heroMovementSea"), 75);
@@ -24,6 +24,7 @@ test("upgrades in town: with the upgraded dwelling, at the full difference in pr
   // A creature table with the real keys, every creature costing 10 gold a level.
   const creatures: { id: number; key: string; plural: string; level: number; cost: number[] }[] = [];
   for (const [id, c] of Object.entries(CREATURE_INFO)) creatures[Number(id)] = { id: Number(id), key: c.key, plural: c.key, level: c.level, cost: [0, 0, 0, 0, 0, 0, 10 * (c.level + 1)] };
+  for (const c of HOTA_CREATURES) creatures[c.id] ??= { id: c.id, key: c.key, plural: c.key, level: c.level, cost: [0, 0, 0, 0, 0, 0, 10 * (c.level + 1)] };
   const w = { creatures } as unknown as World;
   const castle = TOWNS.findIndex((t) => t?.faction === "castle");
   const [archer, marksman] = TOWNS[castle].creatures[1];
@@ -37,6 +38,24 @@ test("upgrades in town: with the upgraded dwelling, at the full difference in pr
   assert.equal(townUpgradeOf(w, town, archer, gelu), sharpshooter, "Gelu's special upgrade comes first");
   assert.equal(specialUpgradeOf(w, marksman, gelu), sharpshooter);
   assert.equal(specialUpgradeOf(w, archer, { type: 0 } as unknown as Hero), undefined);
+  // Out in the field (no town, no Hill Fort): Gelu's whole point (2026-11-06), at the town's price.
+  const field = { ...gelu, id: 0, owner: 0, army: [{ creature: archer, count: 5 }, null] } as unknown as Hero;
+  const s = { players: [{ resources: [0, 0, 0, 0, 0, 0, 1000] }], log: [] } as unknown as AdventureState;
+  assert.deepEqual(fieldUpgrade(w, field, 0)?.cost, townUpgradeCost(w, archer, sharpshooter, 5));
+  upgradeSpecial(s, w, field, 0);
+  assert.equal(field.army[0]!.creature, sharpshooter);
+  assert.equal(s.players[0].resources[6], 1000 - townUpgradeCost(w, archer, sharpshooter, 5)[6]);
+  assert.equal(fieldUpgrade(w, { ...field, type: 0 } as unknown as Hero, 0), null, "no specialty, no field upgrade");
+  // Every SPECIAL_UPGRADE specialist anywhere (VCMI's CGameInfoCallback::fillUpgradeInfo asks the hero's own wherever
+  // it stands): Dracon's Enchanters, Gelu's Sharpshooters, Bidley's Sea Dogs (HotA), from each of their creatures.
+  const key = (k: string) => creatures.find((c) => c?.key === k)!.id;
+  const specialists: [number, string[], string][] = [
+    [147, ["monk", "zealot", "mage", "archMage"], "enchanter"],
+    [148, ["archer", "marksman", "woodElf", "grandElf"], "sharpshooter"],
+    [172, ["pirate", "corsair"], "seadog"],
+  ];
+  for (const [type, from, to] of specialists)
+    for (const k of from) assert.equal(fieldUpgrade(w, { type, level: 1, army: [{ creature: key(k), count: 1 }] } as unknown as Hero, 0)?.to, key(to), `${k} to ${to}`);
 });
 
 test("HotA's Coronius: Slayer +20/16/12/8 by the creature's tier", () => {
@@ -78,6 +97,21 @@ test("HotA terrain: Pathfinding, Wayfarer's Boots and Ergon on swamp", () => {
   assert.equal(step(hero({ equipped: boots })), 100, "the boots: 100 on any terrain");
   assert.equal(step(hero({ type: 205, level: 1 })), 165, "Ergon: 10 points off");
   assert.equal(step(hero({ type: 205, level: 1, skills: [[SKILLS.indexOf("pathfinding"), 3]] } as unknown as Partial<Hero>)), 90, "Ergon at Expert Pathfinding: 90 on swamp");
+});
+
+test("HotA Pathfinding lowers plain land too, not water (heroes.thelazy.net Pathfinding, Ergon)", () => {
+  const at = (terrain: number) => ({ tile: () => ({ terrain, road: 0 }), creatures: [] }) as unknown as World;
+  const hero = (extra: Partial<Hero>) => ({ army: [], skills: [], equipped: [], ...extra }) as unknown as Hero;
+  const pf = (level: number) => ({ skills: [[SKILLS.indexOf("pathfinding"), level]] }) as unknown as Partial<Hero>;
+  const step = (terrain: number, h: Hero) => stepCost(at(terrain), h, { x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 });
+  const grass = 2;
+  const rough = 5;
+  const water = 8;
+  assert.equal(step(grass, hero({})), 100);
+  assert.deepEqual([1, 2, 3].map((l) => step(grass, hero(pf(l)))), [95, 90, 85], "grass 95 / 90 / 85%");
+  assert.deepEqual([1, 2, 3].map((l) => step(rough, hero(pf(l)))), [100, 90, 85], "rough 100 / 90 / 85%");
+  assert.equal(step(water, hero(pf(3))), 100, "no Pathfinding at sea");
+  assert.equal(step(grass, hero({ type: 205, level: 1, ...pf(3) })), 75, "Ergon at Expert: 75 on any other terrain");
 });
 
 test("HotA specialties, as HotA's own hero texts give them", () => {

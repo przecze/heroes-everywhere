@@ -151,12 +151,13 @@ export const TREASURES: Treasure[] = [
   { id: 63, value: 8000, rarity: 50, guarded: true }, // pyramid
 ];
 
-/** A Pandora's Box of creatures worth about this much: how many (VCMI's creatureToCount: rounded to 2, 5 or 10 as they grow). */
+/** A Pandora's Box (or Seer's Hut) of creatures worth about this much: how many (VCMI's creatureToCount: rounded to 2, 5 or
+ *  10 as they grow), at most 150 in HotA (heroes.thelazy.net Seer's Hut, "Creature reward calculation"). */
 export const PANDORA_CREATURE_VALUES = [5000, 7000, 9000, 12000, 16000, 21000, 27000];
 export function pandoraCount(level: number, aiValue: number): number {
   if (!aiValue) return 0;
   const n = Math.floor(PANDORA_CREATURE_VALUES[Math.min(level, PANDORA_CREATURE_VALUES.length) - 1] / aiValue);
-  return n < 1 ? 0 : n <= 5 ? n : n <= 12 ? Math.ceil(n / 2) * 2 : n <= 50 ? Math.round(n / 5) * 5 : Math.round(n / 10) * 10;
+  return n < 1 ? 0 : n <= 5 ? n : n <= 12 ? Math.ceil(n / 2) * 2 : n <= 50 ? Math.round(n / 5) * 5 : Math.min(150, Math.round(n / 10) * 10);
 }
 
 /** Mines' values (for their guards): wood, mercury, ore, sulfur, crystal, gems, gold. */

@@ -5,8 +5,11 @@
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { loadImage } from "../assets.ts";
 import { WHITE, YELLOW } from "../text.ts";
+import { ListView, wheelSteps } from "./blocks/listView.ts";
 import { rowSwipe } from "./blocks/rowSwipe.ts";
-import { DefButton, label, loadImagePlayer } from "./kit.ts";
+import { scrollBar } from "./blocks/scrollBar.ts";
+import { DefButton, label } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { said, type Text } from "../i18n/index.ts";
 
@@ -16,6 +19,10 @@ export interface ObjectListOptions {
   items: string[];
   /** Shown centred under the title (the Castle Gate's building icon). */
   picture?: Texture | null;
+  /** Rows listed but not to be gone to now, in yellow (HotA's Town Portal: a town with a hero in its gate). */
+  closed?: boolean[];
+  /** A row picked (HotA's Town Portal lights the town on the minimap). */
+  onChoose?: (row: number) => void;
 }
 
 const ROWS = 9;
@@ -35,24 +42,32 @@ export async function objectListWindow(modals: Modals, player: number, o: Object
   win.addChild(descr);
   const rows = new Container();
   win.addChild(rows);
-  let selected = o.items.length ? 0 : -1;
-  let top = 0;
+  // (Which row is first and which is picked, the keys and the wheel: blocks/listView.ts, as the other lists.)
+  const open = (i: number) => i >= 0 && !o.closed?.[i];
+  const first = o.items.findIndex((_, i) => open(i));
+  const v = new ListView(ROWS, () => o.items.length, o.items.length ? Math.max(0, first) : -1);
+  const wheel = wheelSteps();
   return new Promise((resolve) => {
     let close = () => {};
     const done = (v: number) => (close(), resolve(v));
     let lastTap = { row: -1, at: 0 };
+    /** The slider's knob follows the rows (set once the slider is up). */
+    let moved = () => {};
     const draw = () => {
       rows.removeChildren().forEach((c) => c.destroy({ children: true }));
-      top = Math.max(0, Math.min(top, o.items.length - ROWS));
-      for (let i = 0; i < ROWS && top + i < o.items.length; i++) {
-        const index = top + i;
+      v.clamp();
+      moved();
+      // (OK greyed on a closed row.)
+      ok.disabled = !open(v.chosen);
+      for (let i = 0; i < ROWS && v.top + i < o.items.length; i++) {
+        const index = v.top + i;
         const row = new Container();
         row.position.set(LIST.x, LIST.y + i * ROW_H);
         const w = frame?.width ?? 256;
         const h = frame?.height ?? 22;
         row.addChild(new Graphics().rect(0, 0, w, h).fill({ color: 0, alpha: 0.001 }));
-        if (index === selected && frame) row.addChild(new Sprite(frame));
-        const t = label(said(o.items[index]), "smalfont", WHITE).centreOn(Math.floor(w / 2), Math.floor(h / 2));
+        if (index === v.chosen && frame) row.addChild(new Sprite(frame));
+        const t = label(said(o.items[index]), "smalfont", open(index) ? WHITE : YELLOW).centreOn(Math.floor(w / 2), Math.floor(h / 2));
         t.fit(w - 8);
         row.addChild(t);
         row.eventMode = "static";
@@ -60,39 +75,46 @@ export async function objectListWindow(modals: Modals, player: number, o: Object
         row.on("pointertap", () => {
           if (swipe.moved()) return;
           const now = performance.now();
-          if (lastTap.row === index && now - lastTap.at < 400) return done(index);
+          if (lastTap.row === index && now - lastTap.at < 400 && open(index)) return done(index);
           lastTap = { row: index, at: now };
-          selected = index;
+          v.choose(index);
+          o.onChoose?.(index);
           draw();
         });
         rows.addChild(row);
       }
     };
-    const move = (d: number) => {
-      if (!o.items.length) return;
-      selected = Math.max(0, Math.min(o.items.length - 1, selected + d));
-      if (selected < top) top = selected;
-      if (selected >= top + ROWS) top = selected - ROWS + 1;
-      draw();
-    };
     // A finger drags the rows (more than nine places: Town Portal late in a game).
-    const swipe = rowSwipe(rows, ROW_H, () => top, (t) => ((top = t), draw()));
-    draw();
-    win.eventMode = "static";
-    win.on("wheel", (e) => ((top += e.deltaY > 0 ? 1 : -1), draw()));
+    const swipe = rowSwipe(rows, ROW_H, () => v.top, (t) => v.scrollTo(t) && draw());
+    // (OK and Cancel first: the rows grey OK as they're drawn.)
     const ok = new DefButton("iokay.def", 15, 402, player);
-    ok.onClick = () => selected >= 0 && done(selected);
+    ok.onClick = () => open(v.chosen) && done(v.chosen);
     const cancel = new DefButton("icancel.def", 228, 402, player);
     cancel.onClick = () => done(-1);
+    draw();
+    if (v.chosen >= 0) o.onChoose?.(v.chosen);
+    // The brown slider in the picture's dark strip right of the rows (VCMI's CListBox: 262, -32 from the list, 256
+    // long), in rows: its arrows step one, its knob and track go anywhere.
+    void scrollBar(
+      {
+        range: () => Math.max(0, o.items.length - ROWS),
+        offset: () => -v.top,
+        scrollTo: (to) => v.scrollTo(Math.round(-to)) && draw(),
+        follow: (f) => ((moved = f), f()),
+      },
+      256,
+      1,
+      1,
+      true,
+    ).then((bar) => bar && win.addChild(Object.assign(bar, { x: LIST.x + 262, y: LIST.y - 32 })));
+    win.eventMode = "static";
+    win.on("wheel", (e) => v.scrollBy(wheel(e)) && draw());
     win.addChild(ok, cancel);
     close = modals.show(win, {
       onKey: (k) => {
         if (k === "Enter") ok.onClick();
         else if (k === "Escape") cancel.onClick();
-        else if (k === "ArrowUp") move(-1);
-        else if (k === "ArrowDown") move(1);
-        else if (k === "PageUp") move(-ROWS);
-        else if (k === "PageDown") move(ROWS);
+        else if (v.key(k)) (o.onChoose?.(v.chosen), draw());
         return true;
       },
     });

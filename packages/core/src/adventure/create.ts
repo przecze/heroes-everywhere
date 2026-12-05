@@ -1,5 +1,6 @@
 import { GAME_LINE_FILES, type GameLineFile, setGameLines } from "../gameLines.ts";
-import { type H3Map, type HeroCustom, type HotaPreset, type ObjectTemplate, decodeText, parseObjectsTxt, parseTxt } from "@heroes/formats";
+import { turnSeats } from "./rules.ts";
+import { type H3Map, type HotaPreset, type ObjectTemplate, decodeText, parseObjectsTxt, parseTxt } from "@heroes/formats";
 import { parseRandomMapName } from "./rmg.ts";
 import { type RuleOverrides, addNoHotaBans, isHotaCreature, HOTA_FACTION_LIST, startFactionMask } from "./gameRules.ts";
 import { type RmgTemplate, parseRmgBundle, parseRmgTxt } from "./rmgTemplates.ts";
@@ -12,16 +13,16 @@ import { applyStart } from "./starts.ts";
 import { handicapped } from "./handicap.ts";
 import { type Personality, startPersonality } from "./aiPersonality.ts";
 import { type CreatureStats, isRecruitable, parseCreatures } from "../creatures.ts";
-import { HERO_CLASSES, HERO_INFO, WATER_HEROES, heroArmySizes, mapPortrait } from "../heroData.ts";
+import { HERO_INFO, WATER_HEROES, heroArmySizes } from "../heroData.ts";
 import { HOTA_CREATURES } from "../hotaData.ts";
-import { SKILLS, skillId } from "../skills.ts";
 import { type SpellInfo, parseSpells } from "../spells.ts";
 import { HERO_SPELLS } from "../heroSpells.ts";
-import { SPELL_ART } from "../spellArt.ts";
 import { maxMana, stockGuild } from "./magic.ts";
-import { HOTA_ARTIFACTS, MACHINE_CREATURE, MACHINE_SLOT, SLOT, SPELLBOOK_ARTIFACT, equipArtifact, giveArtifact, initEquipment, randomArtifactPool } from "./artifacts.ts";
+import { COMBOS, HOTA_ARTIFACTS, giveArtifact, initEquipment, randomArtifactPool } from "./artifacts.ts";
 import { ARTIFACT_INFO } from "../artifactData.ts";
 import { importVars } from "./scripts.ts";
+import { FACTIONS, PLAYER_NAMES, boatIfAtSea, customizeHero, heroArmy, makeHero, pickTavernHero, randomHeroOf, rollAggression, startingKit, startingSkills, tavernArmy, tavernOffer, pick, trimTavern } from "./heroFactory.ts";
+export { FACTIONS, PLAYER_NAMES, boatIfAtSea, customizeHero, heroArmy, heroFor, heroStartingSpells, heroesInUse, makeHero, newTavernWeek, pickTavernHero, randomHeroOf, rollAggression, startingKit, startingSkills, tavernArmy, tavernHired, tavernOffer, tavernReturn } from "./heroFactory.ts";
 import { type CampaignStart, YOG_WIZARD, applyCampaignBonus, campaignClassText, carriedFor, heroFromCarried, parseCampaignRef } from "./campaign.ts";
 
 /** Campaign special cases' heroes and artifact: Mutare, Mutare Drake, Yog as Birth of a Barbarian's Wizard (Solmyr's slot), the Angelic Alliance. */
@@ -30,22 +31,21 @@ const MUTARE_DRAKE = 153;
 const ANGELIC_ALLIANCE = 129;
 import { DWELLINGS } from "../dwellingData.ts";
 import { TOWNS } from "../townData.ts";
-import { type HasRng, randInt } from "../rng.ts";
+import { randInt } from "../rng.ts";
+import { treeKindRoll } from "./rewardable.ts";
 import { startDay } from "./movement.ts";
 import { catchUpLevels } from "./combat.ts";
-import { type AdvObject, type AdventureState, type ArmySlot, type Hero, Obj, type Player, type TavernSlot } from "./types.ts";
+import { type AdvObject, type AdventureState, type Hero, Obj, type Player } from "./types.ts";
 import { World, maskTiles, revealOwned, visitOffset } from "./world.ts";
 import { resolveConditions } from "./conditions.ts";
-import { levelCount, type TownTexts, initialTown, parseTownTexts, weeklyGrowth } from "./town.ts";
-
-export const FACTIONS = ["castle", "rampart", "tower", "inferno", "necropolis", "dungeon", "stronghold", "fortress", "conflux", "cove", "factory", "bulwark"];
+import { levelCount, type TownTexts, initialTown, parseTownTexts, weeklyGrowth, SPECIAL_DWELLING_CREATURES } from "./town.ts";
 
 /** Normal difficulty: wood, mercury, ore, sulfur, crystal, gems, gold. */
 /**
  * Starting resources by difficulty (Easy, Normal, Hard, Expert, Impossible), for humans and for
  * the AI (VCMI's difficulty.json: wood, mercury, ore, sulfur, crystal, gems, gold).
  */
-const START_HUMAN = [
+export const START_HUMAN = [
   [30, 15, 30, 15, 15, 15, 30000],
   [20, 10, 20, 10, 10, 10, 20000],
   [15, 7, 15, 7, 7, 7, 15000],
@@ -65,6 +65,8 @@ export const DIFFICULTY_RATING = [80, 100, 130, 160, 200];
 
 // Default guard sizes when the map leaves them random (by creature level).
 const MONSTER_AMOUNT: [number, number][] = [[0, 0], [20, 50], [16, 30], [12, 25], [10, 20], [8, 16], [6, 12], [3, 6]];
+/** The range a stack of this creature is drawn from when the map leaves its count random: the creature's own (CRTRAITS, the HotA mod's advMapAmount), by its level for one without. */
+export const mapStackRange = (c: { mapStack?: [number, number]; level?: number } | undefined): [number, number] => c?.mapStack ?? MONSTER_AMOUNT[Math.min(7, c?.level || 1)];
 
 export interface GameData {
   creatures: CreatureStats[];
@@ -117,16 +119,6 @@ export interface AdventureSetup {
 }
 
 /** A faction's own resource (its level 7 creature's): wood and ore, or one rare resource. */
-// Aggression per map disposition: compliant, friendly, aggressive, hostile, savage (VCMI's initObj).
-const AGGRESSION: [number, number][] = [[-4, -4], [1, 7], [1, 10], [4, 10], [10, 10]];
-
-/** A monster's aggression: the HotA map's own, else rolled by its disposition. */
-export function rollAggression(s: HasRng, data: Record<string, unknown>): number {
-  if (data.aggression !== undefined) return Number(data.aggression);
-  const [lo, hi] = AGGRESSION[Math.min(4, Math.max(0, Number(data.character ?? 2)))];
-  return randInt(s, lo, hi);
-}
-
 export function primaryResources(data: GameData, faction: string | undefined): number[] {
   const town = TOWNS.find((t) => t.faction === faction);
   const c = town ? data.creatures[town.creatures[6][0]] : undefined;
@@ -141,37 +133,9 @@ export function isInteractive(map: H3Map, i: number): boolean {
   return t.visitMask.some((b) => b !== 0) || [Obj.HERO, Obj.RANDOM_HERO, Obj.HERO_PLACEHOLDER, Obj.EVENT, Obj.GRAIL].includes(o.id as 34);
 }
 
-function pick<T>(rng: HasRng, items: T[]): T {
-  return items[randInt(rng, 0, items.length - 1)];
-}
-
 function findTemplate(data: GameData, id: number, subid: number): ObjectTemplate | undefined {
   return data.templates.find((t) => t.id === id && t.subid === subid);
 }
-
-export function heroArmy(rng: HasRng, type: number): (ArmySlot | null)[] {
-  const army: (ArmySlot | null)[] = Array(7).fill(null);
-  const info = HERO_INFO[type];
-  // War machines (145-149: catapult, ballista, tent, cart, tower) aren't army stacks; they come with M2's war machines.
-  info?.army.filter(([creature]) => creature < 145 || creature > 149).forEach(([creature, min, max], i) => {
-    // Like the original, the second and third stacks aren't always given.
-    if (i === 0 || randInt(rng, 0, 1)) army[i] = { creature, count: randInt(rng, min, max) };
-  });
-  return army;
-}
-
-export function randomHeroOf(rng: HasRng & { unhirable?: number[]; heroPlayers?: Record<number, number> }, faction: string | undefined, taken: Set<number>, player?: number): number {
-  // Never the campaign heroes (Mutare, Sir Mullich, HotA's own...), nor those this map leaves out
-  // (for this player: Battle of the Sexes gives each side its own).
-  const ids = Object.keys(HERO_INFO)
-    .map(Number)
-    .filter((id) => !HERO_INFO[id].special && !rng.unhirable?.includes(id) && !taken.has(id) && (!faction || HERO_CLASSES[HERO_INFO[id].heroClass]?.faction === faction) && heroFor(rng, id, player));
-  if (ids.length) return pick(rng, ids);
-  return faction ? randomHeroOf(rng, undefined, taken, player) : player !== undefined ? randomHeroOf(rng, undefined, taken) : 0;
-}
-
-/** May this player have this hero (the map's hero settings can name who may)? */
-export const heroFor = (s: { heroPlayers?: Record<number, number> }, id: number, player?: number) => player === undefined || !!((s.heroPlayers?.[id] ?? 0xff) & (1 << player));
 
 /** The heroes a map lets only some players hire. */
 function heroPlayersOf(map: H3Map): Record<number, number> | undefined {
@@ -187,47 +151,15 @@ export function unhirableHeroes(map: H3Map): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
-/** The map format's artifact slots (head ... misc 4, the four machines, spellbook, misc 5) as the hero's. */
-const MAP_SLOT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, SLOT.MACH1, SLOT.MACH2, SLOT.MACH3, SLOT.MACH4, SLOT.SPELLBOOK, SLOT.MISC5];
-
-/**
- * What a map's author set for a hero, in order (its hero settings, then the hero or prisoner on the
- * map): name, portrait, gender, experience, secondary and primary skills, spells, artifacts. The levels
- * that experience brings come once the world is up (catchUpLevels).
- */
-export function customizeHero(h: Hero, data: GameData, ...customs: (HeroCustom | Record<string, unknown> | undefined)[]) {
-  for (const c of customs as HeroCustom[]) {
-    if (!c) continue;
-    if (c.name) h.name = c.name;
-    const face = typeof c.portrait === "number" && c.portrait !== 0xff ? mapPortrait(c.portrait) : undefined;
-    if (face) h.portrait = face;
-    if (c.gender === 0 || c.gender === 1) h.female = c.gender === 1;
-    if (typeof c.experience === "number" && c.experience > 0) h.experience = c.experience;
-    if (Array.isArray(c.skills)) h.skills = c.skills.filter((x) => x.level > 0).map((x) => [x.skill, Math.min(3, x.level)] as [number, number]);
-    if (Array.isArray(c.primary) && c.primary.length === 4) h.primary = [...c.primary];
-    if (Array.isArray(c.spells)) h.spells = [...c.spells];
-    if (c.artifacts) {
-      // The author's artifacts instead of the hero's own (the spellbook stays: VCMI gives it back).
-      h.equipped = undefined;
-      initEquipment(h);
-      const pack: number[] = [];
-      c.artifacts.worn.forEach((id, i) => {
-        if (id < 0 || MAP_SLOT[i] === undefined) return;
-        if (id === SPELLBOOK_ARTIFACT) {
-          h.spells ??= [];
-          h.equipped![SLOT.SPELLBOOK] = SPELLBOOK_ARTIFACT;
-        } else if (!equipArtifact(h, data.artifacts, id)) pack.push(id);
-      });
-      const carried = [...pack, ...c.artifacts.backpack.filter((id) => id >= 0)];
-      if (carried.length) h.backpack = carried;
-    }
-  }
-}
-
 export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetup): { state: AdventureState; world: World } {
   // Without HotA's content: the map's bans (also of a fixed map, whose copy is changed, not the cached original) keep it out of every random draw.
   const named = parseRandomMapName(setup.mapFile);
-  const noHota = !!(setup.noHota || named?.noHota);
+  // A campaign of the original's (Restoration of Erathia, Armageddon's Blade, Shadow of Death: its maps carry no HotA
+  // header) is played with its own era's content: no HotA creatures from its random monsters and dwellings, no HotA
+  // heroes in its taverns, artifacts or towns (2026-11-22T19-12-28: "Shadow of Death campaign only contains
+  // content from Shadow of Death"; the wiki is silent). Single maps of the original keep HotA's (startFactionMask).
+  const classicCampaign = setup.mapFile.startsWith("campaign:") && !map.hotaVersion;
+  const noHota = !!(setup.noHota || named?.noHota || classicCampaign);
   const rules = setup.rules ?? named?.rules;
   if (noHota) {
     map = { ...map, banned: map.banned && { artifacts: [...map.banned.artifacts], spells: [...map.banned.spells], skills: [...map.banned.skills] }, bannedHeroes: map.bannedHeroes && [...map.bannedHeroes] };
@@ -358,6 +290,8 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
       const hero = makeHero(s, data, type, owner, mo.x - 1, mo.y, mo.z, army, (mo.data.name as string) || undefined);
       customizeHero(hero, data, map.heroCustom?.[type], mo.data);
       if (typeof mo.data.identifier === "number") hero.ident = mo.data.identifier;
+      // (255: no patrol, the hero goes where it likes.)
+      if (typeof mo.data.patrol === "number" && mo.data.patrol !== 0xff) hero.patrol = { x: hero.x, y: hero.y, z: hero.z, r: mo.data.patrol };
       s.heroes.push(hero);
       return;
     }
@@ -389,9 +323,10 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
       tmpl = findTemplate(data, type, subid) ?? t;
     }
     if (type === Obj.MONSTER) {
-      const level = data.creatures[subid]?.level || 1;
-      // The neutral dragons count as level 10.
-      const [lo, hi] = MONSTER_AMOUNT[Math.min(7, level)];
+      // A stack the map leaves random: the creature's own adventure-map range (CRTRAITS, the HotA mod's advMapAmount),
+      // as the original and VCMI's CGCreature::initObj; by level only for a creature without one.
+      const c = data.creatures[subid];
+      const [lo, hi] = mapStackRange(c);
       // HotA's "size by value": as many as come to the map's total AI value.
       const value = mo.data.sizeByValue ? Number(mo.data.targetValue) / (data.creatures[subid]?.aiValue || 1) : 0;
       amount = value ? Math.max(1, Math.round(value)) : Number(mo.data.count) || randInt(s, lo, hi);
@@ -413,16 +348,19 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
     // in the map's list, so those are settled once every town stands (below).
     const linkedTo = (type === 216 || type === 217) && Number(mo.data.identifier) > 0 ? Number(mo.data.identifier) : 0;
     if ((type === 216 || type === 217 || type === 218) && !linkedTo) {
-      const sub = randomDwelling(s, data, type, subid, mo.data);
-      if (sub !== undefined) {
-        type = 17;
-        subid = sub;
+      const real = randomDwelling(s, data, type, subid, mo.data);
+      if (real) {
+        [type, subid] = [real.type, real.subid];
         tmpl = findTemplate(data, type, subid) ?? t;
       }
     }
     if (type === Obj.RANDOM_TOWN) {
       type = Obj.TOWN;
-      const faction = townOwner >= 0 ? s.players[townOwner].faction : undefined;
+      // A neutral one the editor tied to a player ("same as player N": the map's alignment byte, VCMI's
+      // alignmentToPlayer) is that player's faction: Carpe Diem's second town by each start (2026-11-07).
+      const aligned = Number(mo.data.alignment);
+      const like = townOwner >= 0 ? townOwner : aligned < 8 && s.players[aligned] ? aligned : -1;
+      const faction = like >= 0 ? s.players[like].faction : undefined;
       subid = faction ? FACTIONS.indexOf(faction) : randInt(s, 0, 8);
       // Prefer the "with fort" look when there is one.
       tmpl = data.templates.filter((x) => x.id === Obj.TOWN && x.subid === subid).at(-1) ?? t;
@@ -464,6 +402,10 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
     // A creature bank's level, upgraded stack and artifacts; the Pyramid's spell.
     if (preset?.artifacts) obj.data = { chosenBank: { level: preset.content, upgraded: preset.upgraded ?? -1 }, artifacts: preset.artifacts };
     if (type === 63 && preset?.spell !== undefined) obj.data = { spell: preset.spell };
+    // A Tree of Knowledge is free, 2,000 gold or 10 gems, decided for the whole game when the map starts (VCMI's
+    // treeOfKnowledge: appearChance 0-34 / 34-67 / 67-100, its mapDice the HotA editor's choice, read in objects.ts).
+    // (Rolled on a stream of its own, as the monsters' moods, so the game's other rolls stay as they were.)
+    if (type === 102 && !(preset && preset.content >= 0)) obj.data = { ...obj.data, treeKind: treeKindRoll(randInt({ rng: (s.rng ^ Math.imul(obj.id + 1, 0x85ebca6b)) | 0 }, 0, 99)) };
     // Map identifiers, for quests ("defeat this monster / hero").
     if (typeof mo.data.identifier === "number" && !(mo.id >= 216 && mo.id <= 218)) obj.ident = mo.data.identifier;
     if (linkedTo) linkedDwellings.push({ obj, mo, t, town: linkedTo });
@@ -481,13 +423,13 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
   // Random dwellings tied to a town: that town's faction (HoMM3's "same as town"; VCMI's linkedTown).
   for (const { obj, mo, t, town } of linkedDwellings) {
     const linked = s.objects.find((o) => o.type === Obj.TOWN && o.ident === town);
-    const sub = randomDwelling(s, data, mo.id, mo.subid, mo.data, linked ? linked.subid : undefined);
-    if (sub === undefined) continue;
-    const tmpl = findTemplate(data, 17, sub) ?? t;
+    const real = randomDwelling(s, data, mo.id, mo.subid, mo.data, linked ? linked.subid : undefined);
+    if (!real) continue;
+    const tmpl = findTemplate(data, real.type, real.subid) ?? t;
     const a = visitOffset(t.visitMask);
     const b = visitOffset(tmpl.visitMask);
     const [dx, dy] = tmpl !== t && a && b ? [a[0] - b[0], a[1] - b[1]] : [0, 0];
-    Object.assign(obj, { type: 17, subid: sub, x: mo.x + dx, y: mo.y + dy, def: tmpl.def, block: tmpl.blockMask, visit: tmpl.visitMask, flat: !!tmpl.printPriority });
+    Object.assign(obj, { type: real.type, subid: real.subid, x: mo.x + dx, y: mo.y + dy, def: tmpl.def, block: tmpl.blockMask, visit: tmpl.visitMask, flat: !!tmpl.printPriority });
   }
 
   nameTowns(s, data);
@@ -524,6 +466,8 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
     const town = s.objects.find((o) => o.town && !o.removed && o.z === h.z && maskTiles(o.block, 0).some(({ dx, dy }) => o.x + dx === h.x && o.y + dy === h.y));
     const gate = town && maskTiles(town.visit, 1)[0];
     if (gate) [h.x, h.y] = [town.x + gate.dx, town.y + gate.dy];
+    // (Its patrol from where it stands: a town's guard with 0 stays at the gate.)
+    if (gate && h.patrol) [h.patrol.x, h.patrol.y] = [h.x, h.y];
     // One on the water sails a boat of its own (Beware of Demons!, Dead Man's Tales).
     boatIfAtSea(s, data, map, h);
   }
@@ -553,6 +497,14 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
   // Artifacts the scenario keeps from heroes it doesn't bring: to the human's first hero.
   const receiver = s.heroes.find((h) => !h.removed && h.owner === human);
   for (const c of setup.campaign?.carried ?? []) if (receiver && !usedCarried.has(c.type)) for (const a of c.transfer ?? []) (initEquipment(receiver), giveArtifact(receiver, data.artifacts, a));
+  // A set the scenario hands on whole: the pieces the scenarios before held that no hero brings (setPiecesBefore).
+  const ownHeroes = s.heroes.filter((h) => !h.removed && h.owner === human);
+  const brought = (a: number) => ownHeroes.some((h) => [...(h.equipped ?? []), ...(h.backpack ?? [])].some((x) => x === a || (x >= 0 && COMBOS[x]?.includes(a))));
+  for (const { artifact: a, heroes } of setup.campaign?.setPieces ?? []) {
+    if (brought(a) || s.objects.some((o) => !o.removed && o.type === Obj.ARTIFACT && o.subid === a)) continue;
+    const to = heroes.map((t) => ownHeroes.find((h) => h.type === t)).find(Boolean) ?? receiver;
+    if (to) (initEquipment(to), giveArtifact(to, data.artifacts, a));
+  }
   if (setup.campaign?.bonus && human >= 0) applyCampaignBonus(s, world, human, setup.campaign.bonus);
   // Starting bonuses chosen in the advanced options, else a random one (VCMI's CGameState: 500-1000
   // gold, the town's resource, or a treasure artifact for the first hero). Campaigns have their own.
@@ -582,7 +534,8 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
   // HotA's script variables carried from the campaign's scenarios before.
   if (setup.campaign?.vars) importVars(s, world, setup.campaign.vars);
   pairGates(s);
-  s.current = s.players.findIndex((p) => p.alive);
+  // Humans first, then the computer players, each by colour (turnSeats).
+  s.current = turnSeats(s)[0] ?? s.players.findIndex((p) => p.alive);
   s.log.push(`Day 1. ${PLAYER_NAMES[s.current]} to move.`);
   world.refresh(s);
   // A random map begun weeks or months in (starts.ts).
@@ -603,204 +556,9 @@ export function createAdventure(map: H3Map, data: GameData, setup: AdventureSetu
     if (h) sceneOccasion(occasion)?.prep?.(s, world, h);
     world.refresh(s);
   }
+  // (Who starts without a town: the computer hungers for one from its first turn, the week's clock is conditions.ts's.)
+  for (const p of s.players) if (!s.objects.some((o) => o.town && !o.removed && o.owner === p.color)) p.noTown = true;
   return { state: s, world };
-}
-
-/** Heroes no tavern or prison may offer: those on the map, in any player's tavern or waiting in a prison (one pool, as VCMI's). */
-export function heroesInUse(s: AdventureState): Set<number> {
-  const prisoners = s.objects.filter((o) => o.type === Obj.PRISON && !o.removed && typeof o.data?.prisoner === "number").map((o) => o.data!.prisoner as number);
-  return new Set([...s.heroes.filter((h) => !h.removed).map((h) => h.type), ...s.players.flatMap((p) => p.tavern ?? []), ...prisoners]);
-}
-
-/**
- * A hero for one of a player's tavern slots (VCMI's HeroPoolProcessor::pickHeroFor): a class first,
- * by the classes' odds in the player's (starting) faction's taverns, the own faction's for the left
- * slot, none the tavern already shows; then one of its heroes. HotA keeps out heroes who fell in
- * battle having gained levels, unless nobody else is left.
- */
-export function pickTavernHero(s: AdventureState, player: number, native: boolean, odds?: Record<string, number>[]): number | undefined {
-  const p = s.players[player];
-  const taken = heroesInUse(s);
-  // (A HotA map that forbids rehiring keeps out every hero beaten in battle, whatever their level.)
-  const fallen = new Set(s.heroes.filter((h) => h.removed && !h.retired && (s.noRehiring || h.level > 1)).map((h) => h.type));
-  const free = Object.keys(HERO_INFO)
-    .map(Number)
-    .filter((id) => !HERO_INFO[id].special && !s.unhirable?.includes(id) && !taken.has(id) && heroFor(s, id, player));
-  // (Fallen heroes come back only when no one else is left; never on a HotA map that says so.)
-  const pool = s.noRehiring || free.some((id) => !fallen.has(id)) ? free.filter((id) => !fallen.has(id)) : free;
-  const weight = (cls: number) => (p.faction && odds?.[cls] ? (odds[cls][p.faction] ?? 0) : 1);
-  const classes = [...new Set(pool.map((id) => HERO_INFO[id].heroClass))].filter((c) => weight(c) > 0);
-  if (!classes.length) return undefined;
-  const shown = new Set((p.tavern ?? []).map((id) => HERO_INFO[id]?.heroClass));
-  let possible = classes.filter((c) => (!native || HERO_CLASSES[c]?.faction === p.faction) && !shown.has(c));
-  if (!possible.length) possible = classes;
-  let roll = randInt(s, 0, possible.reduce((a, c) => a + weight(c), 0) - 1);
-  const cls = possible.find((c) => (roll -= weight(c)) < 0) ?? possible[possible.length - 1];
-  return pick(s, pool.filter((id) => HERO_INFO[id].heroClass === cls));
-}
-
-/**
- * The two heroes a player's taverns offer: rolled on the first day and each new week (with their
- * armies), in state transitions only, so clients just read it.
- */
-export function tavernOffer(s: AdventureState, player: number, odds?: Record<string, number>[]): number[] {
-  const p = s.players[player];
-  if (!p.tavern) newTavernWeek(s, player, odds);
-  return p.tavern!;
-}
-
-/** A new week: both slots new heroes with their armies (but a hero who came back on the week's last day, in another's turn, stays). */
-export function newTavernWeek(s: AdventureState, player: number, odds?: Record<string, number>[]) {
-  const p = s.players[player];
-  const roles = p.tavernRoles ?? [];
-  const kept = [0, 1].map((i) => (roles[i]?.keep ? (p.tavern?.[i] ?? -1) : -1));
-  p.tavern = [...kept];
-  p.tavernRoles = kept.map((id, i) => ({ role: id >= 0 ? roles[i].role : "full" }));
-  for (const slot of [0, 1]) if (kept[slot] < 0) p.tavern[slot] = pickTavernHero(s, player, slot === 0, odds) ?? -1;
-  trimTavern(p);
-  const old = p.tavernArmies ?? {};
-  p.tavernArmies = {};
-  p.tavern.forEach((type, slot) => {
-    if (kept[slot] >= 0 && old[type]) p.tavernArmies![type] = old[type];
-    else if (kept[slot] < 0) p.tavernArmies![type] = offeredArmy(s, type);
-  });
-}
-
-/** Empty slots (nobody left to offer) drop out, the right one first. */
-function trimTavern(p: Player) {
-  for (const slot of [1, 0])
-    if ((p.tavern?.[slot] ?? -1) < 0) {
-      p.tavern?.splice(slot, 1);
-      p.tavernRoles?.splice(slot, 1);
-    }
-}
-
-/** A hero hired from a slot: a new one takes its place at once, of any faction, with one creature. */
-export function tavernHired(s: AdventureState, player: number, slot: number, odds?: Record<string, number>[]) {
-  const p = s.players[player];
-  tavernOffer(s, player, odds);
-  p.tavernRoles ??= p.tavern!.map(() => ({ role: "full" }));
-  const gone = p.tavern![slot];
-  p.tavern![slot] = -1;
-  p.tavern![slot] = pickTavernHero(s, player, false, odds) ?? -1;
-  p.tavernRoles[slot] = { role: "single" };
-  if (p.tavernArmies) delete p.tavernArmies[gone];
-  const type = p.tavern![slot];
-  if (type >= 0) (p.tavernArmies ??= {})[type] = oneOfFirst(offeredArmy(s, type));
-  trimTavern(p);
-}
-
-/** A tavern hero's army, rolled on a side stream of the game's random numbers (the game's own goes on as it would without it). */
-function offeredArmy(s: AdventureState, type: number): (ArmySlot | null)[] {
-  return heroArmy({ rng: (s.rng ^ Math.imul(type + 1, 0x9e3779b1) ^ Math.imul(s.day + 7, 0x27d4eb2f)) | 0 }, type);
-}
-
-/** One creature of an army's first stack, the rest empty: a later hire's, or a returned hero's who kept no army. */
-function oneOfFirst(army: (ArmySlot | null)[]): (ArmySlot | null)[] {
-  const first = army.find((a) => a);
-  return army.map((_, i) => (i === 0 && first ? { creature: first.creature, count: 1 } : null));
-}
-
-const SLOT_RANK: Record<TavernSlot["role"], number> = { single: 0, full: 1, retreated: 2, surrendered: 3 };
-
-/**
- * A hero back from a battle (retreated or surrendered) waits in the player's tavern (VCMI's
- * selectSlotForRole): in an empty slot if there is one (HotA), else instead of the slot worth less
- * (a one-creature hire before a week's hero, either before a returned one), at random between equals.
- */
-export function tavernReturn(s: AdventureState, player: number, type: number, role: "retreated" | "surrendered", attacked: boolean, odds?: Record<string, number>[]) {
-  const p = s.players[player];
-  tavernOffer(s, player, odds);
-  const tavern = p.tavern!.filter((id) => id !== type);
-  const roles = (p.tavernRoles ?? []).filter((_, i) => p.tavern![i] !== type);
-  while (roles.length < tavern.length) roles.push({ role: "full" });
-  let slot: number;
-  if (tavern.length < 2) slot = tavern.length;
-  else {
-    const [l, r] = [SLOT_RANK[roles[0].role], SLOT_RANK[roles[1].role]];
-    slot = l > r ? 1 : l < r ? 0 : randInt(s, 0, 1);
-  }
-  tavern[slot] = type;
-  // Attacked on the week's last day (after the player's own turn) it outlasts the week's change.
-  const keep = s.day % 7 === 0 && attacked;
-  roles[slot] = keep ? { role, keep } : { role };
-  p.tavern = tavern;
-  p.tavernRoles = roles;
-  // (A returned hero comes as they left: hireFromTavern; the hero it pushed out leaves with its army.)
-  if (p.tavernArmies) for (const k of Object.keys(p.tavernArmies)) if (!tavern.includes(+k)) delete p.tavernArmies[+k];
-}
-
-/**
- * The army a tavern hero comes with, the same the tavern's preview shows: one who retreated, surrendered or was
- * dismissed as they left (one creature of their first stack if they kept no army), else the army rolled when
- * the hero took the slot (a week's hero its own, a later one a single creature of its first stack).
- */
-export function tavernArmy(s: AdventureState, player: number, slot: number): (ArmySlot | null)[] {
-  const type = s.players[player].tavern![slot];
-  const back = s.heroes.find((x) => x.removed && x.retired && x.type === type);
-  if (back) return back.army.every((a) => !a) ? oneOfFirst(heroArmy(s, type)) : back.army.map((a) => (a ? { ...a } : null));
-  const kept = s.players[player].tavernArmies?.[type];
-  // (The roll a hire used to make is still drawn, so the game's random numbers go on as before.)
-  const rolled = heroArmy(s, type);
-  if (kept) return kept.map((a) => (a ? { ...a } : null));
-  // (A save from before the armies were kept: rolled now.)
-  return s.players[player].tavernRoles?.[slot]?.role !== "single" ? rolled : oneOfFirst(rolled);
-}
-
-export const PLAYER_NAMES = ["Red", "Blue", "Tan", "Green", "Orange", "Purple", "Teal", "Pink"];
-
-/** A hero's starting spellbook (classic heroes from VCMI, HotA heroes from the mod), or none. */
-export function heroStartingSpells(type: number): number[] | undefined {
-  if (HERO_SPELLS[type]) return [...HERO_SPELLS[type]];
-  const keys = (HERO_INFO[type] as { spellbook?: string[] | null } | undefined)?.spellbook;
-  if (!keys?.length) return undefined;
-  return keys.map((k) => Number(Object.entries(SPELL_ART).find(([, a]) => a.key === k.split(":").pop())?.[0] ?? -1)).filter((id) => id >= 0);
-}
-
-/** A hero's starting secondary skills (HOTRAITS.TXT). */
-export function startingSkills(type: number): [number, number][] {
-  return (HERO_INFO[type]?.skills ?? []).map(([key, level]) => [skillId(key), level] as [number, number]).filter(([id]) => id >= 0);
-}
-
-/**
- * A new hero's kit: the spellbook (when it starts with spells), the catapult and the war machines of its starting army
- * (HOTRAITS: Christian's ballista, Rion's first aid tent), in the slots the map left empty. Every new hero gets it: at
- * the start, from a tavern and out of a prison
- * (a player and the owner, 2026-10-28/29: hired heroes came without them).
- */
-export function startingKit(h: Hero) {
-  initEquipment(h);
-  for (const [creature] of HERO_INFO[h.type]?.army ?? []) {
-    const art = Number(Object.entries(MACHINE_CREATURE).find(([, c]) => c === creature)?.[0] ?? -1);
-    if (art >= 0 && h.equipped![MACHINE_SLOT[art]] < 0) h.equipped![MACHINE_SLOT[art]] = art;
-  }
-}
-
-export function makeHero(s: AdventureState, data: GameData, type: number, owner: number, x: number, y: number, z: number, army: (ArmySlot | null)[], name?: string): Hero {
-  const info = HERO_INFO[type];
-  // New heroes come with a little experience already (heroes.thelazy.net/index.php/Experience); in HotA those
-  // starting with Learning come with the level it grants due: 1000, resolved on the next experience gained (Learning).
-  const little = randInt(s, 40, 90);
-  const skills = startingSkills(type);
-  return {
-    id: s.heroes.length,
-    type,
-    name: name ?? data.heroNames[type] ?? info?.name ?? info?.key ?? `Hero ${type}`,
-    owner,
-    heroClass: info?.heroClass ?? 0,
-    x,
-    y,
-    z,
-    movement: 0,
-    maxMovement: 0,
-    army,
-    primary: [...(data.classPrimary[info?.heroClass ?? 0] ?? [1, 1, 1, 1])] as Hero["primary"],
-    experience: skills.some(([id]) => SKILLS[id] === "learning") ? 1000 : little,
-    skills,
-    spells: heroStartingSpells(type),
-    level: 1,
-    dir: 3,
-  };
 }
 
 /** Builds GameData from the game's text tables (CRTRAITS, OBJECTS, HOTRAITS, HCTRAITS, BUILDING...). */
@@ -1057,28 +815,53 @@ function nameTowns(s: AdventureState, data: GameData) {
   }
 }
 
-/** A hero put on the water (by the map, or freed from a sea prison) sits in a boat of its own. */
-export function boatIfAtSea(s: AdventureState, data: GameData, map: H3Map, h: Hero) {
-  const boat = data.templates.find((x) => x.id === Obj.BOAT);
-  if (h.boat !== undefined || !boat || map.tiles[(h.z * map.size + h.y) * map.size + h.x]?.terrain !== 8) return;
-  const v = maskTiles(boat.visitMask, 1)[0] ?? { dx: -1, dy: 0 };
-  h.boat = s.objects.length;
-  s.objects.push({ id: h.boat, type: Obj.BOAT, subid: boat.subid, def: boat.def, x: h.x - v.dx, y: h.y - v.dy, z: h.z, block: boat.blockMask, visit: boat.visitMask, flat: false, owner: -1, carriedBy: h.id });
+/**
+ * A saved game's random dwellings still standing as the editor's picture (saved before randomDwelling knew the
+ * four-creature dwellings): made real now, each with its map's settings (its tied town from the map file).
+ */
+export function settleRandomDwellings(s: AdventureState, map: H3Map, data: GameData): number {
+  let mended = 0;
+  for (const obj of s.objects) {
+    if (obj.removed || obj.type < 216 || obj.type > 218) continue;
+    const mo = map.objects.find((m) => m.id === obj.type && m.x === obj.x && m.y === obj.y && m.z === obj.z);
+    if (!mo) continue;
+    const town = (obj.type === 216 || obj.type === 217) && Number(mo.data.identifier) > 0 ? s.objects.find((o) => o.type === Obj.TOWN && o.ident === Number(mo.data.identifier)) : undefined;
+    const real = randomDwelling(s, data, mo.id, mo.subid, mo.data, town?.subid);
+    const tmpl = real && findTemplate(data, real.type, real.subid);
+    if (!real || !tmpl) continue;
+    const t = map.templates[mo.template];
+    const a = t && visitOffset(t.visitMask);
+    const b = visitOffset(tmpl.visitMask);
+    const [dx, dy] = a && b ? [a[0] - b[0], a[1] - b[1]] : [0, 0];
+    Object.assign(obj, { type: real.type, subid: real.subid, x: obj.x + dx, y: obj.y + dy, def: tmpl.def, block: tmpl.blockMask, visit: tmpl.visitMask, flat: !!tmpl.printPriority });
+    mended++;
+  }
+  return mended;
 }
 
-/** A random dwelling's real one (an object 17 subid), or undefined when none fits: 216 any faction and level,
- *  217 a fixed level (subid), 218 a fixed faction (subid); `faction` (a linked town's) overrides the allowed set. */
-function randomDwelling(s: AdventureState, data: GameData, type: number, subid: number, d: Record<string, unknown>, faction?: number): number | undefined {
+/**
+ * A random dwelling's real one, or undefined when none fits: 216 any faction and level, 217 a fixed level (subid), 218 a
+ * fixed faction (subid); `faction` (a linked town's) overrides the allowed set. A creature with no one-creature dwelling
+ * (object 17) on the map takes the four-creature one that breeds it (object 20: the Tower's Stone Golems, the Golem
+ * Factory), as VCMI's CGDwelling::pickRandomObject; the editor's picture stood there before (2026-11-07, Carpe
+ * Diem: "dwelling placeholder instead of real").
+ */
+function randomDwelling(s: AdventureState, data: GameData, type: number, subid: number, d: Record<string, unknown>, faction?: number): { type: number; subid: number } | undefined {
   const mask = typeof d.factions === "number" && d.factions ? d.factions : 0x1ff;
   const allowed = faction !== undefined ? [faction] : type === 218 ? [subid] : FACTIONS.map((_, i) => i).filter((i) => mask & (1 << i));
   const lo = type === 217 ? subid + 1 : (Number(d.minLevel) || 0) + 1;
   const hi = type === 217 ? subid + 1 : Math.max(lo, (Number(d.maxLevel) || 6) + 1);
-  const options: number[] = [];
+  const options: { type: number; subid: number }[] = [];
+  const breeding = (table: Record<number, number[]>, id: number, creature: number) =>
+    Object.entries(table).find(([sub, cs]) => cs.includes(creature) && (id === 20 || cs[0] === creature) && findTemplate(data, id, Number(sub)));
   for (const f of allowed.length ? allowed : [0]) {
     for (let l = lo; l <= Math.min(hi, 7); l++) {
       const creature = TOWNS[f]?.creatures[l - 1]?.[0];
-      const dw = Object.entries(DWELLINGS).find(([sub, cs]) => cs[0] === creature && findTemplate(data, 17, Number(sub)));
-      if (dw) options.push(Number(dw[0]));
+      if (creature === undefined) continue;
+      const one = breeding(DWELLINGS, 17, creature);
+      const four = one ? undefined : breeding(SPECIAL_DWELLING_CREATURES, 20, creature);
+      if (one) options.push({ type: 17, subid: Number(one[0]) });
+      else if (four) options.push({ type: 20, subid: Number(four[0]) });
     }
   }
   return options.length ? pick(s, options) : undefined;

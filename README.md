@@ -1,7 +1,8 @@
 # Heroes Everywhere
 
-Heroes of Might and Magic III, rewritten from scratch for the browser. It plays on a computer and on a phone held either
-way. Fully implemented rules, early playable AI.
+Heroes of Might and Magic III, rewritten from scratch for the browser. It plays on a computer, on a phone held either
+way, and with a game controller from the sofa. Fully implemented rules, a computer opponent that plays to win without
+cheating.
 
 <p align="center"><img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/everywhere.webp?v=e5fb40b8" width="720" alt="A browser opens the game on a computer; the same game becomes a phone held upright, then sideways"></p>
 
@@ -11,19 +12,22 @@ map object, ending a turn.
 
 ## Polish: about 90%
 
-The game is fully playable end to end; the AI is still relatively weak. Every hour of playtesting still turns up small
+The game is fully playable end to end; the AI plays a real game now but an experienced player still beats it. Every hour of playtesting still turns up small
 interface glitches and mechanics to bring closer to the original.
 
 | | Status |
 | --- | --- |
-| 📱 Single player on a phone held upright, against the AI | ✅ Played by human playtesters (most of the testing); the early AI is still weak |
+| 📱 Single player on a phone held upright, against the AI | ✅ Played by human playtesters (most of the testing); an experienced player still beats the AI |
 | ✈️ Offline on a phone | ✅ Played by human playtesters |
 | ☁️ One game across devices | ✅ Played by human playtesters |
-| 💻 Desktop, 📱 a phone sideways | 🟡 Included, lightly played |
+| 💻 Desktop | ✅ Played by human playtesters (campaigns above all) |
+| 📱 A phone sideways | 🟡 Included, lightly played |
+| 🎮 A game controller (PlayStation, Xbox, Nintendo layouts) | 🟡 Included, lightly played |
+| 🤝 Allies and teams | 🟡 Included, lightly played |
 | 🎲 Random map generator | 🟡 Included, not tested by human playtesters |
 | 👥 Hot seat | 🟡 Included, not tested by human playtesters |
 | 🌐 Network multiplayer | 🟡 Included, not tested by human playtesters |
-| 📖 Campaigns | 🟡 Included, not tested by human playtesters |
+| 📖 Campaigns | ✅ Played by human playtesters, on a desktop |
 | 🌍 English | ✅ Played by human playtesters |
 | 🇵🇱 Polish, 🇩🇪 German | ✅ Played by human playtesters; the interface machine-translated and corrected by them, the original's texts from VCMI's community packs ([Languages](#languages)) |
 | 🇷🇺 Russian | 🟡 Included, not tested by human playtesters; the original's texts from the Horn of the Abyss installer, which carries the whole Russian release |
@@ -31,8 +35,9 @@ interface glitches and mechanics to bring closer to the original.
 
 ## Made for phones
 
-The original's screens, laid out again for a phone: panels you can move and reshape, towns in one column, and a
-touchpad that aims in battle.
+The original's screens, laid out again for a phone: panels you can move and reshape, towns in one column, a
+touchpad that aims in battle, and every window (recruiting, the fort, the markets, the level-up, the Quest Log) built
+from the original window's own parts, sized for a thumb.
 
 <p align="center">
 <img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/phone-map.webp?v=53b5d61e" width="250" alt="The adventure map on a phone: the hero walks to an Obelisk, and its piece of the puzzle map shows">
@@ -46,6 +51,25 @@ Games are kept on your server as you play. Close the browser on your computer, o
 you are where you left off.
 
 <p align="center"><img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/cloud-saves.webp?v=5d45f0bf" width="720" alt="A hero walks through a swamp in a browser on a computer; the browser closes; a phone slides in on the same hero and walks her on"></p>
+
+## Play with a controller
+
+Pair a controller and press any button: the game switches to it, and the mouse or keyboard switches back. Any
+standard controller works, and the button symbols follow its make (✕ ○ △ □, A B X Y).
+
+- **On the map** the aim sits in the middle of the view: the left stick slides the map under it, the right stick
+  zooms, and the d-pad steps into the side panel's heroes, towns, buttons and army. The status line says what ✕ does
+  at the aim (move, attack, visit), and resting the aim on a monster, hero or town shows its info.
+- **In every window** the d-pad moves a gold frame over its buttons, army slots, artifacts and lists. ✕ presses, ○
+  cancels, and a window opens with OK framed. Grab, swap and split stacks; sliders step and jump to the ends; L1 / R1
+  page through a town's buildings and through your heroes.
+- **In battle** the stick steps hex by hex and the attack comes from the side the aim came from; a row under the
+  aimed hex says what ✕ will do. Wait and Defend are held for a moment, so a slip doesn't waste a stack's turn.
+- **On a TV** the symbols are set into the game's own buttons and frames, bigger with the TV view on; nothing is
+  drawn over the game.
+
+☰ → Show controller draws the controller on screen
+for recordings.
 
 ## The whole rulebook
 
@@ -69,41 +93,46 @@ The AI column counts what the computer players did in the AI's own check games (
 
 ## AI included
 
-Not as good as the original's yet, but at least it doesn't cheat.
-
-The AI is the youngest part of the game and its weakest. An experienced player will beat it.
+Not as good as a strong player yet, but it plays to win, and it doesn't cheat.
 
 - **It doesn't cheat.** The original game's computer sees the whole map, every army's exact size and every garrison. This AI sees only what a human in its seat would see: explored ground, monsters and garrisons by their band ("a pack", "lots"), rival heroes only while in sight, and none of a rival's resources.
-- **It plays a battle out before choosing it.** Each fight is played on a copy of the game by the same battle AI. A stack it knows only by its band is tried at several counts within that band.
-- **It builds by return.** It picks each building by how fast it pays back toward the Capitol and the top dwellings, saving up and trading at the market when that's worth it.
-- **It values what a passage opens.** A guard, a garrison, a key or border gate, a boat, or a monolith into unexplored land is worth what lies behind it.
-- **One main hero** carries the army and takes the experience. The other heroes gather resources and bring it troops.
+- **It plays to win, not to get rich.** Every move is judged by the chance of winning the game it buys: a kingdom behind attacks while it still can, one ahead presses its lead and comes for a rival's main army, not only for its towns.
+- **It sizes up a fight by eye, as you do.** It reads the two armies, the heroes, their spells and the walls, and estimates its chance and its losses from tens of thousands of recorded battles, rather than playing the battle out in its head. A guard it knows only as "a pack" or "a horde" is reckoned across everything that word can mean, and one that next week's army beats cleanly is left for next week. Its turns are short, and now and then it misjudges a close fight, as a person does.
+- **It goes out and conquers.** It looks for rivals it hasn't seen, breaks through the guards and garrisons between, counts the hero in a town's gate and the one up in its garrison before a siege, keeps garrisons in the towns it takes, raises a second army when the first is full and finishes a beaten rival.
+- **It plans with the whole map:** boats from any shipyard, whirlpools, monoliths, several legs in a row, and a Keymaster's Tent when a border guard bars its way. Its towns build as the gold allows, troops are upgraded, creature dwellings and the banks it can beat are taken, the Grail is dug up.
+- **It fights each battle with a plan,** thinking every move through to the end of the fight, as wandering monsters do against you.
 - **It casts adventure spells:** View Air/Earth, Dimension Door, Fly, Water Walk, Town Portal, Summon/Scuttle Boat, Disguise, Visions.
-- **It never surrenders,** as in the original. It can retreat.
+- **It never surrenders,** as in the original. A beaten hero makes you pay for a round or two, then retreats.
+- **New Game tells you how it plays each map:** 221 of the 228 bundled maps are graded from test games (plays well, slow to attack, weak here and why).
 
-### How it handles the map (simulated, Hard)
+### How it handles the map (measured)
 
-| Situation | How it does |
-|---|---|
-| Building up alone | Good: Capitol around day 13, upgraded 7th-level dwelling by day 32 |
-| Several towns | Good, though a second town sometimes leaves gold unspent |
-| Fighting a rival | Takes the rival's town around day 28 on small maps, day 60 on medium |
-| Garrisons, monoliths, underground | Fair: breaks out of its start area 10-15 days later than a good player |
-| Keys and border gates | Weak: reaches the key in about a third of games |
-| Sea | Fair: sails on about two thirds of sea maps by day 28 |
-| Against a person | Behind: Capitol on day 11-13 against a good player's day 8; main hero level 7-10 against 15 by day 37 |
+Computers only, at Hard: every one of the 228 bundled maps played for four weeks, and 16 of them for up to eight.
 
-The AI in every seat on the original's own maps, nobody watching: eight players on Free for All and on Realm of Chaos, both
-still open after 200 days, and two on Key to Victory, won on day 90.
+| Situation | How it does | Measured on |
+|---|---|---|
+| Wandering monsters | Good: 1 to 2 fights in 100 against guards are lost | 16 maps |
+| Fighting other players | Good: of the fights it starts against rival heroes it wins nine in ten | 16 maps |
+| Level 7 creatures | Weak: on the big maps its first level 7 dwelling comes around day 41 to 47; a human's is around day 22 | 3 large maps |
+| Building up | Fair: a town builds on about half of its days, and a rich computer with many towns still puts up about one building a day; troops are upgraded, the market fills what is short | 16 maps |
+| Taking a rival's town | Fair: a rival town changes hands on 100 of the 228 maps within four weeks | 228 maps |
+| Finding rivals | Fair: on 72 maps no computer has seen a rival's town by day 28 | 228 maps |
+| Sea, monoliths, underground | Fair: on 63 maps some computer never leaves its own land though every rival is elsewhere | 228 maps |
+| Keys and border gates | Weak: few border guards are opened in the first four weeks | 228 maps |
+| Creature banks and quests | Weak: about one bank in six is cleared, few Seer's Huts are done | 228 maps |
 
-<p align="center"><img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/ai-free-for-all.svg?v=65989ce4" width="900" alt="Towns held by each of eight computer players on Free for All over 200 days: towns change hands all game, four players are out by day 185, Tan holds eight towns at its peak"></p>
+One whole game, every seat a computer at Hard, nobody watching: **A Viking We Shall Go**, the large map
+of Europe (144×144, six kingdoms, 35 towns, the sea all around). By day 38 the six have taken 21 neutral towns; Britain
+has its Capitol on day 9 and Norway a hero at level 10 on day 21. Spain takes Paris on day 22, France is out on day 47
+and Russia on day 61. Then four kingdoms trade towns for more than a hundred days: Paris changes hands seventeen times,
+London and Rome never fall. Italy lands in Africa on day 111, gathers one army around day 180 and goes from 13 towns to
+21 in three weeks. After 200 days nobody has won: Italy holds 21 towns, Spain 6, Britain 3 and Norway 1.
 
-<p align="center"><img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/ai-realm-of-chaos.svg?v=b690f785" width="900" alt="Towns held by each of eight computer players on Realm of Chaos over 200 days: Red climbs to four towns, four players are out by day 129, three still hold on"></p>
+<p align="center"><img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/ai-a-viking-we-shall-go.svg?v=85ddb26b" width="900" alt="Towns held by each of six computer players on A Viking We Shall Go, day by day: the four kingdoms that last have their Capitols by day 26, France is out on day 47 and Russia on day 61, the four trade towns for more than a hundred days with none above thirteen, Italy takes a town in Africa on days 111, 173 and 182 and climbs to 21 towns by day 200, when Spain holds 6, Britain 3 and Norway 1"></p>
 
-<p align="center"><img src="https://pub-d5c06a60f8ee4c5ba63e01a1b2a4656c.r2.dev/ai-key-to-victory.svg?v=66097e8e" width="900" alt="Two computer players on Key to Victory: both build a Capitol in the first month, Red takes Blue's town and wins on day 90"></p>
-
-`docker compose exec -e RACE_ENGINES=fresh game node packages/sim/src/race.ts --map "Free for All.h3m" --days 200 --seed 1 > race.json`
-plays such a game headless: each side's towns day by day and the milestones it reached.
+`docker compose exec -e RACE_DIFFICULTY=2 game node packages/sim/src/race.ts --map "A Viking We Shall Go.h3m" --days 200 --seed 1 > race.json`
+plays such a game headless (one this long takes half an hour or more): each side's towns day by day and the milestones
+it reached.
 
 ## Horn of the Abyss
 
@@ -197,8 +226,8 @@ the game files from it.
 
 ## Made with Claude Code
 
-Written from scratch in under two weeks by a group of Claude Opus 5.5 agents in Claude Code, guided by about 40 hours
-of human play and feedback so far, mostly the author's, plus a handful of friends. Estimated use: roughly 200 million tokens.
+Written from scratch by a group of Claude Opus 5.5 agents in Claude Code,
+guided by human play and feedback, mostly the author's, plus a handful of friends.
 
 ## As it is
 

@@ -39,6 +39,16 @@ export function canvasBox(c: Container): Box {
   return { x: b.minX, y: b.minY, w: b.width, h: b.height };
 }
 
+/**
+ * What a controller has highlighted, in canvas pixels, while it is what the player holds (set by its layer, map/padKeys.ts):
+ * a pop-up for a point opens beside it, never over it (2026-11-22 on the level-up window, "the tool tip should be
+ * shown to the side ... and not over the item that is highlighted").
+ */
+let highlighted: () => Box | null = () => null;
+export function popupsBeside(f: () => Box | null) {
+  highlighted = f;
+}
+
 export interface PopupAt {
   /** The floating piece (or its canvas box) it comes from: beside it. */
   from?: Container | Box;
@@ -65,6 +75,8 @@ export function placePopup(popup: Container, o: PopupAt = {}): void {
   if (!w || !h) return;
   let from = o.from && "getBounds" in o.from ? canvasBox(o.from) : (o.from as Box | undefined);
   let sides = o.sides;
+  const lit = !from && o.at ? highlighted() : null;
+  if (lit) (from = lit), (sides ??= ["right", "left", "above", "below"]);
   // A finger's point (EXTRAS holdStays): beside the fingertip, above it first (the hand is below), never under it
   // (2026-11-03: a held stack's pop-up came up under his thumb).
   if (!from && o.at && screenSize.touch && extra("holdStays")) {

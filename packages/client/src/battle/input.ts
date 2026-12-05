@@ -1,15 +1,16 @@
 // The battle's pointer: hover and clicks, taps (a first tap previews, a second does it), the magnifier under a
 // dragged finger, the one-handed pad beside the field, the upright portraits' picks and the attack-side picker.
+import { AIM, LIT } from "../ui/blocks/palette.ts";
 import type { BattleView } from "./view.ts";
 import { logPlay } from "../feedback/recent.ts";
 import { extra } from "../settings.ts";
 import { isTouchLongPress, untilReleased } from "../touch.ts";
-import { attackApproaches, attackPositions, type BattleState, type Unit, activeUnit, alive, stats, unitAt, unitHexes, controlSide, tacticsSpot, actsByItself } from "@heroes/core";
+import { attackApproaches, attackPositions, type BattleState, type Unit, activeUnit, alive, stats, unitAt, unitHexes, controlSide, actsByItself } from "@heroes/core";
 import { screenSize } from "../ui/screen.ts";
 import { Container, Graphics, Rectangle, Sprite, Texture } from "pixi.js";
 import { label } from "../ui/kit.ts";
 import { textPopup } from "../ui/dialogs.ts";
-import { approachPoint, intentKey } from "./intent.ts";
+import { approachPoint, intentKey, tacticsHead } from "./intent.ts";
 import { BAR_Y, SCREEN_W, cellOrigin, hexAtPoint, hexCenter, CROP_X, CROP_W } from "./layout.ts";
 import { Loupe, cursorTexture } from "./loupe.ts";
 import { hexRing } from "./unitSprite.ts";
@@ -68,7 +69,7 @@ export class BattleInput {
       if (this.v.bar.barTip && !this.inBar(e.target as Container)) this.v.bar.barTip = null;
       const p = e.getLocalPosition(this.v.root);
       this.v.pointer = { x: p.x, y: p.y };
-      this.v.aim.refreshHover();
+      this.v.aim.pointerMoved();
       const d = this.fingerDrag;
       if (d && e.pointerType === "touch") {
         if (!d.on && Math.hypot(e.global.x - d.x, e.global.y - d.y) * screenSize.css > 12) {
@@ -130,9 +131,11 @@ export class BattleInput {
           const hex = hexAtPoint(this.v.pointer.x, this.v.pointer.y);
           const s = this.v.state;
           const at = hex >= 0 ? unitAt(s, hex) : undefined;
-          if (hex >= 0 && !(at && at.side === s.tactics!.side) && tacticsSpot(s, this.v.tacticSel, hex) && this.armed !== `place:${hex}`) {
-            this.armed = `place:${hex}`;
-            this.v.aim.markHexes(unitHexes(s, this.v.tacticSel, hex), 0xffe070, 0.55);
+          const head = tacticsHead(s, this.v.tacticSel, hex);
+          if (head >= 0 && !(at && at.side === s.tactics!.side) && this.armed !== `place:${head}`) {
+            this.armed = `place:${head}`;
+            this.v.aim.markRange(s, this.v.tacticSel, head, true);
+            this.v.aim.markHexes(unitHexes(s, this.v.tacticSel, head), LIT, 0.55);
             this.v.setHint(tr("Tap again to place it there."));
             return;
           }
@@ -275,18 +278,23 @@ export class BattleInput {
     // The stacks drawn smaller for the picture (the owner: they hid the hexes being aimed at), as the attack's popup does.
     // Their counts too, about the size they have on the field (2026-11-02T23-46: the magnified ones were huge),
     // each shrunk about its own centre.
+    // The counts drawn in with their stacks, toward each one's feet as the stack shrinks about them (the owner's note
+    // 2026-11-04 21:50: in the magnifier the labels stood off where the whole-size stacks' edges were).
+    const shrunk = () => [...this.v.sprites.values()].filter((sp) => !sp.destroyed);
     const shrink = () => {
-      const shrunk = [...this.v.sprites.values()].filter((sp) => !sp.destroyed);
-      const boxes = shrunk.map((sp) => sp.countBox).filter((b) => !b.destroyed);
+      const stacks = shrunk();
+      const pairs = stacks.filter((sp) => !sp.countBox.destroyed && sp.countBox.parent).map((sp) => ({ b: sp.countBox, feet: sp.countBox.parent!.toLocal(sp.toGlobal({ x: 0, y: 0 })) }));
+      const boxes = pairs.map((p) => p.b);
       const was = boxes.map((b) => ({ x: b.x, y: b.y, sx: b.scale.x, sy: b.scale.y }));
-      for (const sp of shrunk) sp.scale.set(sp.scale.x * 0.65, sp.scale.y * 0.65);
-      boxes.forEach((b, i) => {
+      for (const sp of stacks) sp.scale.set(sp.scale.x * 0.65, sp.scale.y * 0.65);
+      pairs.forEach(({ b, feet }, i) => {
         const w = b.width, h = b.height;
+        const cx = was[i].x + w / 2, cy = was[i].y + h / 2;
         b.scale.set(was[i].sx * 0.5, was[i].sy * 0.5);
-        b.position.set(was[i].x + (w - b.width) / 2, was[i].y + (h - b.height) / 2);
+        b.position.set(feet.x + (cx - feet.x) * 0.65 - b.width / 2, feet.y + (cy - feet.y) * 0.65 - b.height / 2);
       });
       return () => {
-        shrunk.forEach((sp) => sp.destroyed || sp.scale.set(sp.scale.x / 0.65, sp.scale.y / 0.65));
+        stacks.forEach((sp) => sp.destroyed || sp.scale.set(sp.scale.x / 0.65, sp.scale.y / 0.65));
         boxes.forEach((b, i) => b.destroyed || (b.scale.set(was[i].sx, was[i].sy), b.position.set(was[i].x, was[i].y)));
       };
     };
@@ -305,7 +313,7 @@ export class BattleInput {
       const a = this.padAim;
       this.clearAimRing();
       if (!a) return;
-      this.aimRing.circle(a.x, a.y, 16).stroke({ color: 0xffd34a, width: 3 }).circle(a.x, a.y, 3).fill(0xffd34a);
+      this.aimRing.circle(a.x, a.y, 16).stroke({ color: AIM, width: 3 }).circle(a.x, a.y, 3).fill(AIM);
       if (!this.aimRing.parent) this.v.root.addChildAt(this.aimRing, this.v.root.getChildIndex(this.v.touch.layer));
       if (!this.aimCursor.parent) this.v.root.addChildAt(this.aimCursor, this.v.root.getChildIndex(this.v.touch.layer));
       // As a mouse hovering there: the move or attack shows, with its line.
@@ -465,7 +473,7 @@ export class BattleInput {
     pic.position.set(c.x - size / 2, c.y - size / 2);
     pic.eventMode = "static";
     pic.on("pointertap", (e) => e.stopPropagation());
-    box.addChild(pic, new Graphics().rect(c.x - size / 2, c.y - size / 2, size, size).stroke({ color: 0xffd34a, width: Math.max(2, 3 * k) }));
+    box.addChild(pic, new Graphics().rect(c.x - size / 2, c.y - size / 2, size, size).stroke({ color: AIM, width: Math.max(2, 3 * k) }));
     pic.on("destroyed", () => tex.destroy(true));
     // Every hex's edge over the picture, so the exact hex and side can be picked.
     const grid = new Container();
@@ -495,10 +503,10 @@ export class BattleInput {
       const p = toLayer(off);
       const ring = new Graphics()
         .circle(0, 0, 19 * Z * k)
-        .fill({ color: 0xffd34a, alpha: 0.25 })
+        .fill({ color: AIM, alpha: 0.25 })
         .stroke({ color: 0x000000, width: 5 * k })
         .circle(0, 0, 19 * Z * k)
-        .stroke({ color: 0xffd34a, width: 3 * k });
+        .stroke({ color: AIM, width: 3 * k });
       ring.position.set(p.x, p.y);
       ring.eventMode = "static";
       ring.cursor = "pointer";

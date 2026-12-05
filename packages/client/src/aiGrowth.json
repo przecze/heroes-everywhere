@@ -1,27 +1,27 @@
 {
  "days": 28,
  "seeds": 8,
- "stamp": "b1afc266e4f339ab",
+ "stamp": "48b7093328ee3833",
  "card": {
-  "weeks": 118,
-  "leftOfGrowth": 0.3783126144768709,
-  "mainShare": 0.8702639682667201,
-  "inGarrisons": 0.06560326787429357,
-  "bareTowns": 1.9915254237288136,
+  "weeks": 98,
+  "leftOfGrowth": 0.310718644824701,
+  "mainShare": 0.9249285410368393,
+  "inGarrisons": 0.08164580340454919,
+  "bareTowns": 3.13265306122449,
   "lostToMonsters": 0,
-  "townsLost": 0.06779661016949153,
-  "endArmy": 40928,
-  "gold": 3960
+  "townsLost": 0.29591836734693877,
+  "endArmy": 28131,
+  "gold": 4580
  },
  "raid": {
-  "weeks": 97,
-  "leftOfGrowth": 0.28255935276570776,
-  "mainShare": 0.9017762034831044,
-  "inGarrisons": 0.04373725967176804,
-  "bareTowns": 1.907216494845361,
+  "weeks": 78,
+  "leftOfGrowth": 0.36619121732106624,
+  "mainShare": 0.9197951644061968,
+  "inGarrisons": 0.02947448867086141,
+  "bareTowns": 3.0128205128205128,
   "lostToMonsters": 0,
-  "townsLost": 0.5510204081632653,
-  "endArmy": 30877,
-  "gold": 2980
+  "townsLost": 0.3924050632911392,
+  "endArmy": 24758,
+  "gold": 4850
  }
 }

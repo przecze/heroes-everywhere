@@ -3,6 +3,7 @@
 // upright band between the heroes, and the portraits in the upright log. The creature's small portrait on its
 // side's flag colour, the count in the corner as on every army slot, the stack to move in a gold frame.
 // client/test/sharedPieces.test.ts keeps every other battle file from drawing one.
+import { AIM } from "../ui/blocks/palette.ts";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { slotCount } from "../ui/kit.ts";
 
@@ -35,7 +36,7 @@ export function queueCell(o: QueueCellLook): Container {
     p.alpha = o.nextRound ? 0.6 : 1;
     c.addChild(p);
   }
-  if (o.current) c.addChild(new Graphics().rect(line / 2, line / 2, z - line, z - line).stroke({ color: 0xffd34a, width: line + 1 }));
+  if (o.current) c.addChild(new Graphics().rect(line / 2, line / 2, z - line, z - line).stroke({ color: AIM, width: line + 1 }));
   else if (o.picked) c.addChild(new Graphics().rect(line / 2, line / 2, z - line, z - line).stroke({ color: 0xffffff, width: line + 1 }));
   if (o.count !== undefined) {
     // The army slots' count: tiny on the desktop's small cells, medfont on a finger's (scaled with the cell).

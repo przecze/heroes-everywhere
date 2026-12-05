@@ -9,7 +9,6 @@
 //   node packages/sim/src/battlecheck.ts [creature id or name]      DEBUG=1 prints every failure
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ResourceStore } from "@heroes/formats/node";
 import {
   type Ability,
   type BattleEvent,
@@ -27,7 +26,6 @@ import {
   aiStep,
   applyAction,
   areAdjacent,
-  buildGameData,
   canShoot,
   canStand,
   hexCol,
@@ -48,13 +46,12 @@ import {
   unitHexes,
   battleAiRefusals,
   type OurLine,
-  logLines,GAME_LINE_FILES,
+  logLines,
 } from "@heroes/core";
+import { loadGameData } from "./gameFiles.ts";
 
 const root = join(import.meta.dirname, "../../..");
-const store = new ResourceStore((process.env.HEROES_DATA_DIRS ?? "").split(":").filter(Boolean), (process.env.HEROES_LOOSE_DIRS ?? "").split(":").filter(Boolean));
-const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits", ...GAME_LINE_FILES] as const;
-const data = buildGameData(Object.fromEntries(files.map((f) => [f, store.get(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+const data = loadGameData();
 const spells = data.spells ?? [];
 const only = process.argv[2];
 
@@ -931,7 +928,9 @@ function prove(c: CreatureStats): Proof | null {
   const checkable = abilities.filter((a) => a.type === "FIGHTS" || checkerFor(c, a));
   const unchecked = abilities.filter((a) => a.type !== "FIGHTS" && !checkerFor(c, a)).map(label);
   const proven = new Map<string, true | string>();
-  for (let seed = 1; seed <= 8 && [...proven.values()].filter((v) => v === true).length < checkable.length; seed++) {
+  // (Up to 16 seeds: a 1-in-12 chance needs enough blows; the Devils' bad-luck aura saw too few enemy strikes in 8 once
+  // the battle AI stopped holding back, 2026-11-04. A proof found early stops the seeds as before.)
+  for (let seed = 1; seed <= 16 && [...proven.values()].filter((v) => v === true).length < checkable.length; seed++) {
     let run: Run;
     try {
       run = play(r, seed, c.id);

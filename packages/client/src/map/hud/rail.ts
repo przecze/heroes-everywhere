@@ -1,17 +1,20 @@
 // The touch HUD's bottom right: the buttons used every turn, + and −, the small minimap: three widgets, each its own
 // shape, and where they go.
+import { explain } from "../../ui/dialogs.ts";
+import { GLYPH } from "../../ui/blocks/palette.ts";
 import { Container, Graphics, Rectangle } from "pixi.js";
 import { tr, reason } from "../../i18n/index.ts";
 import { extra } from "../../settings.ts";
 import { WHITE, YELLOW } from "../../text.ts";
 import { DefButton, blankButtonNow } from "../../ui/kit.ts";
 import { holdTip } from "../../ui/holdTip.ts";
-import { GOLD as GOLD_TRIM } from "../../ui/blocks/menuBlocks.ts";
+import { zoomSquare } from "../../ui/blocks/zoomSquare.ts";
 import { screenSize } from "../../ui/screen.ts";
 import { ResourceBar } from "../../ui/blocks/resourceBar.ts";
 import { dateParts } from "@heroes/core";
 import { track } from "../../usage.ts";
 import type { HudButton } from "../hud.ts";
+import { othersMove, whoseTurn } from "./whoseTurn.ts";
 import type { MobileHud } from "../mobileHud.ts";
 import { GAP, K, type Rgb, ZOOM_SQUARE, backing, text } from "./look.ts";
 
@@ -47,7 +50,7 @@ export class ButtonRail {
       const b = new DefButton(def, 0, 0, player);
       b.scale.set(K);
       b.disabled = !enabled;
-      if (!enabled && hud.offTurn) b.explain(hud.offTurn.modals, player, () => reason(hud.offTurn!.why()));
+      if (!enabled && hud.offTurn) explain(b, hud.offTurn.modals, player, () => reason(hud.offTurn!.why()));
       b.onClick = () => (typeof name === "function" ? name() : hud.onButton(name));
       return b;
     };
@@ -64,7 +67,7 @@ export class ButtonRail {
     if (nextOn) holdTip(more, () => tr("More: the spellbook, the kingdom, quests, the puzzle map, digging, options and the rest of the game's buttons."));
     const end = make("iam001.def", "endTurn", myTurn);
     const follow = following ? this.followButton() : null;
-    const next = nextOn && !follow ? make("iam000.def", "nextHero", myTurn) : null;
+    const next = nextOn && !follow ? make("iam000.def", "nextHero", myTurn && hud.wandering?.() !== false) : null;
     if (next) next.label = "button: Next hero";
     const row = hud.store.shape().buttons === "row";
     let bw: number;
@@ -123,6 +126,25 @@ export class ButtonRail {
       days.cursor = "pointer";
       days.on("pointertap", (e) => (e.stopPropagation(), hud.sayDate(day)));
       holdTip(days, () => tr("The week's days: %1. Tap: the date in words.", tr("Month %1, Week %2, Day %3", ...dateParts(day))));
+    }
+    // The others' turn: whose it is stays on End turn, the mover's crest and the hourglass running, as the original's
+    // info box has them (2026-11-12, a long computers' turn: "I'm stuck on enemy turn?"; the toast naming the
+    // mover had gone after its moment, and greyed buttons alone said nothing). The button under it still explains.
+    const l = hud.last;
+    if (l && othersMove(l.s, l.me, myTurn)) {
+      const { crest, glass } = await whoseTurn(l.s, l.me);
+      const turn = new Container();
+      turn.label = "whose turn: the mover's crest and the hourglass";
+      turn.eventMode = "none";
+      turn.addChild(new Graphics().rect(3, 3, 58, 26).fill({ color: 0x000000, alpha: 0.6 }));
+      const k = 26 / 64;
+      if (crest) (crest.scale.set(k), crest.position.set(8, 3), turn.addChild(crest));
+      glass.scale.set(k);
+      glass.position.set(crest ? 34 : 20, 3);
+      turn.addChild(glass);
+      turn.scale.set(K);
+      turn.position.copyFrom(end.position);
+      extras.push(turn);
     }
     block.addChild(backing(bw + 2 * GAP, bh + 2 * GAP), ...small, ...(next ? [next] : []), ...(follow ? [follow] : []), end, ...extras, ...(days ? [days] : []));
     block.children[0].position.set(-GAP, -GAP);
@@ -261,7 +283,7 @@ export class ButtonRail {
     tab.label = "button: move the buttons to the other side";
     tab.addChild(backing(30, 64, 0.8));
     const g = new Graphics();
-    const arrow = (cy: number, dir: 1 | -1) => g.poly([15 - 9 * dir, cy, 15 + 3 * dir, cy - 7, 15 + 3 * dir, cy + 7]).fill({ color: 0xe5d77b });
+    const arrow = (cy: number, dir: 1 | -1) => g.poly([15 - 9 * dir, cy, 15 + 3 * dir, cy - 7, 15 + 3 * dir, cy + 7]).fill({ color: GLYPH });
     arrow(22, -1);
     arrow(42, 1);
     tab.addChild(g);
@@ -285,20 +307,7 @@ export class ButtonRail {
    * 22:01), a gold rim and a gold sign on the panel's dark, `s` HUD pixels; its target never under a finger's.
    */
   private zoomButton(name: "zoomIn" | "zoomOut", s: number): Container {
-    const gold = 0xf2d674;
-    const b = new Container();
-    const g = new Graphics();
-    g.roundRect(0, 0, s, s, 4).fill({ color: 0x1a0f06, alpha: 0.9 }).stroke({ color: 0x000000, width: 3, alpha: 0.6 }).roundRect(0, 0, s, s, 4).stroke({ color: GOLD_TRIM, width: 2 });
-    const l = Math.round(s * 0.5);
-    const t = Math.max(4, Math.round(l / 5));
-    g.rect(Math.round((s - l) / 2), Math.round((s - t) / 2), l, t).fill(gold);
-    if (name === "zoomIn") g.rect(Math.round((s - t) / 2), Math.round((s - l) / 2), t, l).fill(gold);
-    b.addChild(g);
-    b.eventMode = "static";
-    b.cursor = "pointer";
-    b.label = `button: ${name === "zoomIn" ? "zoom in" : "zoom out"}`;
-    const f = this.hud.finger;
-    b.hitArea = new Rectangle(Math.min(0, (s - f) / 2), Math.min(0, (s - f) / 2), Math.max(s, f), Math.max(s, f));
+    const b = zoomSquare(name === "zoomIn", s, this.hud.finger);
     b.on("pointertap", () => (track(`hud:${name}`), this.hud.onButton(name)));
     holdTip(b, () => (name === "zoomIn" ? tr("Zoom in: the map bigger (two fingers pinch too).") : tr("Zoom out: more of the map (two fingers pinch too).")));
     return b;

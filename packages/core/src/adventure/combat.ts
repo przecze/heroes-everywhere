@@ -1,32 +1,46 @@
 // Fights on the adventure map: the heroes and armies sent into battle, sieges, and what a
 // finished battle leaves behind (experience, necromancy, captured towns, fallen heroes).
+import { fightPicture } from "../battle/aiForesee.ts";
+import { XP_MAIN, XP_OTHER } from "./xpWorth.ts";
+import { rememberFight } from "./aiView.ts";
 import { type SiegeSetup } from "../battle/siege.ts";
 import { feelsMorale } from "../creatures.ts";
 import { skillFactor, withLearning } from "../specialty.ts";
-import { SPECIAL, hasSpecial, necromancyBoost, siegeBonuses, startingRunes } from "./townSpecials.ts";
-import { createBattle, type BankLayout, type BattleState } from "../battle/state.ts";
+import { necromancyBoost, siegeBonuses, startingRunes } from "./townSpecials.ts";
+import { SPECIAL, hasSpecial } from "./buildings.ts";
+import { createBattle, type BankLayout, type BattleState, type MoraleLuckPart } from "../battle/state.ts";
 import { BATTLEFIELDS } from "../battle/fields.ts";
-import { battleExperience, gainRunes, oblivion, startBattle } from "../battle/rules.ts";
+import { battleExperience, startBattle } from "../battle/rules.ts";
+import { gainRunes, oblivion } from "../battle/units.ts";
+import { townOfArmy } from "../battle/morale.ts";
 import { HERO_CLASSES, HERO_INFO, HERO_PORTRAITS } from "../heroData.ts";
 import { randInt } from "../rng.ts";
-import { tavernReturn } from "./create.ts";
+import { tavernReturn } from "./heroFactory.ts";
 import { BANKS } from "../bankData.ts";
 import { checkGameEnd } from "./conditions.ts";
 import { MAX_LEVEL, experienceForLevel } from "./experience.ts";
+import { ARMY_SKILLS, LEARN_BY_GAME, armySkillUse, learningUse } from "./learningUse.ts";
 import { mapData } from "./objects.ts";
+import { lineText } from "../gameLines.ts";
 import { ARTIFACT_INFO } from "../artifactData.ts";
-import { bonusArtifacts, disassemble, MACHINE_CREATURE, MACHINE_SLOT, battleBonuses, bonus, effectivePrimary, enemyBonus, giveArtifact, hasBonus, heroMachines, heroSpells, capsAtZero, wornArtifacts } from "./artifacts.ts";
+import { SLOT, bonusArtifacts, disassemble, MACHINE_CREATURE, MACHINE_SLOT, battleBonuses, bonus, effectivePrimary, enemyBonus, giveArtifact, giveScroll, SPELL_SCROLL, hasBonus, heroMachines, heroSpells, capsAtZero, wornArtifacts } from "./artifacts.ts";
 import { maxMana } from "./magic.ts";
 import { refreshMovement } from "./movement.ts";
-import type { SpellInfo } from "../spells.ts";
+import { SPELL, isBookSpell, type SpellInfo } from "../spells.ts";
 import { LEVEL_NAMES, NECROMANCY, SKILLS, SKILL_NAMES, aiSkillChoice, learnSkill, levelUpOffer, skillLevel } from "../skills.ts";
 import { type AdventureState, type AdvObject, type ArmySlot, type Hero, Obj, type TextRef } from "./types.ts";
 import { Terrain, type World } from "./world.ts";
-import { B, dwellingId, dwellingLevel, fortLevel, levelCount, townInfo, garrisonHero } from "./town.ts";
-import { type AdventureEvent, abandonedMine, addToArmy, bankReward, passIfOut, week } from "./rules.ts";
-import { captureObject, claimDwelling, monsterReward, openBox, splitMonster } from "./visit.ts";
+import { groundPatch } from "./grounds.ts";
+import { dwellingId, dwellingLevel, fortLevel, levelCount, garrisonHero } from "./town.ts";
+import { B, townInfo } from "./buildings.ts";
+import { type AdventureEvent, abandonedMine, bankReward, passIfOut, week } from "./rules.ts";
+import { joinerEvents, placeStack } from "./offer.ts";
+import { captureObject, claimDwelling, monsterReward, openBox, splitMonster, visitBehindGuard } from "./visit.ts";
 import { afterScriptBattle } from "./scripts.ts";
 import { isCampaignYog } from "./campaign.ts";
+
+/** A player with no town: a hero of theirs who retreats can't be hired back (BattleSideState.homeless). */
+const homeless = (s: AdventureState, player: number): true | undefined => (s.objects.some((o) => o.town && !o.removed && o.owner === player) ? undefined : true);
 
 let spellTable: SpellInfo[] = [];
 
@@ -56,12 +70,34 @@ export function grailsOf(s: AdventureState, player: number): Set<string> {
   return out;
 }
 
-/** One line of the hero screen's morale or luck explanation: an ARRAYTXT line ("\nExpert Leadership +3"), or an artifact or building and its value. */
-export interface MoraleLuckPart {
-  id?: number;
-  args?: (string | number)[];
-  name?: string;
-  val: number;
+/**
+ * The hero's own morale and luck, apart from the army and the skills: artifacts (two of a kind once, as in battle), the
+ * Grail structures, places visited until the next battle; and what the hero's artifacts take from the enemy. The same
+ * sources battleHero sums, so the hero screen and the battle's creature window explain the same numbers.
+ */
+function heroOwnParts(h: Hero, s?: AdventureState, w?: World) {
+  const morale: MoraleLuckPart[] = [];
+  const luck: MoraleLuckPart[] = [];
+  const enemyMorale: MoraleLuckPart[] = [];
+  const enemyLuck: MoraleLuckPart[] = [];
+  for (const id of bonusArtifacts(h))
+    for (const bn of ARTIFACT_INFO[id]?.bonuses ?? []) {
+      if (!bn.val || (bn.type !== "MORALE" && bn.type !== "LUCK")) continue;
+      const part = { name: w?.data.artifacts?.[id]?.name ?? "", artifact: id, val: bn.val };
+      if (!bn.limiters?.length) (bn.type === "MORALE" ? morale : luck).push(part);
+      else if (bn.limiters.includes("OPPOSITE_SIDE")) (bn.type === "MORALE" ? enemyMorale : enemyLuck).push(part);
+    }
+  const grails = s ? grailsOf(s, h.owner) : new Set<string>();
+  if (grails.has("castle")) morale.push({ name: w?.data.townTexts?.names[0]?.[B.GRAIL] || "Colossus", val: 2 });
+  if (grails.has("rampart")) luck.push({ name: w?.data.townTexts?.names[1]?.[B.GRAIL] || "Spirit Guardian", val: 2 });
+  // Places visited and other bonuses until the next battle.
+  const tempMorale = (h.temp?.morale ?? 0) + (h.timed ?? []).filter((t) => t.active && t.type === "MORALE").reduce((a, t) => a + (t.val ?? 0), 0);
+  const tempLuck = (h.temp?.luck ?? 0) + (h.timed ?? []).filter((t) => t.active && t.type === "LUCK").reduce((a, t) => a + (t.val ?? 0), 0);
+  if (tempMorale) morale.push({ id: tempMorale > 0 ? 110 : 109, args: [Math.abs(tempMorale)], val: tempMorale });
+  if (tempLuck) luck.push({ id: tempLuck > 0 ? 79 : 78, args: [Math.abs(tempLuck)], val: tempLuck });
+  // The Spirit of Oppression and the Hourglass of the Evil Hour: never above 0.
+  const capper = (type: string) => wornArtifacts(h).find((id) => ARTIFACT_INFO[id]?.bonuses?.some((bn) => bn.type === type && bn.val === 0 && !bn.limiters?.length));
+  return { morale, luck, enemyMorale, enemyLuck, noMorale: capper("MORALE"), noLuck: capper("LUCK") };
 }
 
 /**
@@ -74,11 +110,10 @@ export function heroMoraleLuckParts(s: AdventureState, w: World, h: Hero): { mor
   const b = battleHero(h, s);
   const army = h.army.flatMap((a) => (a ? [w.creatures[a.creature]] : [])).filter((c) => !!c);
   const has = (c: (typeof army)[number], t: string) => c.abilities.some((a) => a.type === t);
-  const towns = new Set(army.map((c) => (c.faction === "neutral" ? `n${c.key}` : c.faction)));
+  const towns = new Set(army.map((c) => townOfArmy(c.faction, c.key, b.unitedArmy)));
   const moraleParts: MoraleLuckPart[] = [];
   const luckParts: MoraleLuckPart[] = [];
-  const evil = ["inferno", "necropolis", "dungeon"];
-  const united = b.unitedArmy === "all" || (b.unitedArmy === "nonEvil" && !army.some((c) => evil.includes(c.faction)));
+  const united = b.unitedArmy === "all";
   if (towns.size === 1) moraleParts.push({ id: 115, val: 1 });
   else if (towns.size >= 3 && !united) moraleParts.push({ id: 114, args: [towns.size, -(towns.size - 2)], val: -(towns.size - 2) });
   const aura = army.find((c) => (c.abilities.find((a) => a.type === "MORALE" && a.subtype !== "minimum")?.val ?? 0) > 0);
@@ -88,32 +123,19 @@ export function heroMoraleLuckParts(s: AdventureState, w: World, h: Hero): { mor
   if (lead) moraleParts.push({ id: 104 + lead, val: lead });
   const luckSkill = skillLevel(h.skills, "luck");
   if (luckSkill) luckParts.push({ id: 73 + luckSkill, val: luckSkill });
-  // Artifacts by name (the original's list names a few of its own; every one is named the same way).
-  // Two of a kind count once, as in battle (bonusArtifacts).
-  for (const id of bonusArtifacts(h))
-    for (const bn of ARTIFACT_INFO[id]?.bonuses ?? []) {
-      if (bn.limiters?.length || !bn.val || (bn.type !== "MORALE" && bn.type !== "LUCK")) continue;
-      (bn.type === "MORALE" ? moraleParts : luckParts).push({ name: w.data.artifacts?.[id]?.name ?? "", val: bn.val });
-    }
-  const grails = grailsOf(s, h.owner);
-  if (grails.has("castle")) moraleParts.push({ name: w.data.townTexts?.names[0]?.[B.GRAIL] || "Colossus", val: 2 });
-  if (grails.has("rampart")) luckParts.push({ name: w.data.townTexts?.names[1]?.[B.GRAIL] || "Spirit Guardian", val: 2 });
-  // Places visited and other bonuses until the next battle.
-  const tempMorale = (h.temp?.morale ?? 0) + (h.timed ?? []).filter((t) => t.active && t.type === "MORALE").reduce((a, t) => a + (t.val ?? 0), 0);
-  const tempLuck = (h.temp?.luck ?? 0) + (h.timed ?? []).filter((t) => t.active && t.type === "LUCK").reduce((a, t) => a + (t.val ?? 0), 0);
-  if (tempMorale) moraleParts.push({ id: tempMorale > 0 ? 110 : 109, args: [Math.abs(tempMorale)], val: tempMorale });
-  if (tempLuck) luckParts.push({ id: tempLuck > 0 ? 79 : 78, args: [Math.abs(tempLuck)], val: tempLuck });
+  const own = heroOwnParts(h, s, w);
+  moraleParts.push(...own.morale);
+  luckParts.push(...own.luck);
   let morale = moraleParts.reduce((a, p) => a + p.val, 0);
   let luck = luckParts.reduce((a, p) => a + p.val, 0);
   // The Spirit of Oppression and the Hourglass of the Evil Hour: never above 0.
-  const capper = (type: string) => wornArtifacts(h).find((id) => ARTIFACT_INFO[id]?.bonuses?.some((bn) => bn.type === type && bn.val === 0 && !bn.limiters?.length));
   if (b.noMorale) {
     morale = Math.min(morale, 0);
-    moraleParts.push({ id: 119, args: [w.data.artifacts?.[capper("MORALE") ?? -1]?.name ?? ""], val: 0 });
+    moraleParts.push({ id: 119, args: [w.data.artifacts?.[own.noMorale ?? -1]?.name ?? ""], artifact: own.noMorale, val: 0 });
   }
   if (b.noLuck) {
     luck = Math.min(luck, 0);
-    luckParts.push({ id: 82, args: [w.data.artifacts?.[capper("LUCK") ?? -1]?.name ?? ""], val: 0 });
+    luckParts.push({ id: 82, args: [w.data.artifacts?.[own.noLuck ?? -1]?.name ?? ""], artifact: own.noLuck, val: 0 });
   }
   const clamp = (v: number) => Math.max(-3, Math.min(3, v));
   return { morale: clamp(morale), luck: clamp(luck), moraleParts, luckParts };
@@ -124,9 +146,23 @@ export function heroMoraleLuck(s: AdventureState, w: World, h: Hero): { morale: 
   return { morale, luck };
 }
 
-function battleHero(h: Hero, s?: AdventureState, bank = false) {
+/** An artifact's worth by its class (treasure, minor, major, relic), in gold of army. */
+const ARTIFACT_STAKE: Record<string, number> = { T: 1200, N: 2500, J: 4500, R: 9000 };
+/**
+ * What a hero is worth to its owner beyond a fresh one from the tavern (BattleSideState.stake): its experience at the
+ * price the computer buys a fight's experience at (plan/graph.ts: the main hero's levels win the later fights, another
+ * hero's hardly count), and its artifacts, which a beaten hero leaves to the winner (the spellbook and the war machines aside).
+ */
+function stakeOf(s: AdventureState, w: World, h: Hero): number {
+  const carried = [...(h.equipped ?? []), ...(h.backpack ?? [])].filter((id) => id >= 0);
+  const main = s.players[h.owner]?.aiFresh?.main === h.id;
+  return h.experience * (main ? XP_MAIN : XP_OTHER) + carried.reduce((a, id) => a + (ARTIFACT_STAKE[w.data.artifacts[id]?.tier ?? ""] ?? 0), 0);
+}
+
+function battleHero(h: Hero, s?: AdventureState, bank = false, w?: World) {
   // The Colossus (+2 morale) and Spirit Guardian (+2 luck) help all the owner's heroes.
   const grails = s ? grailsOf(s, h.owner) : new Set<string>();
+  const own = heroOwnParts(h, s, w);
   return {
     name: h.name,
     heroClass: h.heroClass,
@@ -155,6 +191,13 @@ function battleHero(h: Hero, s?: AdventureState, bank = false) {
     enemySpellPower: enemyBonus(h, "PRIMARY_SKILL"),
     noMorale: capsAtZero(h, "MORALE"),
     noLuck: capsAtZero(h, "LUCK"),
+    // (What the numbers above are made of, for the creature window's explanation; no rule reads them.)
+    moraleParts: own.morale.length ? own.morale : undefined,
+    luckParts: own.luck.length ? own.luck : undefined,
+    enemyMoraleParts: own.enemyMorale.length ? own.enemyMorale : undefined,
+    enemyLuckParts: own.enemyLuck.length ? own.enemyLuck : undefined,
+    noMoraleArtifact: own.noMorale,
+    noLuckArtifact: own.noLuck,
     diplomat: wornArtifacts(h).includes(DIPLOMATS_CLOAK) || undefined,
   };
 }
@@ -192,11 +235,12 @@ export function raiseDead(s: AdventureState, w: World, h: Hero, b: BattleState, 
     const text: TextRef = count === 1 ? { file: "genrltxt", id: 146, args: [c?.name ?? "Skeleton"] } : { file: "genrltxt", id: 145, args: [count, c?.plural ?? "Skeletons"] };
     return [{ e: "visit", hero: h.id, object: -1, message, text, components: [{ kind: "creature", id, amount: count }] }];
   };
-  if (addToArmy(h, raised, n)) return raise(raised, n);
+  // (Necromancy is no gift: with no room nothing rises, as in the original; creatureOffers.test.ts knows it.)
+  if (placeStack(h.army, raised, n)) return raise(raised, n);
   // No room, but upgraded ones in the army (Skeleton Warriors...): two thirds as many of those.
   const upgraded = raised + 1;
   const m = Math.floor((n * 2) / 3);
-  if (m > 0 && h.army.some((x) => x?.creature === upgraded) && addToArmy(h, upgraded, m)) return raise(upgraded, m);
+  if (m > 0 && h.army.some((x) => x?.creature === upgraded) && placeStack(h.army, upgraded, m)) return raise(upgraded, m);
   return [];
 }
 
@@ -204,43 +248,6 @@ const stacksOf = (army: (ArmySlot | null)[]) => army.filter((a) => a).map((a) =>
 const controllerOf = (s: AdventureState, color: number) => (s.players[color]?.controller === "human" ? "human" : "ai");
 
 const TERRAIN_NAMES = ["dirt", "sand", "grass", "snow", "swamp", "rough", "subterra", "lava", "water", "rock", "highlands", "wasteland"];
-/** The magic grounds (map objects laid over the terrain) and the battlefield each gives (VCMI's CGTerrainPatch). */
-const SPECIAL_GROUND: Record<number, string> = {
-  21: "cursed_ground", 46: "magic_plains", 222: "clover_field", 223: "cursed_ground", 224: "evil_fog",
-  226: "fiery_fields", 227: "holy_ground", 228: "lucid_pools", 229: "magic_clouds", 230: "magic_plains", 231: "rocklands",
-};
-/** Their art's size in tiles by the def's last digit (avxcf0 6x4 ... avxcf7 2x5), the bottom-right tile at the object. */
-/** HotA's overlay grounds (the mod's terrainOverlays), by their map pictures: the field and each picture's size. */
-const OVERLAYS: [RegExp, string, [number, number][]][] = [
-  [/^zice0([1-8])/i, "cracked_ice", [[6, 4], [8, 6], [6, 6], [8, 3], [3, 6], [3, 3], [5, 2], [2, 5]]],
-  [/^zsand0([0-7])/i, "dunes", [[6, 4], [8, 6], [6, 6], [8, 3], [3, 6], [3, 3], [5, 2], [2, 5]]],
-  [/^avxfld0([0-7])/i, "fields_of_glory", [[6, 4], [8, 6], [6, 6], [8, 3], [3, 5], [3, 3], [4, 2], [3, 6]]],
-];
-function overlayGround(def: string): { field: string; size: [number, number] } | undefined {
-  for (const [re, field, sizes] of OVERLAYS) {
-    const m = re.exec(def);
-    if (m) return { field, size: sizes[Number(m[1]) - (field === "cracked_ice" ? 1 : 0)] };
-  }
-  return undefined;
-}
-const PATCH_SIZE: [number, number][] = [[6, 4], [8, 6], [6, 6], [8, 3], [3, 6], [3, 3], [5, 2], [2, 5]];
-
-/**
- * The magic ground (or HotA overlay) laid over a tile, if any: its battlefield and the map object's
- * type (whose name is the ground's: "Cursed Ground"). Decorations, kept only in the map: they never change.
- */
-export function groundPatch(w: World, at: { x: number; y: number; z: number }): { field: string; type: number } | undefined {
-  for (const o of w.map.objects) {
-    if (o.z !== at.z) continue;
-    const def = w.map.templates[o.template]?.def ?? "";
-    const overlay = overlayGround(def);
-    const field = SPECIAL_GROUND[o.id] ?? overlay?.field;
-    if (!field) continue;
-    const [pw, ph] = overlay?.size ?? PATCH_SIZE[Number(/(\d)\.def$/i.exec(def)?.[1] ?? 0)] ?? PATCH_SIZE[0];
-    if (at.x <= o.x && at.x > o.x - pw && at.y <= o.y && at.y > o.y - ph) return { field, type: o.id };
-  }
-  return undefined;
-}
 
 /**
  * Where a battle at (x, y, z) is fought, as VCMI's battleGetBattlefieldType: a magic ground covering
@@ -274,6 +281,8 @@ export function battleGround(s: AdventureState, w: World, at: { x: number; y: nu
 }
 
 /** Starts a battle of the hero against a defending side; the battle waits under the attacker's colour. */
+const PICTURED = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.FR_PICTURE === "1";
+
 export function fight(
   s: AdventureState,
   w: World,
@@ -302,15 +311,17 @@ export function fight(
       // An Anti-magic Garrison (subtype 1 of both garrisons): no spells in its battle.
       noMagic: s.objects.some((o) => o.id === object && (o.type === 33 || o.type === 219) && o.subid === 1) || undefined,
       sides: [
-        { name: h.name, controller: controllerOf(s, h.owner), owner: h.owner, stacks: stacksOf(h.army), hero: battleHero(h, s, !!bank), tight: h.tight, gold: s.players[h.owner]?.resources[6] },
+        { name: h.name, controller: controllerOf(s, h.owner), owner: h.owner, stacks: stacksOf(h.army), hero: battleHero(h, s, !!bank, w), tight: h.tight, gold: s.players[h.owner]?.resources[6], homeless: homeless(s, h.owner), stake: stakeOf(s, w, h) },
         {
           name: defender.name,
           controller: defender.owner !== undefined && defender.owner >= 0 ? controllerOf(s, defender.owner) : "ai",
           owner: defender.owner !== undefined && defender.owner >= 0 ? defender.owner : undefined,
           stacks: defender.stacks,
-          hero: defender.hero ? battleHero(defender.hero, s) : undefined,
+          hero: defender.hero ? battleHero(defender.hero, s, false, w) : undefined,
           tight: defender.hero?.tight,
           gold: defender.owner !== undefined && defender.owner >= 0 ? s.players[defender.owner]?.resources[6] : undefined,
+          homeless: defender.owner !== undefined && defender.owner >= 0 ? homeless(s, defender.owner) : undefined,
+          stake: defender.hero ? stakeOf(s, w, defender.hero) : undefined,
         },
       ],
     },
@@ -355,6 +366,8 @@ export function fight(
     if (owner !== undefined && startingRunes(s, owner) && !u.machine) gainRunes(battle, u, startingRunes(s, owner));
   }
   startBattle(battle);
+  // (The sims' battle logs carry what the fight looked like at its start: what the fight predictor is checked on.)
+  if (PICTURED) battle.picture = fightPicture(battle);
   s.battles[h.owner] = { hero: h.id, object, defender: defenderHero, battle };
   return [{ e: "battle", hero: h.id, object }];
 }
@@ -381,12 +394,30 @@ export function attackHero(s: AdventureState, w: World, h: Hero, other: Hero): A
   // As the original (VCMI's isBattleOutsideTown): with a garrison hero too, the visiting hero meets
   // the attacker outside the walls, and the garrison hero defends the siege afterwards.
   if (!town || garrisonHero(s, town)) return fight(s, w, h, { name: other.name, stacks: stacksOf(other.army), owner: other.owner, hero: other }, -1, other.id);
-  // Alone, the visiting hero defends the town from behind its walls with the garrison's troops
-  // joined to the army where they fit (VCMI's mergeGarrisonOnSiege): one battle for the town.
-  const t = town.town!;
-  t.garrison = t.garrison.map((a) => (a && addToArmy(other, a.creature, a.count) ? null : a));
-  const all = t.garrison.every((a) => !a);
-  return fight(s, w, h, { name: other.name, stacks: stacksOf(other.army), owner: other.owner, hero: other }, all ? town.id : -1, other.id, siegeOf(town), false, town);
+  // Alone, the visiting hero defends the town from behind its walls with the garrison's troops joined to the army
+  // (VCMI's mergeGarrisonOnSiege): the strongest first, where they fit, else in place of a weaker stack of the hero's,
+  // which stays behind. One battle for the town (2026-11-03: "I got siege twice"): beaten, it falls.
+  mergeGarrisonOnSiege(w, town, other);
+  return fight(s, w, h, { name: other.name, stacks: stacksOf(other.army), owner: other.owner, hero: other }, town.id, other.id, siegeOf(town), false, town);
+}
+
+/** The garrison joins the visiting hero before a siege: the strongest stacks first, swapped in for weaker ones when full. */
+export function mergeGarrisonOnSiege(w: World, town: AdvObject, hero: Hero) {
+  const g = town.town!.garrison;
+  const worth = (a: ArmySlot) => a.count * (w.creatures[a.creature]?.aiValue ?? 0);
+  const order = g.map((_, i) => i).filter((i) => g[i]).sort((i, j) => worth(g[j]!) - worth(g[i]!));
+  for (const i of order) {
+    const a = g[i]!;
+    if (placeStack(hero.army, a.creature, a.count)) {
+      g[i] = null;
+      continue;
+    }
+    let weak = -1;
+    hero.army.forEach((x, k) => {
+      if (x && worth(x) < worth(a) && (weak < 0 || worth(x) < worth(hero.army[weak]!))) weak = k;
+    });
+    if (weak >= 0) [hero.army[weak], g[i]] = [a, hero.army[weak]];
+  }
 }
 
 /** Attacks a town's garrison: behind walls, towers and a moat once the town has a fort. */
@@ -436,14 +467,16 @@ export function gainExperience(s: AdventureState, w: World, h: Hero, xp: number,
     h.primary[skill]++;
     notes.push(`${h.name} reaches level ${h.level}: +1 ${["Attack", "Defense", "Power", "Knowledge"][skill]}.`);
     // The counters before the first offer still waiting, so refreshLevelUps can draw those offers again.
-    if (!h.levelUps?.length) h.pendingSince = [h.sinceWisdom ?? 0, h.sinceSchool ?? 0];
+    if (!h.levelUps?.length) h.pendingSince = [h.sinceWisdom ?? 1, h.sinceSchool ?? 1];
     const offer = skillOffer(s, w, h, avoid);
-    if (!offer.length) continue;
+    // A person sees every level's window, also one with no skill left to offer (every slot full and each skill at
+    // Expert): the primary skill's gain and OK only, as the original (2026-11-19, "nie wyświetla się
+    // okno zdobywania poziomu"). The queue holds one entry per level, so the window's level number stays right too.
     if (s.players[h.owner]?.controller === "human") {
       (h.levelUps ??= []).push(offer);
       (h.levelUpPrimary ??= []).push(skill);
     }
-    else notes.push(...chooseSkill(s, w, h, offer, aiSkillChoice(offer, (key) => skillUse(w, h, key))));
+    else if (offer.length) notes.push(...chooseSkill(s, w, h, offer, aiSkillChoice(offer, (key, level) => skillUse(w, h, key, s.day, level))));
   }
   s.log.push(...notes);
   return notes;
@@ -474,8 +507,9 @@ export function refreshLevelUps(s: AdventureState, w: World, h: Hero) {
   const prim: number[] = [];
   if (h.pendingSince) [h.sinceWisdom, h.sinceSchool] = h.pendingSince;
   h.levelUps.forEach((_, i) => {
-    const offer = skillOffer(s, w, h);
-    if (offer.length) ups.push(offer), prim.push(primary[i] ?? 0);
+    // (An empty offer stays: that level's window still shows its primary skill.)
+    ups.push(skillOffer(s, w, h));
+    prim.push(primary[i] ?? 0);
   });
   h.levelUps = ups;
   h.levelUpPrimary = prim;
@@ -498,18 +532,30 @@ export function catchUpLevels(s: AdventureState, w: World, h: Hero) {
 
 /** Learns one of the offered skills; HotA's Learning also grants a level right away. */
 export function chooseSkill(s: AdventureState, w: World, h: Hero, offer: [number, number][], option: number): string[] {
+  // (A level with nothing to learn: its window had only OK.)
+  if (!offer.length) return [];
   const [id, level] = offer[option] ?? offer[0];
+  return [`${h.name} learns ${LEVEL_NAMES[level]} ${SKILL_NAMES[id]}.`, ...gainSkill(s, w, h, id, level)];
+}
+
+/**
+ * A secondary skill learned or raised anywhere (a level-up, a Scholar, a Witch Hut, a University, a Pandora's Box, a
+ * Seer's Hut, a campaign script...). HotA's Learning gives a level-up at once when first picked or raised, from a map
+ * object too, worth the experience between the hero's next level and the current one, whatever the hero had
+ * (h3hota.com documentation, Learning: "If the hero receives the Learning skill from a map object (for example, from a
+ * Scholar), then they receive a level-up immediately"; heroes.thelazy.net Learning). That level's offer leaves Learning
+ * out (HotA 1.7.3). The notes go back to the caller, which logs them.
+ */
+export function gainSkill(s: AdventureState, w: World, h: Hero, id: number, level: number): string[] {
+  const before = (h.skills ?? []).find(([k]) => k === id)?.[1] ?? 0;
   learnSkill(h, id, level);
-  const note = `${h.name} learns ${LEVEL_NAMES[level]} ${SKILL_NAMES[id]}.`;
-  if (SKILLS[id] !== "learning" || h.level >= Math.min(MAX_LEVEL, w.map.levelLimit > 0 ? w.map.levelLimit : MAX_LEVEL)) return [note];
-  const missing = experienceForLevel(h.level + 1) - h.experience;
-  h.experience += Math.max(0, missing);
-  // (That level's offer leaves Learning out: HotA 1.7.3, heroes.thelazy.net Learning.)
-  // (Its notes go back to the caller, which logs them: the log had "reaches level 7" twice.)
+  const after = (h.skills ?? []).find(([k]) => k === id)?.[1] ?? 0;
+  if (SKILLS[id] !== "learning" || after <= before || h.level >= Math.min(MAX_LEVEL, w.map.levelLimit > 0 ? w.map.levelLimit : MAX_LEVEL)) return [];
+  h.experience += experienceForLevel(h.level + 1) - experienceForLevel(h.level);
   const at = s.log.length;
   const more = gainExperience(s, w, h, 0, id);
   s.log.length = at;
-  return [note, ...more];
+  return more;
 }
 
 /**
@@ -551,13 +597,48 @@ function applySurvivors(army: (ArmySlot | null)[], b: BattleState, side: number)
 /** What a beaten hero leaves: worn and carried artifacts, assembled sets taken apart into their parts (the spellbook stays). */
 function lootOf(h: Hero): number[] {
   for (const slot of Object.keys(h.combos ?? {}).map(Number)) if (h.equipped?.[slot] === h.combos![slot].combo) disassemble(h, slot);
-  // (Not the spellbook (0) nor the Catapult (3): they stay with the hero, as in VCMI.)
-  return [...(h.equipped ?? []).filter((a) => a > 0 && a !== 3), ...(h.backpack ?? [])];
+  // Only the worn slots (head to the fifth misc) and the backpack, as VCMI's BattleResultProcessor (commonWornSlots): not
+  // the spellbook, nor the war machines, which go with the beaten hero (2026-11-04 22:15: "you shouldn't
+  // capture enemy war machines"; the wiki is silent).
+  return [...(h.equipped ?? []).filter((a, slot) => a > 0 && slot <= SLOT.MISC5), ...(h.backpack ?? [])];
 }
 
+/**
+ * The beaten hero's artifacts to the winner, told as the original does after the battle (VCMI's BattleResultProcessor):
+ * GENRLTXT 30 (the line on captured artifacts) with the artifacts pictured, up to 14 a window (the owner,
+ * 2026-11-03: "won some artifacts from a hero but didn't get a post battle dialog").
+ */
+function takeLoot(s: AdventureState, w: World, h: Hero, loot: number[], from?: Hero): AdventureEvent[] {
+  // A Spell Scroll comes with its spell (the loser's, in the order held, as lootOf lists them) and the window names it.
+  const scrolls = [...(from?.scrolls ?? [])];
+  const got = loot.map((a) => {
+    const spell = a === SPELL_SCROLL ? scrolls.shift() : undefined;
+    if (spell !== undefined) giveScroll(h, w.data.artifacts, spell);
+    else giveArtifact(h, w.data.artifacts, a);
+    return { kind: "artifact" as const, id: a, ...(spell !== undefined ? { spell } : {}) };
+  });
+  const text: TextRef = { file: "genrltxt", id: 30 };
+  const out: AdventureEvent[] = [];
+  for (let i = 0; i < got.length; i += 14) out.push({ e: "visit", hero: h.id, object: -1, message: lineText(text), text, components: got.slice(i, i + 14) });
+  if (loot.length) s.log.push(`${h.name} takes ${loot.length} artifact${loot.length === 1 ? "" : "s"}.`);
+  return out;
+}
+
+/**
+ * Watchers of every battle fought to its end in the game (not the computer's played-out ones, which never finish here):
+ * the sims' battle log (sim/simRecord.ts). They read and must not change anything.
+ */
+export const battleWatchers: ((s: AdventureState, w: World, pb: NonNullable<AdventureState["battles"][number]>) => void)[] = [];
+
+/** A finished battle's aftermath on the map, and the garrison window for any creatures it gave with no room (offer.ts). */
 export function finishBattle(s: AdventureState, w: World, key: number): AdventureEvent[] {
+  return [...battleAftermath(s, w, key), ...joinerEvents(s)];
+}
+
+function battleAftermath(s: AdventureState, w: World, key: number): AdventureEvent[] {
   const pb = s.battles[key];
   if (!pb || pb.battle.winner === null) throw new Error("no finished battle");
+  for (const watch of battleWatchers) watch(s, w, pb);
   const b = pb.battle;
   const h = s.heroes[pb.hero];
   const o = pb.object >= 0 ? s.objects[pb.object] : undefined;
@@ -575,22 +656,35 @@ export function finishBattle(s: AdventureState, w: World, key: number): Adventur
       if (art >= 0 && hero.equipped?.[MACHINE_SLOT[art]] === art) hero.equipped[MACHINE_SLOT[art]] = -1;
     }
   }
-  // Eagle Eye (HotA): each hero may learn the enemy's spells of levels 1-3 / 1-4 / 1-5 — any in the
-  // enemy's book with 30 / 40 / 50%, any the enemy cast for certain. The enemy's Eagle Eye cancels levels.
+  // Eagle Eye (HotA 1.7.2, heroes.thelazy.net Eagle Eye and the HotA mod's skills config: chance 30 + 10 / 20 / 30,
+  // level limit 2 / 3 / 4): each hero may learn the enemy's spells of levels 1-2 / 1-3 / 1-4, any in the enemy's book
+  // with 40 / 50 / 60%, any the enemy cast for certain. The enemy's Eagle Eye cancels levels. (Was SoD's 1-3 / 1-4 /
+  // 1-5 at 30 / 40 / 50%, found in the 2026-11-21 pass over every skill's numbers.)
   const eagleEye = (learner: Hero | undefined, enemy: Hero | undefined, enemySide: 0 | 1) => {
     if (!learner?.spells || !enemy || learner.removed) return;
     const eye = skillLevel(learner.skills, "eagleEye") - skillLevel(enemy.skills, "eagleEye");
     if (eye <= 0) return;
+    const learned: number[] = [];
     const cast = new Set((b.castLog ?? [[], []])[enemySide]);
     for (const id of new Set([...(heroSpells(enemy, w.data.spells ?? []) ?? []), ...cast])) {
       const sp = w.data.spells?.[id];
-      if (!sp || sp.level < 1 || learner.spells.includes(id) || sp.level > eye + 2) continue;
+      if (!sp || !isBookSpell(id) || sp.level < 1 || learner.spells.includes(id) || sp.level > eye + 1) continue;
       // Eagle Eye specialists: the chance 5% better per hero level.
-      if (!cast.has(id) && randInt(s, 1, 100) > (20 + 10 * eye) * skillFactor(learner, "eagleEye") + bonus(learner, "LEARN_BATTLE_SPELL_CHANCE")) continue;
+      if (!cast.has(id) && randInt(s, 1, 100) > (30 + 10 * eye) * skillFactor(learner, "eagleEye") + bonus(learner, "LEARN_BATTLE_SPELL_CHANCE")) continue;
       learner.spells.push(id);
       s.log.push(`${learner.name}'s Eagle Eye learns ${sp.name}.`);
+      learned.push(id);
     }
+    // Told after the battle as the original does (VCMI's BattleResultProcessor): GENRLTXT 221 "Through eagle-eyed
+    // observation, %s is able to learn %s" with the spells pictured, joined by ", " and GENRLTXT 141 " and ".
+    if (!learned.length) return;
+    const names = learned.map((id) => w.data.spells?.[id]?.name ?? "");
+    const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}.` : `${names[0]}.`;
+    const text: TextRef = { file: "genrltxt", id: 221, args: [learner.name, list] };
+    told.push({ e: "visit", hero: learner.id, object: -1, message: lineText(text), text, components: learned.map((id) => ({ kind: "spell" as const, id })) });
   };
+  // (What each hero learned is told once the loot is.)
+  const told: AdventureEvent[] = [];
   eagleEye(h, d, 1);
   eagleEye(d, h, 0);
   // Spell points spent in battle stay spent; bonuses "until the next battle" are used up.
@@ -607,6 +701,7 @@ export function finishBattle(s: AdventureState, w: World, key: number): Adventur
     s.log.push(`${h.name} is victorious and gains ${xp} experience.`);
     if (d) {
       d.removed = true;
+      d.beatenBy = h.owner;
       if (d.boat !== undefined) s.objects[d.boat].removed = true;
       if (b.fled?.side === 1) {
         // Retreated or surrendered: the hero waits in the tavern with skills and artifacts.
@@ -616,12 +711,15 @@ export function finishBattle(s: AdventureState, w: World, key: number): Adventur
         tavernReturn(s, d.owner, d.type, b.fled.surrender ? "surrendered" : "retreated", true, w.data.classTavernOdds);
       } else {
         // The loser's artifacts go to the winner (the spellbook stays behind).
-        for (const a of lootOf(d)) giveArtifact(h, w.data.artifacts, a);
+        extra.push(...takeLoot(s, w, h, lootOf(d), d));
       }
       s.log.push(`${d.name} has been defeated.`);
       delete d.garrison;
-      // The garrison hero fell: the town is taken.
-      if (o?.town) extra.push(...captureObject(s, w, h, o));
+      // Its defender fell: the town is taken, with what stayed behind in the garrison (no second siege).
+      if (o?.town) {
+        o.town.garrison = o.town.garrison.map(() => null);
+        extra.push(...captureObject(s, w, h, o));
+      }
     } else if (o?.town) {
       o.town.garrison = o.town.garrison.map(() => null);
       extra.push(...captureObject(s, w, h, o));
@@ -660,12 +758,17 @@ export function finishBattle(s: AdventureState, w: World, key: number): Adventur
       extra.push({ e: "visit", hero: h.id, object: o.id, message: def?.won ?? msg, ...(def?.won ? {} : { text }), components: loot.components });
     } else if (o) {
       o.removed = true;
+      o.beatenBy = h.owner;
       if (o.type === Obj.MONSTER) extra.push(...monsterReward(s, w, h, o));
     }
-    extra.push(...raiseDead(s, w, h, b, 0));
+    extra.push(...told, ...raiseDead(s, w, h, b, 0));
     gainExperience(s, w, h, xp);
+    // The monster that watched the way is beaten: on with the visit it interrupted (the mine behind it is flagged).
+    w.refresh(s);
+    extra.push(...visitBehindGuard(s, w, h));
   } else {
     h.removed = true;
+    if (d) h.beatenBy = d.owner;
     if (b.fled?.side === 0) {
       // Retreated or surrendered: the hero waits in the tavern, artifacts and skills intact.
       h.retired = true;
@@ -677,11 +780,17 @@ export function finishBattle(s: AdventureState, w: World, key: number): Adventur
     s.log.push(`${h.name} has been defeated.`);
     if (d) {
       d.army = applySurvivors(d.army, b, 1);
-      if (!b.fled) for (const a of lootOf(h)) giveArtifact(d, w.data.artifacts, a);
-      extra.push(...raiseDead(s, w, d, b, 1));
+      if (!b.fled) extra.push(...takeLoot(s, w, d, lootOf(h), h));
+      extra.push(...told, ...raiseDead(s, w, d, b, 1));
       gainExperience(s, w, d, battleExperience(b, 1));
     } else if (o?.town) o.town.garrison = applySurvivors(o.town.garrison, b, 1);
     else if (o?.army && (o.type === 33 || o.type === 219 || o.type === Obj.MINE || o.type === 220)) o.army = applySurvivors(o.army, b, 1);
+    else if (o && (o.type === Obj.PANDORAS_BOX || o.type === Obj.EVENT)) {
+      // (The box keeps its guards; the player who met them knows them now: aiPlaces.ts, pandorasBox.)
+      const guards = (mapData(w, o).guards as { creature: number; count: number }[] | undefined) ?? [];
+      const met = ((o.data ??= {}).metGuards ??= {}) as Record<number, number>;
+      met[h.owner] = guards.reduce((a, g) => a + (g.creature >= 0 ? g.count * (w.creatures[g.creature]?.aiValue ?? 0) : 0), 0);
+    }
     else if (o) {
       const left = b.units.filter((u) => u.side === 1 && u.count > 0);
       // (The Pyramid's golems all come back.)
@@ -706,19 +815,31 @@ export function finishBattle(s: AdventureState, w: World, key: number): Adventur
   }
   // A map script's battle: the rest of the script, once its hero has won.
   if (h.scriptAfterBattle) extra.push(...afterScriptBattle(s, w, h, won));
+  rememberFight(s, h, d);
   w.refresh(s);
   refreshMovement(s, w);
   checkGameEnd(s, w, won ? { hero: d?.id, object: o?.id, by: h.owner } : undefined);
   return [{ e: "battleResult", hero: h.id, object: o?.id ?? -1, won, defender: d?.id }, ...extra, ...passIfOut(s, w)];
 }
 
-/** How much a skill can do for this hero where it stands (the AI's level-up pick): 0 to 1. */
-export function skillUse(w: World, h: Hero, key: string): number {
+const WATER_BOAT = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.PL_WATERBOAT === "1";
+/** How much a skill can do for this hero where it stands (the AI's level-up pick): 0 to 1 (Learning: by the game's day). */
+export function skillUse(w: World, h: Hero, key: string, day?: number, level?: number): number {
   const c = (x: ArmySlot | null) => (x ? w.creatures[x.creature] : undefined);
+  if (key === "learning" && day !== undefined && LEARN_BY_GAME) return learningUse(h, day);
+  if (level !== undefined && ARMY_SKILLS) {
+    const use = armySkillUse(w, h, key, level);
+    if (use !== undefined) return use;
+  }
   const water = w.map.tiles.filter((t) => t.terrain === 8).length > w.map.tiles.length * 0.05;
   if (key === "navigation") return water ? 1.5 : 0;
+  // (PL_WATERBOAT=1: Water Magic for a hero with Summon Boat on a sea map, its Advanced level a boat whenever wanted, as
+  // Navigation is priced. Carpe Diem, 2026-11-08: the three underground players' armies wait out weeks in a pocket
+  // only the water leaves, every free boat another player's.)
+  if (key === "waterMagic" && WATER_BOAT && water && h.spells?.includes(SPELL.SUMMON_BOAT)) return 1.5;
   if (key === "archery") return h.army.some((x) => c(x)?.abilities.some((a) => a.type === "SHOOTER")) ? 1 : 0.2;
   if (key === "leadership") return h.army.some((x) => c(x) && feelsMorale(c(x)!)) ? 1 : 0;
   if (["wisdom", "airMagic", "earthMagic", "fireMagic", "waterMagic", "sorcery", "intelligence", "mysticism", "scholar", "eagleEye"].includes(key)) return h.spells ? 1 : 0.3;
   return 1;
 }
+

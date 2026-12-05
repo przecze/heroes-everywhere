@@ -9,7 +9,7 @@ import {
   battleFor,
   canAct,
   daysToTakeTown,
-  heroMoraleLuck,
+  heroMoraleLuckParts,
   isRevealed,
   movingNow,
   parseCampaignRef,
@@ -24,6 +24,7 @@ import { fast } from "../speed.ts";
 import { YES_NO, messageBox as dialog } from "../ui/dialogs.ts";
 import { resolveText } from "../ui/gameText.ts";
 import { gameOverText, scenarioEnd } from "../ui/highScores.ts";
+import { gameId } from "../timeline/model.ts";
 import { exchangeWindow } from "../ui/exchange.ts";
 import { joinersWindow, mapGarrisonWindow } from "../ui/joiners.ts";
 import { setSeats } from "../chrome/pageMenu.ts";
@@ -45,6 +46,8 @@ import type { MapSession } from "./session.ts";
 const OTHERS_TURN_MS = 700;
 /** How long the map holds on an opponent's walk that ends in an attack on us, before the battle screen. */
 const ATTACK_PAUSE_MS = 600;
+/** How long the view rests on each Eye of the Magi. */
+const GLANCE_MS = 1200;
 /** After an opponent's fight with a monster in sight: the ground where it stood, a moment, before the turn goes on. */
 const CLASH_AFTER_MS = 350;
 
@@ -53,7 +56,7 @@ const movers = (s: AdventureState) => movingNow(s).join();
 
 export class MapInbox {
   /** Updates waiting to be shown, in order. */
-  readonly queue: { state: AdventureState; events: AdventureEvent[] }[] = [];
+  readonly queue: { state: AdventureState; events: AdventureEvent[]; quiet?: boolean }[] = [];
   // Server messages are handled strictly in order: a battle update must not overtake
   // the one still waiting for the battle screen to load.
   private chain: Promise<void> = Promise.resolve();
@@ -95,13 +98,53 @@ export class MapInbox {
   then(fn: () => Promise<unknown> | unknown) {
     this.chain = this.chain.then(async () => void (await fn())).catch(this.failed);
   }
-  receive = (msg: ServerMessage) => this.then(() => this.onServer(msg));
+  receive = (msg: ServerMessage) => (this.note(msg), this.then(() => this.onServer(msg)));
 
   /** Showing what the server sent went wrong (our bug): logged and reported. */
   failed = (err: unknown) => {
     console.error("server message failed", err);
     reportError("client", err instanceof Error ? err.message : String(err), err instanceof Error ? err.stack : undefined);
   };
+
+  /**
+   * The newest state the server sent this screen (by seat at a hot seat), before the map has shown it: a level-up asked
+   * for in the middle of another player's turn reads its next offer from here, while the map waits for the windows.
+   */
+  private readonly latest = new Map<number, AdventureState>();
+  /** Noted as a message arrives, ahead of the queue (a window waiting for an answer must not wait behind itself). */
+  note(msg: ServerMessage, to?: number) {
+    if (msg.t === "adv") this.latest.set(to ?? -1, msg.state);
+  }
+  /** One of our heroes as the server has it now (see `latest`). */
+  latestHero(id: number) {
+    return this.latestState()?.heroes[id];
+  }
+  /** The game as the server has it now (see `latest`). */
+  latestState() {
+    const s = this.s;
+    const st = (s.hotSeat >= 0 ? this.latest.get(s.hotSeat) : undefined) ?? this.latest.get(-1);
+    return st && st.id === s.state?.id ? st : s.state;
+  }
+  /** The updates the map has drawn (a window queued by one waits for it). */
+  private readonly drawn = new WeakSet<AdventureState>();
+  private drawnWaiting: { state: AdventureState; resolve: () => void }[] = [];
+  shown(state: AdventureState) {
+    // (Never longer than a few seconds: a drawing that failed must not stop every window after it.)
+    return this.drawn.has(state) ? Promise.resolve() : new Promise<void>((resolve) => (this.drawnWaiting.push({ state, resolve }), setTimeout(resolve, 5000)));
+  }
+  private markShown(state: AdventureState) {
+    this.drawn.add(state);
+    const ready = this.drawnWaiting.filter((x) => x.state === state);
+    this.drawnWaiting = this.drawnWaiting.filter((x) => x.state !== state);
+    ready.forEach((x) => x.resolve());
+  }
+  /**
+   * HotA's Restart after a quick combat: the updates that told the first try's end (its loot, necromancy, level-ups,
+   * a town taken) are drawn but say nothing (the battle is fought again).
+   */
+  forgetQueued() {
+    for (const q of this.queue) q.quiet = true;
+  }
 
   /** Resolves once the map has finished showing what it was sent. */
   settled = () =>
@@ -121,6 +164,8 @@ export class MapInbox {
       if (s.start.resuming && !s.state) s.start.openFailed = msg.message;
       // (A bug in the rules, not a refusal: into the console, which feedback reports carry.)
       if (msg.bug) console.error("game server:", msg.bug);
+      // (Said while a battle's Restart is on its way: the game refused it, so what the first try's end told stands.)
+      if (s.battles.restarts.asked && !s.battles.inGame()) s.battles.restarts.answer("refused");
       // Reported by themselves (feedback/errors.ts): a bug, or a refusal of what the interface let the player try.
       reportError(msg.bug ? "bug" : "refusal", msg.message, msg.bug);
       return;
@@ -220,6 +265,8 @@ export class MapInbox {
     const s = this.s;
     await this.settled();
     await s.battles.afterBattle();
+    // The one at the screen answers their own follow-ups (level-ups, loot, a town taken) before handing it on.
+    await s.messages.settled();
     s.hotSeat = seat;
     s.selected = -1;
     s.setMapVisible(false);
@@ -266,19 +313,24 @@ export class MapInbox {
           s.centerOn(from.x, from.y);
           this.followedOpponent = true;
         }
+        // (A hero with no picture yet, out of the covered land, a town or the tavern a moment ago: one where it is first seen.)
+        const comer = state?.heroes[re.hero] ?? next.heroes[re.hero];
+        if (seen && state && comer && !view.heroSprites.has(re.hero)) {
+          const at = s.tilePos(re.path.find((i) => !inSight || inSight(i)) ?? re.path[0]);
+          if (at.z === view.currentLevel) await view.heroEntering(state, comer, at.x, at.y);
+        }
         // (What the walk cost, for the movement bars to go down step by step.)
         const spent = !theirMove && state ? (state.heroes[re.hero]?.movement ?? 0) - (next.heroes[re.hero]?.movement ?? 0) : 0;
         if (!theirMove || seen) await s.walk.animate(re.hero, re.path, goes, undefined, spent > 0 ? spent : undefined, inSight);
         break;
       }
       case "clash": {
-        // Another player's hero beat (or lost to) a monster where we can see it: the two side by side a moment, then once
-        // the map has it gone, another (drain's clashSeen), and the turn goes on.
+        // Another player's hero beat (or lost to) a monster where we can see it: the two side by side a moment, then the
+        // monster goes with its sound (drain's clashSeen), another moment, and the turn goes on.
         const state = s.state;
         const o = state?.objects[re.object];
         const tile = o && s.world ? s.world.index(o.x, o.y, o.z) : -1;
         if (!state || !o || fast || !enemyMovesShown() || o.z !== view.currentLevel || !(s.fogLifted || (tile >= 0 && isRevealed(state, s.me(), tile)))) break;
-        void playSound("KILLFADE");
         await new Promise((r) => setTimeout(r, ATTACK_PAUSE_MS));
         this.clashSeen = true;
         break;
@@ -305,9 +357,16 @@ export class MapInbox {
         void s.battles.afterBattle().then(() => s.status(tr(re.text)));
         break;
       case "town":
-        // (Watching the computer play our side: its visits open no windows. A town taken in a siege: once the battle
-        // screen has closed.)
-        if (!watching) void s.battles.afterBattle().then(() => s.messages.settled()).then(() => s.openTown(re.object));
+        // (Watching the computer play our side: its visits open no windows.) In the queue after the windows before it: a
+        // town taken in a siege opens once the battle's results, follow-ups and level-ups were seen over the adventure
+        // map (2026-11-02 and 2026-11-03 23:45), and once the map has the town as ours.
+        if (!watching) messages.later(async () => (await this.shown(next), await s.openTown(re.object)));
+        break;
+      case "townTaken":
+        if (!watching && extra("openTakenTown")) messages.later(async () => (await this.shown(next), await s.openTown(re.object)));
+        break;
+      case "levelUp":
+        if (!watching) messages.levelUps(re.hero);
         break;
       case "dwelling":
         if (!watching) messages.later(() => dwellingDialog(s.advCtx, next, re.hero, re.object));
@@ -327,20 +386,9 @@ export class MapInbox {
       case "scriptAsk":
         if (!watching) messages.later(() => scriptAskDialog(s.advCtx, next, re.event));
         break;
-      case "joiners": {
-        if (watching) break;
-        const id = re.hero;
-        messages.later(() =>
-          joinersWindow(modals, s.color(), {
-            openHero: (h) => panel.openHeroScreen(h, true),
-            world: () => s.world!,
-            hero: () => s.state?.heroes[id],
-            send: (action) => s.sendAct(action),
-            listen: s.listen,
-          }),
-        );
+      case "joiners":
+        this.openJoiners(re.hero);
         break;
-      }
       case "garrison": {
         if (watching) break;
         const [id, object] = [re.hero, re.object];
@@ -359,12 +407,33 @@ export class MapInbox {
       case "puzzle":
         if (!watching) messages.later(() => s.state && panel.openPuzzle());
         break;
+      case "glance": {
+        if (watching || fast) break;
+        const { hero, tiles } = re;
+        messages.later(async () => {
+          const look = async (t: { x: number; y: number; z: number }) => {
+            if (!s.map || !s.state) return;
+            if (t.z !== view.currentLevel) {
+              await view.show(s.map, t.z, s.state);
+              s.drawMinimap();
+            }
+            s.centerOn(t.x, t.y);
+          };
+          for (const t of tiles) {
+            await look(t);
+            await new Promise((r) => setTimeout(r, GLANCE_MS));
+          }
+          const h = s.state?.heroes[hero];
+          if (h) await look(h);
+        });
+        break;
+      }
       case "exchange": {
         if (watching) break;
         const pair = re.heroes;
         void exchangeWindow(modals, s.color(), {
           data: s.data,
-          moraleLuck: (h) => (s.state && s.world ? heroMoraleLuck(s.state, s.world, h) : { morale: 0, luck: 0 }),
+          moraleLuck: (h) => (s.state && s.world ? heroMoraleLuckParts(s.state, s.world, h) : { morale: 0, luck: 0 }),
           heroes: () => [s.state!.heroes[pair[0]], s.state!.heroes[pair[1]]],
           send: (action) => s.sendAct(action),
           listen: s.listen,
@@ -382,16 +451,28 @@ export class MapInbox {
         const won = wonBy(next, me);
         if (parseCampaignRef(next.mapFile)) void s.start.finishCampaignScenario(next, won);
         else {
-          // The original's line for how it ended, then (single player) the score screen and high scores.
+          // The original's line for how it ended, then the score screen and high scores.
           messages.later(async () => dialog(modals, await gameOverText(won, next.victoryType ?? -1, next.players[me]?.lostBy ?? -1, gameOverArgs(next, s.world, me, won)), Math.max(0, me)));
-          if (!s.lobby.link)
-            messages.later(async () => {
-              await scenarioEnd(modals, won, scenarioScore(next, Math.max(0, me)), s.map?.name || next.mapFile, (id) => s.world?.creatures[id]?.name ?? "");
-              // Over: back to the main menu, and the finished game no longer resumes.
-              unstore(SAVE_KEY);
-              location.hash = "#menu";
-            });
+          // A game with friends ends like any other (2026-11-04: "after the victory message nothing
+          // happens, the turn locks and the session never ends"): the end screen, then the main menu, and the
+          // room is let go of so Multiplayer doesn't walk back into a game nobody can play.
+          const room = !!s.lobby.link;
+          messages.later(async () => {
+            // A game with friends over the network isn't this device's high score (2026-11-05: "a finished
+            // multiplayer game is saved in the ranking, it shouldn't be"); each game's score goes in once.
+            await scenarioEnd(modals, won, scenarioScore(next, Math.max(0, me)), s.map?.name || next.mapFile, (id) => s.world?.creatures[id]?.name ?? "", { game: gameId(next), record: !room });
+            // Over: back to the main menu, and the finished game no longer resumes.
+            if (room) s.lobby.finished();
+            unstore(SAVE_KEY);
+            location.hash = "#menu";
+          });
         }
+        break;
+      }
+      case "defeated": {
+        // Out of a game the others play on: the original's line for how we lost, in the queue like the rest.
+        const me = s.me();
+        messages.later(async () => dialog(modals, await gameOverText(false, -1, next.players[me]?.lostBy ?? -1, gameOverArgs(next, s.world, me, false)), Math.max(0, me)));
         break;
       }
       case "vanquished": {
@@ -438,27 +519,69 @@ export class MapInbox {
     }
   }
 
+  /** The game's updates are being drawn (our hero's walk, step by step): the session is busy, the turn still ours. */
+  drawing = false;
+
+  /** Heroes whose garrison window (creatures waiting for room) is queued or open; then those it was closed for. */
+  private readonly joinersShown = new Set<number>();
+  private readonly joinersClosed = new Set<number>();
+  /**
+   * The garrison window for creatures waiting with a hero of ours: one per hero, opened from the event that brought
+   * them and again from the state whenever they wait unseen (a reload, a game resumed on another device), so they
+   * never leave without the player having had the window. They leave only at its OK (closeJoiners) or when the game
+   * moves on (core rules.ts keepsJoiners).
+   */
+  private openJoiners(id: number) {
+    const s = this.s;
+    if (s.watching || this.joinersShown.has(id) || this.joinersClosed.has(id)) return;
+    this.joinersShown.add(id);
+    s.messages.later(async () => {
+      try {
+        await joinersWindow(s.modals, s.color(), {
+          openHero: (h) => s.panel.openHeroScreen(h, true),
+          world: () => s.world!,
+          hero: () => this.latestHero(id),
+          send: (action) => s.sendAct(action),
+          listen: s.listen,
+        });
+      } finally {
+        this.joinersShown.delete(id);
+        // (Until an update without them comes: the OK's answer is on its way.)
+        if (this.latestHero(id)?.joiners) this.joinersClosed.add(id);
+      }
+    });
+  }
+  private joinersWaiting(state: AdventureState) {
+    const me = this.s.me();
+    for (const h of state.heroes) {
+      if (!h.joiners) this.joinersClosed.delete(h.id);
+      else if (h.owner === me && !h.removed && h.joiners.some((x) => x)) this.openJoiners(h.id);
+    }
+  }
+
   private async drain() {
     const s = this.s;
     const { view, walk, messages } = s;
     if (s.busy) return;
     s.busy = true;
+    this.drawing = true;
     await s.mapReady;
     while (this.queue.length) {
       await this.battleOverClosed();
       // Another player's moves wait for what our last battle left to tell and choose.
       if (s.state && this.queue[0] && !canAct(this.queue[0].state, s.me()) && !s.battle) await s.messages.settled();
-      const { state: next, events } = this.queue.shift()!;
+      const { state: next, events, quiet } = this.queue.shift()!;
       s.replays.record(events);
       // (On a game's first update `state` is still empty: the timed messages' player comes from the new state.)
       const messageSeat = s.lobby.seat >= 0 ? s.lobby.seat : s.hotSeat >= 0 ? s.hotSeat : next.players.findIndex((p) => p.controller === "human");
       walk.walkOn(events, next);
       walk.noteVisits(events);
-      for (const re of reactionsFor(s.state, next, events, s.me(), messageSeat, this.objectSounds)) await this.react(re, next);
+      if (!quiet) for (const re of reactionsFor(s.state, next, events, s.me(), messageSeat, this.objectSounds)) await this.react(re, next);
       walk.stepOn();
       const before = s.state;
       // (Kept here: a new game started meanwhile empties `state` while this one is still drawn.)
       const shown = (s.state = upgradeAdventureState(next));
+      if (!before) s.battles.met(shown);
       this.friendsDone(before, shown);
       const me = s.me();
       // The state has where the hero stopped, the land it uncovered and the objects it took.
@@ -468,12 +591,17 @@ export class MapInbox {
       const whole = s.savable();
       if (!s.lobby.link && whole) s.keepLocal(whole);
       s.rebuildWorld(shown);
+      // (The beaten monster's sound as it goes from the map, VCMI's removal sound for monsters: before, it played as the
+      // two met and the monster went silently 0.6 s later, the owner's note 2026-11-04 21:54.)
+      if (this.clashSeen) void playSound("KILLFADE");
       await view.update(shown);
+      this.markShown(next);
       if (this.clashSeen) {
         this.clashSeen = false;
         await new Promise((r) => setTimeout(r, CLASH_AFTER_MS));
       }
       walk.redrawRoute();
+      this.joinersWaiting(shown);
       s.prefetchBattleArt(shown);
       s.warmTowns(shown);
       if (s.town.open && s.world) await s.town.render(shown, s.world);
@@ -504,6 +632,7 @@ export class MapInbox {
         if (h && !h.removed) s.selectHero(h);
       }
     }
+    this.drawing = false;
     s.busy = false;
     this.turnStarted();
   }
@@ -556,7 +685,13 @@ export class MapInbox {
     const t = s.selectedTown >= 0 ? s.state?.objects[s.selectedTown] : undefined;
     const townHeld = s.selected < 0 && !!t?.town && !t.removed && t.owner === s.me();
     if (firstTown || townHeld) {
-      // (The town selected: nothing more to do for a hero.)
+      // (The town selected: nothing more to do for a hero, but back to it after watching an opponent, also when it was
+      // selected already, e.g. our only hero in its garrison: the owner's note 2026-11-04 22:05.)
+      const town = firstTown ?? t;
+      if (town && (turnStarts || this.followedOpponent) && s.state && canAct(s.state, s.me())) {
+        if (town.z !== s.view.currentLevel && s.map) void s.view.show(s.map, town.z, s.state).then(() => s.drawMinimap());
+        s.centerOn(town.x, town.y);
+      }
     } else if (!h || h.removed || h.owner !== s.me() || h.garrison !== undefined) s.selectHero(s.mapHeroes()[0]);
     else {
       // Our turn again after watching an opponent: the view goes back to our hero.

@@ -1,10 +1,11 @@
 // The town's buttons as the original draws them, for a tablet's side buttons and the floating phone town's bar.
+import { TRIM } from "../ui/blocks/palette.ts";
 import { B, MACHINE_CREATURE, blacksmithMachine, fortLevel, hallLevel, type AdvObject, type World } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { creaturePortrait, loadDef } from "../assets.ts";
 import { YELLOW } from "../text.ts";
 import { DefButton, label } from "../ui/kit.ts";
-import { buildingIcons } from "./windows.ts";
+import { buildingIcons } from "./townParts.ts";
 import { said } from "../i18n/index.ts";
 
 /**
@@ -23,7 +24,7 @@ export async function barIcons(w: World, o: AdvObject): Promise<(title: string, 
     const sp = new Sprite(tex);
     sp.scale.set(H / tex.height);
     // The town hall's gold frame, as its building tiles.
-    c.addChild(new Graphics().rect(-1, -1, sp.width + 2, H + 2).fill({ color: 0, alpha: 0.6 }).stroke({ color: 0xc9a046, width: 2 }), sp);
+    c.addChild(new Graphics().rect(-1, -1, sp.width + 2, H + 2).fill({ color: 0, alpha: 0.6 }).stroke({ color: TRIM, width: 2 }), sp);
     c.eventMode = "static";
     c.cursor = "pointer";
     c.on("pointerdown", () => (sp.tint = 0xa0a0a0));

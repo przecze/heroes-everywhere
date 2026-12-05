@@ -1,25 +1,25 @@
 // The original recruitment window (TPRCRT), laid out like the game (positions from VCMI's CRecruitmentWindow).
+import { explain } from "./dialogs.ts";
+import { PICKED } from "./blocks/palette.ts";
 import { type CreatureStats, affordableCount } from "@heroes/core";
 import { Container, Graphics, Sprite } from "pixi.js";
-import { creaturePic } from "./creaturePic.ts";
+import { creatureCard } from "./creaturePic.ts";
 import { creatureHold } from "./stackWindow.ts";
 import { loadDef } from "../assets.ts";
 import { type FontName, WHITE, YELLOW } from "../text.ts";
-import { DefButton, label, loadImagePlayer, smallFont } from "./kit.ts";
+import { DefButton, label, smallFont } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { Slider } from "./blocks/slider.ts";
 import { tr, said, type Text } from "../i18n/index.ts";
+import { phoneSized } from "./screen.ts";
+import { mobileRecruit } from "./mobileRecruit.ts";
 
 export interface RecruitChoice {
   creature: CreatureStats;
   available: number;
   /** Cost of one creature (all zero for free level 1 map dwellings). */
   cost: number[];
-}
-
-/** A creature on its town's backdrop, as in the recruit and hire windows (100 x 130), animated as the original. */
-export function creatureCard(c: CreatureStats): Promise<Container> {
-  return creaturePic(c, true);
 }
 
 /**
@@ -43,9 +43,9 @@ export async function costBox(cost: number[], times: number, w: number): Promise
   return box;
 }
 
-/** Opens the window; resolves with the creature picked and how many, or null. */
-export async function recruitWindow(modals: Modals, player: number, title: Text | ((c: CreatureStats) => Text), choices: RecruitChoice[], resources: number[]): Promise<{ index: number; count: number } | null> {
-  // (Phones too: the window scaled to the screen, as every dialog; its cards, slider and Max are the same blocks.)
+/** Opens the window; resolves with the creature picked and how many, or null. `fits`: whether the army has room for a creature (none: always). */
+export async function recruitWindow(modals: Modals, player: number, title: Text | ((c: CreatureStats) => Text), choices: RecruitChoice[], resources: number[], fits?: (creature: number) => boolean): Promise<{ index: number; count: number } | null> {
+  if (phoneSized()) return mobileRecruit(modals, player, title, choices, resources, fits);
   const win = new Container();
   const bg = new Sprite(await loadImagePlayer("tprcrt.pcx", player));
   win.addChild(bg);
@@ -61,7 +61,7 @@ export async function recruitWindow(modals: Modals, player: number, title: Text 
   let count = 0;
   const maxFor = (i: number) => {
     const ch = choices[i];
-    return affordableCount(ch.cost, resources, ch.available);
+    return fits && !fits(ch.creature.id) ? 0 : affordableCount(ch.cost, resources, ch.available);
   };
 
   // Creature cards, side by side above the controls.
@@ -71,7 +71,7 @@ export async function recruitWindow(modals: Modals, player: number, title: Text 
   const frames: Graphics[] = [];
   cards.forEach((card, i) => {
     card.position.set(startX + i * cw + 1, 64);
-    const frame = new Graphics().rect(-1, -1, 102, 132).stroke({ color: 0xffff00, width: 2 });
+    const frame = new Graphics().rect(-1, -1, 102, 132).stroke({ color: PICKED, width: 2 });
     frames.push(frame);
     card.addChild(frame);
     card.eventMode = "static";
@@ -91,7 +91,7 @@ export async function recruitWindow(modals: Modals, player: number, title: Text 
   text(tr("Recruit"), off + 279, 233);
   text(tr("Cost Per Troop"), off + 113, 232);
   text(tr("Total Cost"), off + 372, 232);
-  // (The counts in the phones' bigger font, as the cost boxes' amounts: EXTRAS phoneNumbers.)
+  // (The counts in the phones' bigger font, as the cost boxes' amounts.)
   const availL = text(said(""), off + 204, 253, smallFont());
   const countL = text(said(""), off + 279, 253, smallFont());
   const perBox = new Container();
@@ -141,7 +141,7 @@ export async function recruitWindow(modals: Modals, player: number, title: Text 
     maxB.onClick = () => ((count = maxFor(sel)), void refresh());
     const buy = new DefButton("iby6432.def", off + 212, 313);
     buy.onClick = () => finish(count > 0 ? { index: sel, count } : null);
-    buy.explain(modals, player, () => (choices[sel].available <= 0 ? tr("No creatures to recruit.") : maxFor(sel) <= 0 ? tr("Not enough resources.") : null));
+    explain(buy, modals, player, () => (choices[sel].available <= 0 ? tr("No creatures to recruit.") : fits && !fits(choices[sel].creature.id) ? tr("There's no room in the army for them.") : maxFor(sel) <= 0 ? tr("Not enough resources.") : null));
     buyB = buy;
     const cancel = new DefButton("icn6432.def", off + 290, 313);
     cancel.onClick = () => finish(null);
@@ -162,4 +162,3 @@ export async function recruitWindow(modals: Modals, player: number, title: Text 
     });
   });
 }
-

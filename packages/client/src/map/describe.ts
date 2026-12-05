@@ -1,13 +1,13 @@
 // What the adventure map says about things under the pointer (status bar) and in right-click
 // popups: names from OBJNAMES / MINENAME / CRGEN1, H3's words for army sizes, visited marks.
 import { decodeText } from "@heroes/formats";
-import { type AdvObject, type AdventureState, BANKS, MINE_INCOME, type CreatureStats, HERO_CLASSES, type Hero, TOWNS, rewardableDef } from "@heroes/core";
+import { type AdvObject, type AdventureState, BANKS, MINE_INCOME, type CreatureStats, HERO_CLASSES, type Hero, TOWNS, dwellingCreatures, rewardableDef } from "@heroes/core";
 import { fetchRes } from "../assets.ts";
 import { has, lang, languageChanged } from "../i18n/index.ts";
 import { release } from "../i18n/languages.ts";
 import { localizeObjects, localizeTerrains, subObjectName, packNamesObject } from "../i18n/names.ts";
 import { fallback, said, fmt, tr, type Text } from "../i18n/index.ts";
-import { knownWords } from "../i18n/text.ts";
+import { join, knownWords } from "../i18n/text.ts";
 import { townName } from "../i18n/towns.ts";
 import { extra } from "../settings.ts";
 import { gameLines, heroClassName, resolveText } from "../ui/gameText.ts";
@@ -169,8 +169,23 @@ export function describeTile(objectAt: AdvObject | undefined, heroAt: Hero | und
   const mark = said(seen ? visitedMark(o, { ...seen, words }) : "");
   const named = mark ? fmt`${name} ${mark}` : name;
   // (What it does after it: HotA's hover line, "Swan Pond (+2 luck until next battle...)"; in a popup on its own line.)
-  const help = objectHelp(o);
+  // (A lesson the mark already names needs no "(teaches a skill)" after it: the owner's note 2026-11-20 20:45.)
+  const lesson = !!mark && (o.type === 113 || (o.type >= 88 && o.type <= 90));
+  const help = lesson ? said("") : waiting(o, seen?.playerId, creatures) || objectHelp(o);
   return help ? (popup ? fmt`${named}\n${help}` : fmt`${named} ${help}`) : named;
+}
+
+/**
+ * Who waits to be hired in a dwelling of ours, "(12 Centaurs, 5 Dwarves to recruit)": its owner knows the count without
+ * walking there, on the status bar, in the popup and under a held finger alike (2026-11-21; nobody else is told).
+ */
+function waiting(o: AdvObject, me: number | undefined, creatures: CreatureStats[]): Text {
+  if (!o.dwelling || me === undefined || o.owner !== me) return said("");
+  const there = (dwellingCreatures(o) ?? []).map((id, slot) => ({ c: creatures[id], n: o.dwelling!.available[slot] ?? 0 })).filter((x) => x.c);
+  if (!there.length) return said("");
+  const all = there.reduce((sum, x) => sum + x.n, 0);
+  if (!all) return tr("(nobody to recruit this week)");
+  return tr("(to recruit: %1)", join(there.filter((x) => x.n > 0).map((x) => fmt`${x.n} ${said(x.n === 1 ? x.c.name : x.c.plural)}`), ", "));
 }
 
 /**
@@ -216,7 +231,9 @@ const XTRAINFO: Record<number, number> = {
 export function objectHelp(o: AdvObject): Text {
   // (HotA's own kinds under an old type, the Shrine of Magic Mystery, do something else: the rules' table has them.)
   const line = XTRAINFO[o.type];
-  if (line !== undefined && !rewardableDef(o)) return names?.extra[line] || said("");
+  // (The Swan Pond spends the rest of the day's movement, which its line leaves out: the owner's note 2026-11-07; EXTRAS visitCost.)
+  const cost = o.type === 14 && extra("visitCost") ? tr("(ends the day's movement)") : undefined;
+  if (line !== undefined && !rewardableDef(o)) return cost ? fmt`${names?.extra[line] || said("")} ${cost}` : names?.extra[line] || said("");
   switch (o.type) {
     case 53: // Mine
       return o.subid < 7 ? tr("(+%1 per day)", resourceAmount(o.subid, MINE_INCOME[o.subid], true)) : said("");

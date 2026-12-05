@@ -1,5 +1,6 @@
 import type { H3Map } from "@heroes/formats";
-import { B } from "./town.ts";
+import { B } from "./buildings.ts";
+import { COMBOS } from "./artifacts.ts";
 import { type AdventureState, type GameConditions, Obj } from "./types.ts";
 import type { World } from "./world.ts";
 
@@ -156,8 +157,14 @@ export function checkGameEnd(s: AdventureState, w: World, defeated?: { hero?: nu
     const towns = townsOf.get(p.color) ?? 0;
     const heroes = heroesOf.get(p.color) ?? 0;
     if (!towns && !heroes) eliminate(s, p.color, "no towns and no heroes left");
-    else if (towns) delete p.townlessSince;
-    else {
+    else if (towns) {
+      if (p.noTown) delete p.noTown;
+      delete p.townlessSince;
+    } else {
+      if (!p.noTown) p.noTown = true;
+      // (From the first day too: a player who starts without a town has a week to take one, heroes.thelazy.net Town,
+      // VCMI's daysWithoutCastle; The owner, 2026-11-21. Every campaign scenario that starts so has a town within four days
+      // of its heroes, sim/_probe/townless.ts.)
       p.townlessSince ??= s.day;
       if (daysToTakeTown(p, s.day) <= 0) eliminate(s, p.color, "a week without a town");
     }
@@ -177,8 +184,18 @@ export function checkGameEnd(s: AdventureState, w: World, defeated?: { hero?: nu
     s.log.push("Game over.");
     return;
   }
+  // The last team standing wins on every map, even where the map's own victory has normal victory off (the owner,
+  // 2026-11-14: "we count eliminating other player as win"); allowNormal only says whether a special condition
+  // stands beside it, never that a game with nobody left to fight goes on.
+  // A campaign scenario with an objective of its own is won by that objective, nobody left to fight or not (the owner,
+  // 2026-11-25: "campaign is exactly the case where it shouldn't" end): To Strive, To Seek's file allows normal
+  // victory beside the Helm, and conquest ended it with two of the set's pieces still on the map.
+  // (An artifact to find that is gone for good, carried off by a hero who left the game, no longer holds it up.)
+  const art = c?.victory.artifact;
+  const gone = (c?.victory.type === 0 || c?.victory.type === 10) && art !== undefined && !artifactExists(s, art);
+  const objective = !!c && c.victory.type >= 0 && !gone && s.mapFile.startsWith("campaign:");
   const teams = new Set(alive.map((p) => teamOf(s, p.color)));
-  if (teams.size <= 1 && alive.length && (c?.contested ?? true) && (c?.victory.allowNormal ?? true)) win(s, alive[0].color);
+  if (teams.size <= 1 && alive.length && (c?.contested ?? true) && !objective) win(s, alive[0].color);
 }
 
 /** nwcredpill / nwcbluepill: win or lose at once. */
@@ -191,4 +208,13 @@ function win(s: AdventureState, color: number, victoryType = -1) {
   s.winner = color;
   s.victoryType = victoryType;
   s.log.push(`${["Red", "Blue", "Tan", "Green", "Orange", "Purple", "Teal", "Pink"][color]} wins the game!`);
+}
+
+/** Does a hero wear or carry this artifact (or a combination made of it)? */
+const holds = (h: { equipped?: number[]; backpack?: number[] }, a: number) =>
+  [...(h.equipped ?? []), ...(h.backpack ?? [])].some((x) => x === a || (x >= 0 && COMBOS[x]?.includes(a)));
+
+/** Can this artifact still be had: lying on the map, or with a hero still in the game? */
+function artifactExists(s: AdventureState, a: number): boolean {
+  return s.objects.some((o) => !o.removed && o.type === Obj.ARTIFACT && o.subid === a) || s.heroes.some((h) => !h.removed && holds(h, a));
 }

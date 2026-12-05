@@ -2,6 +2,7 @@
 // isn't, and whose work it stands on, each with a link; then "Original game credits" (a gold plate as the
 // emblem's) rolls the original game's own (Heroes III's CREDITS.TXT over the film). Also opened by a tap on the
 // "Remade for the web" emblem.
+import { TRIM } from "./blocks/palette.ts";
 import { decodeText } from "@heroes/formats";
 import { type Application, Container, Graphics, Sprite } from "pixi.js";
 import { videoSprite } from "./video.ts";
@@ -95,7 +96,7 @@ export async function aboutWindow(modals: Modals, originalCredits: () => void): 
     t.x = 14;
     const link = label(said(url.replace(/^https:\/\//, "")), "medfont", YELLOW, "left");
     link.position.set(14, t.height);
-    const line = new Graphics().rect(14, t.height + link.height - 1, link.width, 1).fill(0xc9a046);
+    const line = new Graphics().rect(14, t.height + link.height - 1, link.width, 1).fill(TRIM);
     row.addChild(dot, t, link, line);
     row.eventMode = "static";
     row.cursor = "pointer";

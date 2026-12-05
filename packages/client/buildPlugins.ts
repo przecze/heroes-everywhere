@@ -1,5 +1,5 @@
 // Build-time plugins every build of the page needs (the deployed one and the open-source release's).
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
 import { createHash } from "node:crypto";
@@ -27,6 +27,36 @@ export function serverWorker(): Plugin {
     load(id) {
       if (id !== `\0${ID}`) return undefined;
       return build ? `export default import.meta.ROLLUP_FILE_URL_${ref};` : `export default "/src/server.worker.ts?worker_file&type=module";`;
+    },
+  };
+}
+
+/**
+ * index.html's plain scripts (`<script src="/src/boot/…js">`, not modules: they run at once, before the game's own, in
+ * browsers where its modules don't) as files under assets/ with their hash in the name, as the rest of the build: kept
+ * for offline play (app-files.json), sent with long caching, checked by integrity(). Files and not inline scripts: the
+ * page's Content-Security-Policy allows none (securityHeaders.ts). The dev server serves them where they are.
+ */
+export function classicScripts(): Plugin {
+  const DIR = "src/boot";
+  let base = "/";
+  return {
+    name: "heroes-classic-scripts",
+    apply: "build",
+    configResolved: (config) => void (base = config.base),
+    buildStart() {
+      for (const f of readdirSync(resolve(import.meta.dirname, DIR)).filter((f) => f.endsWith(".js")))
+        this.emitFile({ type: "asset", name: f, originalFileName: `${DIR}/${f}`, source: readFileSync(resolve(import.meta.dirname, DIR, f)) });
+    },
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        return html.replace(/<script src="\/(src\/boot\/[^"]+\.js)"><\/script>/g, (tag, src: string) => {
+          const file = Object.values(ctx.bundle ?? {}).find((f) => f.type === "asset" && f.originalFileNames.includes(src));
+          if (!file) throw new Error(`index.html: ${src} is not in the build (classicScripts)`);
+          return `<script src="${base}${file.fileName}"></script>`;
+        });
+      },
     },
   };
 }

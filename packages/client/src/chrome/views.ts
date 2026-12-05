@@ -7,12 +7,13 @@
 // A view is a frame: the owner's pages are the server's (/__admin...), ours are this app started on
 // that page alone (`?view=1#complete`, main.ts: no ☰, Feedback or chat of its own). A link inside it
 // to a game page (Completeness' "Watch the AI") asks this page to go there.
-import { setFeedbackMeta } from "../feedback/index.ts";
+import { setFeedbackMeta } from "../feedback/meta.ts";
 import { tr } from "../i18n/index.ts";
 import { extra } from "../settings.ts";
 import { applyIcons } from "../ui/htmlIcons.ts";
-import { showMenuView } from "./layers.ts";
+import { showMenuView } from "./menuViews.ts";
 import { track } from "../usage.ts";
+import { keepText, keptText } from "../kept.ts";
 
 // i18n-ok (the owner's own tools keep English)
 const OWNER: Record<string, string> = { "#admin": "/__admin", "#review": "/__review", "#previews": "/__previews" };
@@ -195,16 +196,9 @@ export function setupViews(go: (hash: string) => void) {
 /** The game's own page last shown here ("#map", "#menu"...): a view's link opened afresh comes up over it. */
 const GAME = "heroes.gameLayer";
 export function rememberGamePage(route: string) {
-  try {
-    localStorage.setItem(GAME, route);
-  } catch {
-    // (no storage: a view's link comes up over the main menu)
-  }
+  // (no storage: a view's link comes up over the main menu)
+  keepText(GAME, route);
 }
 export function lastGamePage(): string {
-  try {
-    return localStorage.getItem(GAME) || "#menu";
-  } catch {
-    return "#menu";
-  }
+  return keptText(GAME) || "#menu";
 }

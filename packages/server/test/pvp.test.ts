@@ -207,3 +207,62 @@ test("hot seat: a colour goes to the computer when someone leaves (and back); ne
   await mp.handle({ t: "advSeat", player: 1, controller: "ai" }, 0);
   assert.equal(mp.state!.players[1].controller, "human");
 });
+
+test("HotA's Restart in a game with friends: the battle's start is kept while nobody else has moved", async () => {
+  const { fakeRes } = await import("../../../tools/shots/fake.ts");
+  const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
+  const data = buildGameData(Object.fromEntries(files.map((f) => [f, fakeRes(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+  // A room: two people, each sent their own view (2026-11-04: with Quick Combat on there was
+  // no way to fight the battle yourself; before, the start was only kept in a single player's game).
+  const start = async () => {
+    const inbox: { msg: ServerMessage; to?: number }[] = [];
+    const server = new GameServer(data, async (f) => {
+      throw new Error(`no map file ${f}`);
+    }, (msg, to) => inbox.push({ msg, to }), { views: true });
+    await server.handle({ t: "advStart", mapFile: "random:36:2:2:1:5", seed: 5, controllers: ["human", "human"], turnMode: "simultaneous" }, 0);
+    const s = server.state!;
+    const w = (server as unknown as { adv: { world: { refresh(x: unknown): void; index(x: number, y: number, z: number): number; blocked(i: number): boolean; visitBy: number[] } } }).adv.world;
+    const h = s.heroes.find((x) => x.owner === 0 && !x.removed)!;
+    // A wandering stack beside our hero, savage (it fights, it doesn't flee or join).
+    const monster = s.objects.find((o) => o.type === 54 && !o.removed)!;
+    const free = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1]]
+      .map(([dx, dy]) => [h.x + dx, h.y + dy])
+      .find(([x, y]) => {
+        const i = w.index(x, y, h.z);
+        return i >= 0 && !w.blocked(i) && !w.visitBy[i];
+      })!;
+    [monster.x, monster.y, monster.z] = [free[0], free[1], h.z];
+    monster.data = { ...monster.data, aggression: 10 };
+    h.army = [{ creature: 0, count: 60 }, null, null, null, null, null, null];
+    h.movement = 2000;
+    w.refresh(s);
+    inbox.length = 0;
+    await server.handle({ t: "advAct", action: { type: "move", hero: h.id, to: (monster.z * s.size + monster.y) * s.size + monster.x } }, 0);
+    return { server, inbox, s, h, monster };
+  };
+
+  // The one whose battle it is is told they may restart it; the other is not.
+  const first = await start();
+  const told = (inbox: { msg: ServerMessage; to?: number }[], seat: number) => inbox.some((m) => m.msg.t === "update" && m.to === seat && m.msg.canRestart);
+  assert.ok(told(first.inbox, 0), "the player in the battle may restart it");
+  assert.ok(!told(first.inbox, 1), "the other player is told nothing of it");
+  const side = ([...first.inbox].reverse().find((m) => m.msg.t === "update")!.msg as { state: BattleState }).state.sides.findIndex((x) => x.owner === 0);
+  const army = structuredClone(first.h.army);
+  // Quick combat (the computer plays our side), then the battle again from its start.
+  await first.server.handle({ t: "control", side: side as 0 | 1, controller: "ai" }, 0);
+  first.inbox.length = 0;
+  await first.server.handle({ t: "battleRestart" }, 0);
+  const again = first.inbox.find((m) => m.msg.t === "update")?.msg as { state: BattleState } | undefined;
+  assert.ok(again && again.state.winner === null, "the battle is back, unfought");
+  assert.deepEqual(first.server.state!.heroes[first.h.id].army, army, "our army as it was");
+
+  // The other player moving first: the game has gone on, so there is nothing to restart.
+  const other = await start();
+  const theirs = other.s.heroes.find((x) => x.owner === 1 && !x.removed)!;
+  const sideB = ([...other.inbox].reverse().find((m) => m.msg.t === "update")!.msg as { state: BattleState }).state.sides.findIndex((x) => x.owner === 0);
+  await other.server.handle({ t: "control", side: sideB as 0 | 1, controller: "ai" }, 0);
+  await other.server.handle({ t: "advAct", action: { type: "dig", hero: theirs.id } }, 1);
+  other.inbox.length = 0;
+  await other.server.handle({ t: "battleRestart" }, 0);
+  assert.ok(other.inbox.some((m) => m.msg.t === "error" && !m.msg.bug), "refused once someone else has moved");
+});

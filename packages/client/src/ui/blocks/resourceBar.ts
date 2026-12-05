@@ -2,9 +2,11 @@
 // each resource in its own bevelled cell (the picture is baked into the art) with its amount, then the date. The
 // desktop draws all seven and the date as the original does; a phone shows only some cells (docked: gold and the
 // resource that matters now), cut out of the same strip, so the look is the same everywhere.
+import { BRIGHT, TRIM } from "./palette.ts";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { GameText, type FontName, WHITE, YELLOW } from "../../text.ts";
-import { loadImagePlayer } from "../kit.ts";
+import { FingerArea } from "../kit.ts";
+import { loadImagePlayer } from "../../playerImage.ts";
 import { cut as cutPart } from "./windowParts.ts";
 import { block } from "./block.ts";
 import { said, fmt, type Text } from "../../i18n/index.ts";
@@ -106,6 +108,14 @@ export class ResourceBar extends Container {
     this.draw();
   }
 
+  /** It takes taps (a finger's reach high, however thin the strip is drawn: 21 CSS px on an upright phone). */
+  takesTaps(): this {
+    this.eventMode = "static";
+    this.cursor = "pointer";
+    this.hitArea = new FingerArea(this, this.barWidth, BAR_H);
+    return this;
+  }
+
   /** The width it takes (game pixels, before its scale). */
   get barWidth() {
     return this.cells.reduce((w, [, x, cw]) => Math.max(w, x + cw), 0) + (this.look.date === undefined ? GAP : 0);
@@ -179,7 +189,7 @@ export class ResourceBar extends Container {
       const x0 = x + 8 + Math.round((dw - 8 - DAY_PIPS_W) / 2);
       for (let i = 0; i < 7; i++) {
         const lit = i < this.look.day;
-        g.rect(x0 + i * 7, 8, 5, 6).fill({ color: i === this.look.day - 1 ? 0xffe78c : lit ? 0xb89a3e : 0x000000, alpha: lit ? 1 : 0.55 });
+        g.rect(x0 + i * 7, 8, 5, 6).fill({ color: i === this.look.day - 1 ? BRIGHT : lit ? 0xb89a3e : 0x000000, alpha: lit ? 1 : 0.55 });
       }
       this.addChild(g);
     } else {
@@ -234,8 +244,7 @@ export async function dockedBar(player: number, amounts: readonly number[], o: D
   await top.set(player, amounts, { show: stack ? o.show.slice(0, 1) : o.show, date: o.date, dateW: o.dateW, day: o.day, font: "medfont" });
   const scale = Math.min(o.k, o.room / top.barWidth);
   top.scale.set(scale);
-  top.eventMode = "static";
-  top.cursor = "pointer";
+  top.takesTaps();
   top.on("pointertap", (e) => o.tap(top.at(top.toLocal(e.global).x) === -1));
   bar.addChild(top);
   const always = stack ? o.show.slice(1) : [];
@@ -244,8 +253,7 @@ export async function dockedBar(player: number, amounts: readonly number[], o: D
     await row.set(player, amounts, { show: [r], font: "medfont" });
     row.scale.set(scale);
     row.position.set(0, (i + 1) * (BAR_H + 2) * scale);
-    row.eventMode = "static";
-    row.cursor = "pointer";
+    row.takesTaps();
     row.on("pointertap", () => o.tap(false));
     bar.addChild(row);
   }
@@ -292,7 +300,7 @@ export async function treasuryPanel(player: number, amounts: readonly number[], 
   let y = 0;
   for (const bar of rows) {
     const row = new Container();
-    const strip = new Graphics().rect(0, 0, bar.barWidth, INCOME_H).fill({ color: 0, alpha: 0.8 }).rect(0, INCOME_H - 1, bar.barWidth, 1).fill(0xc9a046);
+    const strip = new Graphics().rect(0, 0, bar.barWidth, INCOME_H).fill({ color: 0, alpha: 0.8 }).rect(0, INCOME_H - 1, bar.barWidth, 1).fill(TRIM);
     row.addChild(strip);
     for (const [r, cx, cw] of bar.cells) {
       const n = income[r] ?? 0;

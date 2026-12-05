@@ -15,6 +15,9 @@ import {
   isInteractive,
   isRevealed,
   movingNow,
+  swapGarrisonRefusal,
+  allyRefusal,
+  ANY_TIME_ACTIONS,
   parseRandomMapName,
   upperArmy,
   waitingFor,
@@ -22,7 +25,7 @@ import {
 import type { H3Map } from "@heroes/formats";
 import type { Application } from "pixi.js";
 import type { ClientMessage } from "@heroes/server";
-import { tr, said, type Text } from "../i18n/index.ts";
+import { tr, said, reason, type Text } from "../i18n/index.ts";
 import { setPopupPlayer } from "../ui/creatureInfo.ts";
 import { Modals } from "../ui/modals.ts";
 import { screenSize } from "../ui/screen.ts";
@@ -54,7 +57,8 @@ import type { Lobby } from "./lobby.ts";
 import type { MpOverlay } from "./mpOverlay.ts";
 import type { SavedGames } from "./savedGames.ts";
 import type { Aiming } from "./castWindow.ts";
-import { isSceneFile } from "@heroes/core";
+import { isSceneFile, canStepToday } from "@heroes/core";
+import { campaignMark } from "../campaign/session.ts";
 import { SAVE_KEY, storage } from "./storage.ts";
 import type { MapInbox } from "./inbox.ts";
 import type { MapWalk } from "./walk.ts";
@@ -139,8 +143,18 @@ export class MapSession {
   mapReady: Promise<unknown> = Promise.resolve();
   /** The computer plays our side ("&ai=<days>"): its towns, dwellings, markets, meetings and offers open no windows, its battles' results close by themselves. */
   watching = false;
-  /** A targeted spell waiting for its map click (Dimension Door, Scuttle Boat). */
-  aiming: Aiming | null = null;
+  /** A targeted spell waiting for its map click (Dimension Door, Scuttle Boat): its reach drawn while it waits (targetPicker.ts). */
+  get aiming(): Aiming | null {
+    return this.aimingNow;
+  }
+  set aiming(a: Aiming | null) {
+    this.aimingNow = a;
+    const h = a && this.state?.heroes[a.hero];
+    const spell = a && this.data.spells?.[a.spell];
+    if (h && spell && this.state && this.world) this.view.aim.show(this.state, this.world, h, spell);
+    else this.view.aim.clear();
+  }
+  private aimingNow: Aiming | null = null;
   /** The original's loading screen while a game opens (null: none up). */
   loading: ReturnType<typeof loadingScreen> | null = null;
   /** The maps' list for New Game and Load (started early when the page opens on one of them). */
@@ -165,6 +179,12 @@ export class MapSession {
   constructor(app: Application) {
     this.app = app;
     this.view = new MapView(app);
+    // The minimap and the level button follow the level on screen, whoever changed it.
+    this.view.onLevel = (level) => {
+      if (level === this.minimapLevel) return;
+      this.drawMinimap();
+      this.showInfo();
+    };
     // The original adventure screen: the map sits in the frame's viewport.
     // Phones and tablets get the mobile HUD (the map full screen); the original panel elsewhere.
     this.hud = screenSize.touch ? new MobileHud(app) : new AdventureHud(app);
@@ -189,12 +209,49 @@ export class MapSession {
   /** The colour windows are drawn in. */
   color = () => Math.max(0, this.me());
   myTurn = () => !!this.state && canAct(this.state, this.me()) && !this.busy;
+  /**
+   * The turn is ours as the HUD shows it: also while our own moves are drawn (a hero's walk, each step an update of its
+   * own). Its End Turn and Next Hero greyed out and lit up again with every step (2026-11-08: "flicker during
+   * hero move"); the original keeps them lit, and a press in between does nothing (the actions ask myTurn).
+   */
+  turnOurs = () => this.myTurn() || (!!this.state && this.inbox.drawing && canAct(this.state, this.me()));
   myHeroes = () => this.state?.heroes.filter((h) => !h.removed && h.owner === this.me()) ?? [];
   /** The heroes out on the map: the ones that can be selected and moved (not those in a garrison). */
   mapHeroes = () => this.myHeroes().filter((h) => h.garrison === undefined);
+  /**
+   * The heroes Next Hero goes through (VCMI's getNextWanderingHero): awake, on the map, with a step left today (a few
+   * points that buy no step don't count: the owner 2026-11-03). None: Next Hero is greyed out (2026-11-23).
+   */
+  wanderingHeroes = () => {
+    const w = this.world;
+    const s = this.state;
+    if (w && s) w.refresh(s);
+    return this.mapHeroes().filter((h) => !h.asleep && h.movement > 0 && (!w || !s || canStepToday(w, s, h)));
+  };
   /** What a save holds: the whole game (in hot seat not just the view of the one at the screen). */
   savable = () => (this.hotSeat >= 0 ? (this.fullState ?? this.state) : this.state);
-  sendAct = (action: Extract<ClientMessage, { t: "advAct" }>["action"]) => this.send({ t: "advAct", action });
+  /**
+   * A move on the map. On another player's turn the interface says whose move it is and sends nothing:
+   * the rules would refuse it in English, which is all a player saw on 2026-11-04 after pressing Recruit in
+   * a town while Michał was moving. (What the rules allow at any time stays allowed, core's ANY_TIME_ACTIONS: a map's question, a skill pick, making room for creatures; the
+   * rules allow those whenever the player is alive.)
+   */
+  sendAct = (action: Extract<ClientMessage, { t: "advAct" }>["action"]) => {
+    const s = this.state;
+    const me = this.me();
+    const anytime = ANY_TIME_ACTIONS.has(action.type);
+    if (s && me >= 0 && !anytime && !canAct(s, me)) return this.notice(this.othersTurn(s));
+    // (An ally's troops, artifacts and town: we give, never take, and only the owner builds and recruits there. The
+    // exchange with an ally's hero and an ally's town screen are the windows of our own, every button in place.)
+    const allys = s && this.world && me >= 0 ? allyRefusal(s, this.world, action, me) : undefined;
+    if (allys) return this.notice(reason(allys) ?? said(allys));
+    // What the page itself knows the rules refuse is said and not sent (a refusal that comes back is reported as our
+    // mistake: the [auto] report 2026-11-12, the town's heroes swapped with a full garrison and a full army).
+    const o = action.type === "swapGarrison" ? s?.objects[action.town] : undefined;
+    const why = s && this.world && o ? swapGarrisonRefusal(s, this.world, o) : undefined;
+    if (why) return this.notice(reason(why) ?? said(why));
+    this.send({ t: "advAct", action });
+  };
 
   tilePos(i: number) {
     const n = this.map!.size;
@@ -282,18 +339,32 @@ export class MapSession {
   keepLocal(whole: AdventureState) {
     // (A test scene isn't a game going on: the one played before it stays the one Continue offers.)
     if (isSceneFile(whole.mapFile)) return;
-    storage(SAVE_KEY, JSON.stringify(whole));
-    storage(PLAYED_AT, String(Date.now()));
-    pushCurrent(whole, this.map?.name || whole.mapFile);
+    const text = JSON.stringify(whole);
+    // When the game was last played: now, unless this is the game as it was opened (this device's own, come back to,
+    // or another device's, taken up): then its stamp from before. Opening a game is not playing it: a tab left on an
+    // old day, reloaded, told the other devices it had the newest game (2026-11-21).
+    const opened = this.start.takeStamp();
+    const unchanged = opened === undefined && text === storage(SAVE_KEY);
+    storage(SAVE_KEY, text);
+    if (!unchanged) {
+      const at = opened?.at ?? Date.now();
+      storage(PLAYED_AT, String(at));
+      pushCurrent(whole, this.map?.name || whole.mapFile, at);
+    }
     // Games as timelines: a point at each new day of yours and each big happening (timeline/store.ts), with the moves
     // that led there; taken whatever the Load window shows (the switch is only how it lists them): the record of how
     // people play goes on in the classic interface too.
-    void record(whole, { name: this.map?.name || whole.mapFile, yourMove: canAct(whole, this.me()) }).catch(() => null);
+    void record(whole, { name: this.map?.name || whole.mapFile, yourMove: canAct(whole, this.me()), campaign: (st) => campaignMark(st.mapFile) }).catch(() => null);
   }
 
   /** Why the turn's buttons are greyed: whose turn it is, or who the day waits for. */
   othersTurn(s: AdventureState) {
-    return s.turnMode === "simultaneous" ? tr("Waiting for %1…", waitingFor(s).map((p) => tr(PLAYER_NAMES[p])).join(", ") || tr("the next day")) : tr("%1 is moving…", tr(PLAYER_NAMES[s.current]));
+    // (In a room, the friend's own name: "Michał is moving…" says more than "Red is moving…".)
+    const who = (seat: number): Text => {
+      const name = this.lobby.room?.players.find((p) => p.seat === seat)?.name;
+      return name ? said(name) : tr(PLAYER_NAMES[seat]);
+    };
+    return s.turnMode === "simultaneous" ? tr("Waiting for %1…", waitingFor(s).map(who).join(", ") || tr("the next day")) : tr("%1 is moving…", who(s.current));
   }
 
   /** Redraws the HUD (and the page bar's line) for the state on screen. */
@@ -312,7 +383,7 @@ export class MapSession {
     const following = this.allies.followNow();
     this.follow.tell(this.lobby.link, following && this.follow.following);
     this.hud.setFollow(following ? this.follow.shown(state, me, PLAYER_NAMES.map((n, seat) => this.lobby.room?.players.find((p) => p.seat === seat)?.name ?? tr(n)), movingNow(state)) : null);
-    this.hudDrawn = this.hud.init(Math.max(0, me)).then(() => this.state && this.hud.update(this.state, this.me(), this.selected, this.selectedTown, this.view.currentLevel === 1, this.myTurn()));
+    this.hudDrawn = this.hud.init(Math.max(0, me)).then(() => this.state && this.hud.update(this.state, this.me(), this.selected, this.selectedTown, this.view.currentLevel === 1, this.turnOurs()));
     // The creature cards' frames in this player's colours.
     setPopupPlayer(Math.max(0, me));
     this.drawMinimap();
@@ -347,9 +418,13 @@ export class MapSession {
       if (!/aitheme/i.test(nowPlaying().src)) playMusic(AI_MUSIC[Math.floor(Math.random() * AI_MUSIC.length)]);
       return;
     }
+    // The selected hero's ground, else the selected town's (our only hero in its garrison: the computer's theme went on
+    // over our turn, the owner's note 2026-11-04 22:05).
     const h = state.heroes[this.selected];
-    if (!h || h.removed) return;
-    const t = map.tiles[(h.z * map.size + h.y) * map.size + h.x];
+    const town = this.selectedTown >= 0 ? state.objects[this.selectedTown] : undefined;
+    const at = h && !h.removed && h.garrison === undefined ? h : town && !town.removed ? town : undefined;
+    if (!at) return;
+    const t = map.tiles[(at.z * map.size + at.y) * map.size + at.x];
     if (t) playMusic(TERRAIN_MUSIC[t.terrain] ?? "GRASS.MP3");
   }
 
@@ -389,15 +464,18 @@ export class MapSession {
     this.showInfo();
   };
 
-  openTown = (id: number) => {
+  openTown = (id: number): Promise<void> | void => {
     const { state, world } = this;
     if (!state || !world) return;
     this.allies.closeFollowedTown();
     this.allies.tellLook({ k: "town", object: id });
     this.setMapVisible(false);
     playMusic(TOWN_MUSIC[state.objects[id]?.subid ?? 0] ?? "CstleTown.mp3");
-    void whileWaiting(this.town.show(state, world, id));
+    // (What resolves once the town is drawn: the windows queued after it open over it, not over the map.)
+    // A failure is still an error on the page (reported), without stopping the windows after it.
+    const drawn = whileWaiting(this.town.show(state, world, id)).catch((e) => queueMicrotask(() => { throw e; }));
     this.messages.tutorial.on(state, "town");
+    return drawn;
   };
 
   /** Calls `fn` after every new state; returns what stops it. */
@@ -429,6 +507,11 @@ export class MapSession {
       listen: (fn) => s.listen(fn),
       say: (text) => s.messages.show(said(text)),
       openHero: (id) => s.panel.openHeroScreen(id, true),
+      markMinimap: (at) => {
+        // (The minimap shows one level: the picked town's.)
+        if (at && at.z !== s.view.currentLevel && s.map) void s.view.show(s.map, at.z, s.state ?? undefined).then(() => (s.drawMinimap(), s.hud.markMinimap(at)));
+        else s.hud.markMinimap(at);
+      },
     };
   }
 

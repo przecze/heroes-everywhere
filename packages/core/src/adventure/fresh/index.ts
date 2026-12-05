@@ -6,11 +6,16 @@ import { type AdventureEvent, battleFor, canAct, mapHeroesOf } from "../rules.ts
 import type { AdventureState } from "../types.ts";
 import type { World } from "../world.ts";
 import { diaryOpen } from "../aiDiary.ts";
+import { townsSaving } from "../ai.ts";
 import { armyGold } from "./fight.ts";
 import { runTowns } from "./economy.ts";
-import { countGatherers, gatherBook, heroDay, hire, mainHero, takeTown } from "./heroes.ts";
+import { countGatherers, gatherBook, heroDay, hire, mainHero, makeWay, openWork, settleTown, takeTown } from "./heroes.ts";
+import { stepAside } from "./aside.ts";
 import { act, env, mindOf } from "./mind.ts";
+import { armyPrice } from "./needs.ts";
 
+/** How much of a day's army price moves the kept one (1: today's alone). */
+const SMOOTH = Number(env("FR_NEEDSMOOTH") ?? 0.25);
 /** 0: no second hero hired first thing (it waits for the plan's gold like any other). */
 const HIRE_FIRST = env("FR_HIRE1") !== "0";
 export function freshTurn(s: AdventureState, w: World, player: number): AdventureEvent[] {
@@ -27,12 +32,23 @@ export function freshTurn(s: AdventureState, w: World, player: number): Adventur
     // (A second hero first thing, as a player hires one on day 1: it gathers while the main hero fights.)
     if (HIRE_FIRST && mapHeroesOf(s, player).length < 2) hire(s, w, player, 0);
     gatherBook(mind);
-    runTowns(s, w, player, mind);
-    if (m && home?.town && home.owner === player) takeTown(s, w, player, m, home);
+    // The army's worth from the map (needs.ts), smoothed over the days: a guard coming into reach or falling doesn't
+    // swing the plan from halls to troops and back (the owner's Key to Victory replayed: 0.3 to 2.9 a point from one day to
+    // the next, and the City Hall two days late).
+    const before = mind.armyEma ?? 0;
+    mind.armyPrice = undefined;
+    const today = armyPrice(s, w, player, m, mind) ?? 0;
+    mind.armyEma = before + SMOOTH * (today - before);
+    mind.armyPrice = mind.armyEma > 0.01 ? mind.armyEma : undefined;
+    // (What the map's victory asks to save, a Quest Guard's price or the gold to gather, the towns leave: ai.ts townsSaving.)
+    townsSaving(s, w, player, () => runTowns(s, w, player, mind));
+    if (m && home?.town && home.owner === player) (takeTown(s, w, player, m, home), settleTown(s, w, player, m, home));
     hire(s, w, player, mind.saving ?? 0, mind);
     countGatherers(s, player, mind, mainHero(s, w, player, mind));
   }
   const main = mainHero(s, w, player, mind);
+  makeWay(s, w, player, main);
+  stepAside(s, w, player, main);
   const heroes = mapHeroesOf(s, player).filter((h) => !h.asleep && h.garrison === undefined);
   heroes.sort((a, b) => (a.id === main?.id ? -1 : b.id === main?.id ? 1 : 0));
   const claimed = new Set<number>();
@@ -41,6 +57,7 @@ export function freshTurn(s: AdventureState, w: World, player: number): Adventur
     events.push(...heroDay(s, w, player, h, mind, main, claimed, stop));
   }
   if (stop()) return events;
+  openWork(s, w, player, mind);
   events.push(...(act(s, w, player, { type: "endTurn" }) ?? []));
   return events;
 }

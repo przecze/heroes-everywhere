@@ -1,16 +1,17 @@
 // The original right-click creature popup (CRSTKPU): portrait on the town backdrop, stats,
 // morale and luck, abilities. Used in battle and for any army slot outside it.
+import { loadImagePlayer } from "../playerImage.ts";
 import { abilityLine } from "../i18n/abilities.ts";
 import { touchScale } from "./screen.ts";
 import { placePopup } from "./blocks/popupPlace.ts";
 import { isTouchLongPress, untilReleased } from "../touch.ts";
-import type { CreatureStats } from "@heroes/core";
+import type { CreatureStats, MoraleLuckPart } from "@heroes/core";
 import { Container, type FederatedPointerEvent, Sprite } from "pixi.js";
 import { creaturePic } from "./creaturePic.ts";
 import { loadDef, loadImage } from "../assets.ts";
 import { GameText, WHITE, YELLOW } from "../text.ts";
 import { BAD, GOOD } from "./stackBreakdown.ts";
-import { originalWords } from "./gameText.ts";
+import { moraleLuckText, originalWords } from "./gameText.ts";
 import { tr, maybeTr, said, type Text } from "../i18n/index.ts";
 import { extra } from "../settings.ts";
 import type { BreakLine } from "./stackBreakdown.ts";
@@ -25,6 +26,9 @@ export interface CreatureInfo {
   healthLeft?: number;
   morale?: number;
   luck?: number;
+  /** What the morale and luck are made of: a right click on their boxes explains them (VCMI's MoraleLuckBox). */
+  moraleParts?: MoraleLuckPart[];
+  luckParts?: MoraleLuckPart[];
   status?: Text;
   /** Whose colours the card's frame takes (else the player at this screen, setPopupPlayer). */
   player?: number;
@@ -167,12 +171,11 @@ const abilityKey = (c: CreatureStats) => {
 /** Builds the popup (298 x 311). */
 export async function creaturePopup(c: CreatureStats, info: CreatureInfo): Promise<Container> {
   const box = new Container();
-  // The card's frame in the player's colours (VCMI's CStackWindow is PLAYER_COLORED); kit.ts is
-  // loaded lazily, as it uses this module's popups itself.
+  // The card's frame in the player's colours (VCMI's CStackWindow is PLAYER_COLORED).
   const player = info.player ?? popupPlayer;
   await loadRowWords().catch(() => {});
   const [bg, morale, luck, icons] = await Promise.all([
-    import("./kit.ts").then((kit) => kit.loadImagePlayer("crstkpu.pcx", player)).catch(() => loadImage("crstkpu.pcx")),
+    loadImagePlayer("crstkpu.pcx", player).catch(() => loadImage("crstkpu.pcx")),
     loadDef("imrl42.def"),
     loadDef("ilck42.def"),
     info.effects?.length ? loadDef("spellint.def").catch(() => null) : null,
@@ -227,9 +230,9 @@ export async function creaturePopup(c: CreatureStats, info: CreatureInfo): Promi
   });
   // Morale and luck boxes (icons hold -3..+3 as frames 0..6).
   const mf = morale.get(0)?.[Math.max(-3, Math.min(3, info.morale ?? 0)) + 3];
-  if (mf) box.addChild(Object.assign(new Sprite(mf.texture), { x: 23, y: 189 }));
+  if (mf) box.addChild(explained(Object.assign(new Sprite(mf.texture), { x: 23, y: 189, label: "box: morale" }), () => moraleLuckText(true, info.morale ?? 0, info.moraleParts), player));
   const lf = luck.get(0)?.[Math.max(-3, Math.min(3, info.luck ?? 0)) + 3];
-  if (lf) box.addChild(Object.assign(new Sprite(lf.texture), { x: 76, y: 189 }));
+  if (lf) box.addChild(explained(Object.assign(new Sprite(lf.texture), { x: 76, y: 189, label: "box: luck" }), () => moraleLuckText(false, info.luck ?? 0, info.luckParts), player));
   // The spells on the stack in the lower right (icon, rounds left in the corner), as VCMI's stack
   // window does; without any, the creature's abilities fill the space.
   const effects = (info.effects ?? []).filter((e) => icons?.get(0)?.[e.spell + 1]).slice(0, 6);
@@ -257,6 +260,33 @@ export async function creaturePopup(c: CreatureStats, info: CreatureInfo): Promi
   }
   if (info.status) centred(info.status, 149, 294);
   return box;
+}
+
+/**
+ * The morale or luck box explains itself while the right button (a finger) is held on it: good, neutral or bad and the
+ * modifiers (VCMI's MoraleLuckBox in CStackWindow; The owner's note 2026-11-23, the battle's stack window). Its press and
+ * release stay its own, so the window under it (the battle's staying one) neither closes nor gives way to the stack
+ * under the pointer.
+ */
+function explained(target: Sprite, text: () => Promise<Text | null>, player: number): Sprite {
+  target.eventMode = "static";
+  let pressed = false;
+  target.on("rightdown", (e: FederatedPointerEvent) => {
+    e.stopPropagation();
+    pressed = true;
+    let up = false;
+    void Promise.all([text(), import("./dialogs.ts")]).then(([t, d]) => {
+      if (t && !up) d.textPopup(t, player, e.global.x, e.global.y);
+    });
+    void untilReleased(() => (up = true));
+  });
+  const release = (e: FederatedPointerEvent) => {
+    if (pressed) e.stopPropagation();
+    pressed = false;
+  };
+  target.on("rightup", release);
+  target.on("rightupoutside", release);
+  return target;
 }
 
 /** The player at this screen: the colour of the popups' frames (VCMI falls back to blue). */

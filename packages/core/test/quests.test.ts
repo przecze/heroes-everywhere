@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeQuest, questDone, questExpired, questStepDone, type Quest } from "../src/index.ts";
 import type { AdventureState, AdvObject, Hero, World } from "../src/index.ts";
+import { questReward } from "../src/adventure/quests.ts";
 
 const hero = (heroClass: number) => ({ heroClass, owner: 0, army: [], level: 1, primary: [0, 0, 1, 1] }) as unknown as Hero;
 const state = (day: number, difficulty = 1) => ({ day, difficulty, players: [], heroes: [], objects: [] }) as unknown as AdventureState;
@@ -56,4 +57,33 @@ test("quests: a HotA Seer's Hut takes whichever of its quests the hero has done,
   assert.equal(activeQuest(world, o, state(1), h).amount, 1);
   assert.notEqual(o.data!.done, true);
   assert.equal(activeQuest(world, o, state(60), { ...h, level: 1 } as Hero).amount, 1);
+});
+
+test("quests: a defeat quest is done only for the player who beat the hero or the stack (heroes.thelazy.net Quest Guard)", () => {
+  const ours = { ...hero(0), owner: 0 } as Hero;
+  const theirs = { ...hero(0), owner: 1 } as Hero;
+  const s = state(5);
+  s.heroes = [{ ident: 7, removed: true, beatenBy: 1 } as unknown as Hero];
+  s.objects = [{ ident: 9, removed: true, beatenBy: 0 } as unknown as AdvObject];
+  assert.equal(questDone(s, w, ours, { mission: 3, target: 7 }), false, "someone else beat that hero");
+  assert.equal(questDone(s, w, theirs, { mission: 3, target: 7 }), true);
+  assert.equal(questDone(s, w, ours, { mission: 4, target: 9 }), true);
+  assert.equal(questDone(s, w, theirs, { mission: 4, target: 9 }), false, "we beat that stack");
+  // Still on the map: nobody; gone without a battle (its player out, an old save): anyone, as before.
+  s.objects = [{ ident: 9 } as unknown as AdvObject];
+  assert.equal(questDone(s, w, ours, { mission: 4, target: 9 }), false);
+  s.heroes = [{ ident: 7, removed: true } as unknown as Hero];
+  assert.equal(questDone(s, w, ours, { mission: 3, target: 7 }), true);
+});
+
+test("quests: a Seer's spell needs the Wisdom for its level, as a shrine's (heroes.thelazy.net Seer's Hut)", () => {
+  const world = { data: { spells: { 20: { name: "Implosion", level: 5 }, 1: { name: "Shield", level: 1 } } } } as unknown as World;
+  const learner = (wisdom: number) => ({ ...hero(0), spells: [], skills: wisdom ? [[7, wisdom]] : [] }) as unknown as Hero;
+  const none = learner(0);
+  questReward(state(1), world, none, { reward: 9, spell: 20 } as Quest, () => [], () => true);
+  questReward(state(1), world, none, { reward: 9, spell: 1 } as Quest, () => [], () => true);
+  assert.deepEqual(none.spells, [1]);
+  const expert = learner(3);
+  questReward(state(1), world, expert, { reward: 9, spell: 20 } as Quest, () => [], () => true);
+  assert.deepEqual(expert.spells, [20]);
 });

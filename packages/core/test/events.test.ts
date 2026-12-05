@@ -63,3 +63,11 @@ test("a Pandora's Box says what it gives as the original: a window per kind (ADV
   assert.deepEqual(open({ resources: [0, 0, 0, 0, 0, 0, 500], message: "A gift." }, true), [{ id: 183, message: "Orrin has found treasure.", args: ["Orrin"] }], "after its guards: the original's lines");
   assert.deepEqual(open({}), [{ id: 15, message: "advevent 15", args: undefined }]);
 });
+
+test("timed events: the window pictures what the event gave or took, with or without words", () => {
+  const told = timedEvents(state(3, 1), world());
+  assert.deepEqual(told, [{ e: "message", player: 0, text: "Gold!", components: [{ kind: "resource", id: 6, amount: 100 }] }]);
+  const silent = world();
+  silent.map.events![0].message = "";
+  assert.equal(timedEvents(state(3, 1), silent).length, 1, "resources alone still get their window");
+});

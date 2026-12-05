@@ -13,6 +13,7 @@ import { videoSprite } from "./video.ts";
 import { FILM } from "./prologue.ts";
 import { lang, tr, said, type Text, fallback } from "../i18n/index.ts";
 import { gameLines, resolveText } from "./gameText.ts";
+import { forget, keep, keepText, kept, keptText } from "../kept.ts";
 
 export interface HighScore {
   player: string;
@@ -20,6 +21,8 @@ export interface HighScore {
   days: number;
   points: number;
   date: string;
+  /** The game it was won in (its state id): one entry per game, however often its end is played out again. */
+  game?: string;
 }
 
 const KEY = "heroes-highscores";
@@ -27,21 +30,15 @@ const ROWS = 11;
 const CAP = 50;
 
 export function loadHighScores(): HighScore[] {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "[]") as HighScore[];
-  } catch {
-    return [];
-  }
+  return kept<HighScore[]>(KEY, []);
 }
 
-/** Adds a score; returns its place in the list (or -1 when it fell off the end). */
+/** Adds a score; returns its place in the list (or -1 when it fell off the end). A game already in it isn't added again. */
 function addHighScore(entry: HighScore): number {
+  const had = entry.game ? loadHighScores().findIndex((e) => e.game === entry.game) : -1;
+  if (had >= 0) return had;
   const list = [...loadHighScores(), entry].sort((a, b) => b.points - a.points || (a === entry ? -1 : b === entry ? 1 : 0)).slice(0, CAP);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(list));
-  } catch {
-    // no storage: the list just isn't kept
-  }
+  keep(KEY, list);
   return list.indexOf(entry);
 }
 
@@ -86,7 +83,7 @@ export async function gameOverText(won: boolean, victoryType: number, lostBy: nu
  * The scenario is over: the score screen (won) or the lost-game film. A click asks for a name and
  * shows the high score list with the new entry highlighted.
  */
-export async function scenarioEnd(modals: Modals, won: boolean, score: ScenarioScore, scenario: string, creatureName: (id: number) => string): Promise<void> {
+export async function scenarioEnd(modals: Modals, won: boolean, score: ScenarioScore, scenario: string, creatureName: (id: number) => string, kept: { game?: string; /** Into this device's high scores (not a game with friends over the network). */ record?: boolean } = {}): Promise<void> {
   const t = await gameTexts();
   // The name box's picture before the screen shows: a key there must bring the box at once.
   if (won) await loadImage("highname.pcx").catch(() => undefined);
@@ -121,10 +118,12 @@ export async function scenarioEnd(modals: Modals, won: boolean, score: ScenarioS
   });
   win.removeAllListeners("pointertap");
   // The name is asked over the score screen.
-  const name = won ? await nameEntry(modals, t.general[96] ?? fallback("Enter your name:")) : "";
+  // (Once per game: an end played out again, a finished game opened again, adds nothing; Michał, 2026-11-05.)
+  const record = won && kept.record !== false && !(kept.game && loadHighScores().some((e) => e.game === kept.game));
+  const name = record ? await nameEntry(modals, t.general[96] ?? fallback("Enter your name:")) : "";
   closeScreen();
   if (!name) return;
-  const pos = addHighScore({ player: name, scenario: score.cheater ? (t.general[260] ?? fallback("Cheater!")) : scenario, days: score.days, points: score.cheater ? 0 : score.total, date: new Date().toLocaleString() });
+  const pos = addHighScore({ player: name, scenario: score.cheater ? (t.general[260] ?? fallback("Cheater!")) : scenario, days: score.days, points: score.cheater ? 0 : score.total, date: new Date().toLocaleString(), ...(kept.game ? { game: kept.game } : {}) });
   await highScoreList(modals, pos);
 }
 
@@ -134,13 +133,7 @@ async function nameEntry(modals: Modals, prompt: Text): Promise<string> {
   win.addChild(new Sprite(await loadImage("highname.pcx")));
   const text = label(prompt, "smalfont", WHITE, "center", 202);
   text.position.set(15, 15);
-  let value = (() => {
-    try {
-      return localStorage.getItem("heroes-player-name") ?? tr("Player");
-    } catch {
-      return tr("Player");
-    }
-  })();
+  let value = keptText("heroes-player-name") ?? tr("Player");
   // The last name comes up marked: the first key typed replaces it, Backspace clears it.
   let fresh = true;
   const field = label(said(value + "_"), "smalfont", WHITE, "center", 200);
@@ -180,11 +173,7 @@ async function nameEntry(modals: Modals, prompt: Text): Promise<string> {
     const finish = (v: string) => {
       input?.remove();
       close();
-      try {
-        if (v) localStorage.setItem("heroes-player-name", v);
-      } catch {
-        // not kept
-      }
+      if (v) keepText("heroes-player-name", v);
       resolve(v);
     };
     input?.addEventListener("keydown", (e) => {
@@ -285,11 +274,7 @@ export async function highScoreList(modals: Modals, highlight = -1, campaign = f
     const reset = new DefButton("hiscres.def", 726, 113);
     reset.hint = tr("Clear the high score list.");
     reset.onClick = () => {
-      try {
-        localStorage.removeItem(KEY);
-      } catch {
-        // nothing kept anyway
-      }
+      forget(KEY);
       highlight = -1;
       draw();
     };

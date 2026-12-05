@@ -45,10 +45,11 @@ import { governFrameRate } from "./ui/frameRate.ts";
 import { watchFrames } from "./feedback/frames.ts";
 import { watchGraphics } from "./ui/graphicsLoss.ts";
 import { inViewFrame, isView, lastGamePage, openView, openViewHash, closeView, rememberGamePage, setupViews, viewsOn } from "./chrome/views.ts";
-import { adoptEntry, closeMenuViews, setupLayers, steppingBack } from "./chrome/layers.ts";
+import { adoptEntry, setupLayers, steppingBack } from "./chrome/layers.ts";
+import { closeMenuViews } from "./chrome/menuViews.ts";
 import { type PageScope, beginPage, capturePageResources, outsidePage } from "./pages.ts";
 import { extra } from "./settings.ts";
-import { padWanted } from "./pad/device.ts";
+import { whenPadWanted } from "./pad/device.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -72,7 +73,13 @@ async function main() {
   const app = new Application();
   // roundPixels: sprites land on whole pixels, so tiles keep no flickering seams between them at in-between zooms (a pinch).
   step("graphics (WebGL)");
-  await app.init({ width: SCREEN_W, height: SCREEN_H, background: 0x000000, antialias: false, roundPixels: true });
+  // Pictures not drawn for a while are taken off the graphics card and sent again when next drawn: after a minute by
+  // the library's own rule, so every hero's screen or town opened a little later sent its pictures anew, a stall each
+  // time on a slow device (2026-11-17, a controller on his phone and TV: "views appeared with delay"). Kept ten
+  // minutes where the device says it has the memory (Chrome's deviceMemory, at most 8), three with half of it.
+  const memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 0;
+  const gcMaxUnusedTime = memory >= 8 ? 600_000 : memory >= 4 ? 180_000 : 60_000;
+  await app.init({ width: SCREEN_W, height: SCREEN_H, background: 0x000000, antialias: false, roundPixels: true, gcMaxUnusedTime });
   step("the page's parts");
   // What the graphics hold (the textures on the GPU and their size), for the heartbeat and notes (telemetry.ts,
   // feedback/meta.ts): a phone that runs out of memory shows what grew (2026-11-01).
@@ -185,9 +192,11 @@ async function main() {
   step("feedback");
   if (!inViewFrame) (setupFeedback(app, () => null), setupOnline());
   step("the page");
-  // A game console's browser (or ?pad=1): played with its controller, HotA's buttons on it (pad/, map/padKeys.ts); the
+  // Played with a controller (pad/device.ts), HotA's buttons on it (pad/, map/padKeys.ts); the
   // shell's, never undone with a page.
-  if (!inViewFrame && padWanted()) void Promise.all([import("./pad/index.ts"), import("./map/padKeys.ts")]).then(([pad, keys]) => outsidePage(() => pad.setupPad(keys.hotaPad(app))));
+  if (!inViewFrame) whenPadWanted(() => void Promise.all([import("./pad/index.ts"), import("./map/padKeys.ts")]).then(([pad, keys]) => outsidePage(() => pad.setupPad(keys.hotaPad(app)))));
+  // ☰ → Show controller left on: the see-through controller for recordings (pad/showcase.ts).
+  if (!inViewFrame) void import("./pad/showcase.ts").then((s) => s.setupShowcase());
   // What is the shell's on the canvas (the help popups' layer...): every other part of it is the page's.
   const shellParts = new Set(app.stage.children);
   capturePageResources(app);

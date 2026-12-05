@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { MOD_BUILDINGS } from "./modBuildings.ts";
 
 /** The languages with a VCMI translation pack (LANGS=fr,es picks some). */
 const LANGS = ([["pl", "polish"], ["de", "german"], ["fr", "french"], ["es", "spanish"]] as const).filter(([c]) => !process.env.LANGS || process.env.LANGS.split(",").includes(c));
@@ -46,6 +47,9 @@ for (const [code, word] of LANGS) {
     if (n) artifactName[n[1]] = v;
     const b = /^building\.(?:core|hota)\.(\w+)(?:\.\1)?\.(\w+)\.description$/.exec(k);
     if (b) (buildingDesc[b[1]] ??= {})[b[2]] = v;
+    // (A HotA sub-mod's building: names.ts MOD_BUILDINGS; its "{1}" is the one creature a week.)
+    const sm = /^building\.hota\.\w+\.(\w+)\.(\w+)\.description$/.exec(k);
+    if (sm && MOD_BUILDINGS[sm[2]]) (buildingDesc[sm[1]] ??= {})[MOD_BUILDINGS[sm[2]]] = v.replace("{1}", "1");
     const sd = /^spell\.(?:core|hota)\.(\w+)\.description\.(none|basic|advanced|expert)$/.exec(k);
     if (sd) (spellDesc[sd[1]] ??= [])[["none", "basic", "advanced", "expert"].indexOf(sd[2])] = v.replace(/^\{[^}]*\}\s*/, "").trim();
   }

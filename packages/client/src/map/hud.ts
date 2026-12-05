@@ -1,26 +1,28 @@
 // The original adventure screen around the map (positions from VCMI's adventureMap.json):
 // frame, minimap, buttons, hero and town lists, info bar, status and resource bars.
+import { GLYPH } from "../ui/blocks/palette.ts";
 import { extra } from "../settings.ts";
-import { hallLevel, upperArmy, type AdventureState, type CreatureStats, type Hero, type World, allied, dateLine, dateParts, movingNow, ownTowns } from "@heroes/core";
+import { type AdventureState, type CreatureStats, type Hero, type World, dateLine, dateParts, ownTowns } from "@heroes/core";
 import type { H3Map } from "@heroes/formats";
-import { type Application, Container, Graphics, Rectangle, Sprite, Texture, TilingSprite } from "pixi.js";
+import { type Application, Container, Graphics, Sprite, Texture, TilingSprite } from "pixi.js";
 import { cut } from "../ui/blocks/windowParts.ts";
 import { loadDef, loadDefPlayer, loadImage, heroPortrait, townIcon } from "../assets.ts";
-import { heroQuickView, townQuickView } from "../ui/quickView.ts";
 import type { ArmyClicks } from "../ui/armyClicks.ts";
-import { GameText, WHITE, YELLOW, loadFonts } from "../text.ts";
-import { DefButton, helpRow, hoverHelp, loadImagePlayer, textButton } from "../ui/kit.ts";
+import { GameText, WHITE, loadFonts } from "../text.ts";
+import { InfoBox } from "./hud/infoBox.ts";
+import { DefButton, helpRow, hoverHelp, textButton } from "../ui/kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "../ui/modals.ts";
 import { gameTexts } from "../ui/highScores.ts";
-import { hudLift, onLayout, screenSize } from "../ui/screen.ts";
+import { hudLift, onLayout, padBand, screenSize } from "../ui/screen.ts";
 import { ResourceBar, shortAmount } from "../ui/blocks/resourceBar.ts";
 import { heroHoverName, townHoverName } from "./describe.ts";
 import { Minimap } from "./minimap.ts";
 import { covered, viewport } from "./viewport.ts";
-import { tr, said, fmt, type Text, fallback, NONE } from "../i18n/index.ts";
-import { newDayCard } from "./newDay.ts";
+import { tr, said, type Text, fallback, NONE } from "../i18n/index.ts";
 import type { FollowShown } from "./follow.ts";
 import { block } from "../ui/blocks/block.ts";
+import { wheelSteps } from "../ui/blocks/listView.ts";
 
 const MINIMAP = { x: 630, y: 26, size: 144 };
 const BUTTONS = { x: 679, y: 196 };
@@ -30,13 +32,15 @@ const TOWN_LIST = { x: 746, y: 196 };
 const listRows = () => (screenSize.h >= 664 ? 7 : 5);
 /** The lists' height: the rows between the two 16-pixel scroll buttons, and a border. */
 const listHeight = () => listRows() * 32 + 32;
-/**
- * The info box's 176x166 pictures (ADSTATHR, ADSTATCS, ADSTATIN...): where the frame's leather recess has
- * them (AdvMap.pcx's leather there is the same pixels as theirs at exactly this point).
- */
-const INFO = { x: 613, y: 399, w: 176, h: 166 };
 /** Where the panel's lists end and the info box's part of the frame begins (VCMI: the info box container 210 high at the bottom). */
 const PANEL_SPLIT = 390;
+/** Where the columns' frame begins under the minimap's (the row above the lists' and buttons' tops). */
+const COLUMNS_TOP = 193;
+/**
+ * A controller's room above the columns (2026-11-17: "three column dpads on top of the columns below the
+ * minimap"): the columns move down by the band the canvas grew for it, out of the room under the lists.
+ */
+const columnsDrop = (taller: number) => Math.max(0, Math.min(padBand(), taller));
 const RESOURCE_X = [37, 121, 205, 289, 373, 457, 541];
 /** The panel's buttons (IAM000-015), loaded with the frame. */
 const HUD_BUTTON_DEFS = ["iam000.def", "iam001.def", "iam002.def", "iam003.def", "iam004.def", "iam005.def", "iam006.def", "iam007.def", "iam008.def", "iam009.def", "iam010.def", "iam011.def", "iam012.def", "iam013.def", "iam014.def", "iam015.def"];
@@ -67,6 +71,8 @@ export interface Hud {
   visible: boolean;
   creatures: CreatureStats[] | null;
   moraleLuck: ((h: Hero) => { morale: number; luck: number }) | null;
+  /** Some hero can still take a step today (else Next Hero is greyed out); unset: always. */
+  wandering?: (() => boolean) | null;
   /** The day's income of each resource (the phone's treasury shows it). */
   income?: (() => number[]) | null;
   army: ArmyClicks | null;
@@ -99,6 +105,8 @@ export interface Hud {
   setView(view: { x: number; y: number; w: number; h: number }): void;
   buildMinimap(map: H3Map, world: World, level: number): void;
   drawMinimap(s: AdventureState, world: World, level: number, me: number): void;
+  /** A tile pointed out on the minimap (a town picked in Town Portal's list); null: none. */
+  markMinimap(at: { x: number; y: number } | null): void;
   showNewDay(s: AdventureState): void;
   /** Picked-up things (VCMI's CInfoBar components): pictures with captions, and a line, for a few seconds. */
   showComponents(comps: { texture: Texture; caption: Text }[], text: Text, ms?: number): void;
@@ -126,9 +134,20 @@ export class AdventureHud implements Hud {
   private readonly lower = new Container();
   /** The map's lower left corner gem, at the bottom of a taller canvas. */
   private readonly lowerLeft = new Container();
+  /** The three columns under the minimap (lists, buttons): lowered by a controller's band (ui/screen.ts padBand). */
+  private readonly columns = new Container();
   private readonly heroList = new Container();
   private readonly townList = new Container();
-  private readonly info = new Container();
+  /** The info box (hud/infoBox.ts): the selected hero or town, the date, the game's status, what was just found. */
+  private readonly infoBox = new InfoBox({
+    follow: () => this.follow,
+    onFollow: () => this.onFollow(),
+    onHero: () => this.onInfoHero(),
+    creatures: () => this.creatures ?? [],
+    moraleLuck: (h) => this.moraleLuck?.(h),
+    army: () => this.army,
+    say: (text) => this.setStatus(text),
+  });
   private readonly resources: GameText[] = [];
   private readonly date = new GameText("smalfont", [...WHITE] as [number, number, number]);
   /** A console's TV (EXTRAS padHud): the resource bar half as tall again, across the bottom, in place of the original's. */
@@ -156,7 +175,7 @@ export class AdventureHud implements Hud {
   setFollow(f: FollowShown | null) {
     if (JSON.stringify(f) === JSON.stringify(this.follow)) return;
     this.follow = f;
-    this.redrawInfo();
+    this.infoBox.redraw();
   }
 
   /** After the viewport changed size (a rotation, the touch layout switched). */
@@ -167,8 +186,9 @@ export class AdventureHud implements Hud {
     app.stage.addChild(this.mapLayer, this.mask, this.root);
     this.root.addChild(this.frame, this.side, this.status);
     // The info box goes with the bottom strip: on a taller canvas it stays at the panel's bottom.
-    this.side.addChild(this.minimap, this.heroList, this.townList, this.lower);
-    this.lower.addChild(this.info);
+    this.side.addChild(this.minimap, this.columns, this.lower);
+    this.columns.addChild(this.heroList, this.townList);
+    this.lower.addChild(this.infoBox.box);
     this.lower.addChild(this.date);
     this.root.addChild(this.lowerLeft);
     // Names for what a feedback note points at (feedback/pointAt.ts) and the note's drawn tree.
@@ -176,12 +196,16 @@ export class AdventureHud implements Hud {
     this.minimap.label = "panel: minimap";
     this.heroList.label = "panel: hero list";
     this.townList.label = "panel: town list";
-    // The wheel over a list scrolls it (VCMI's CList::wheelScrolled).
+    this.infoBox.box.label = "panel: info box";
+    // The wheel over a list scrolls it (VCMI's CList::wheelScrolled): a row a notch, a touchpad's events summed (listView.ts).
     for (const [list, scroll] of [[this.heroList, (d: number) => this.scrollHeroes(d)], [this.townList, (d: number) => this.scrollTowns(d)]] as const) {
       list.eventMode = "static";
-      list.on("wheel", (e) => e.deltaY && scroll(Math.sign(e.deltaY)));
+      const rows = wheelSteps();
+      list.on("wheel", (e) => {
+        const n = rows(e);
+        if (n) scroll(n);
+      });
     }
-    this.info.label = "panel: selected hero or town (portrait, army)";
     this.minimap.position.set(MINIMAP.x, MINIMAP.y);
     this.minimap.onPick = (x, y) => this.onMinimap(x, y);
     // Right-click on the minimap: the original's help for the world map (HELP.TXT 291).
@@ -211,9 +235,11 @@ export class AdventureHud implements Hud {
     Object.assign(covered, { top: 0, right: 0, bottom: 0, left: 0 });
     this.mapLayer.position.set(viewport.x, viewport.y);
     this.side.x = extra;
+    this.columns.y = columnsDrop(taller);
     // The status line, resource bar and date stay along the bottom of a taller canvas.
     this.lower.y = taller;
-    this.lowerLeft.y = screenSize.h;
+    // (Above a controller HUD's taller resource bar, as the status line: at the canvas's bottom it hung over the bar, the owner 2026-11-21.)
+    this.lowerLeft.y = 600 + taller;
     this.mask.clear().rect(viewport.x, viewport.y, viewport.w, viewport.h).fill(0xffffff);
     // The status line is centred under the map: a new one for the new width.
     const text = this.status.value;
@@ -221,6 +247,7 @@ export class AdventureHud implements Hud {
     this.status = block(Object.assign(new GameText("smalfont", [...WHITE] as [number, number, number], "center", viewport.w - 10), { maxLines: 1 }), "mapStatus");
     this.status.value = text;
     this.status.position.set(8 + 5, 556 + 3 + taller);
+    this.status.label = "status bar: hover line";
     this.root.addChild(this.status);
     // Five or seven rows in the lists: the scroll-down buttons move, the lists redraw.
     for (const b of this.listDown) b.y = HERO_LIST.y + listHeight() - 16;
@@ -267,16 +294,26 @@ export class AdventureHud implements Hud {
         this.frame.addChild(fill ? Object.assign(new TilingSprite({ texture: fill, width: w, height: h }), { x, y }) : new Graphics().rect(x, y, w, h).fill(0x0c0904));
       };
       // The panel: minimap, buttons and lists at the top; the info box's part at the bottom.
-      piece(601, 199, 0, PANEL_SPLIT + 2, px, 0);
-      let listsEnd = PANEL_SPLIT;
+      const drop = columnsDrop(taller);
+      piece(601, 199, 0, COLUMNS_TOP, px, 0);
+      // (The controller's band: the panel's borders run down, the dialog backing inside; named for its glyphs.)
+      for (let y = 0; y < drop; y += 10) {
+        const h = Math.min(10, drop - y);
+        piece(601, 6, PANEL_SPLIT - 12, h, px, COLUMNS_TOP + y);
+        piece(795, 5, PANEL_SPLIT - 12, h, px + 194, COLUMNS_TOP + y);
+      }
+      fillRect(px + 6, COLUMNS_TOP, 188, drop);
+      if (drop) this.frame.addChild(Object.assign(new Graphics().rect(px + 6, COLUMNS_TOP, 188, drop).fill({ color: 0, alpha: 0.001 }), { label: "panel: controller band", eventMode: "none" as const }));
+      piece(601, 199, COLUMNS_TOP, PANEL_SPLIT + 2 - COLUMNS_TOP, px, COLUMNS_TOP + drop);
+      let listsEnd = PANEL_SPLIT + drop;
       if (listRows() > 5) {
         // Two more rows of the lists (a row of the original's repeated, the rows' own pictures go
         // over it), their bottom border, and the dialog backing under the buttons.
         const more = (listRows() - 5) * 32;
-        for (let y = 0; y < more; y += 32) piece(601, 199, 228, 32, px, 389 + y);
-        piece(601, 199, 389, 3, px, 389 + more);
-        fillRect(679 + extra, 388, 64, more + 1);
-        listsEnd = 392 + more;
+        for (let y = 0; y < more; y += 32) piece(601, 199, 228, 32, px, 389 + drop + y);
+        piece(601, 199, 389, 3, px, 389 + drop + more);
+        fillRect(679 + extra, 388 + drop, 64, more + 1);
+        listsEnd = 392 + drop + more;
       }
       piece(601, 199, PANEL_SPLIT, 600 - PANEL_SPLIT, px, PANEL_SPLIT + taller);
       // Between the lists and the info box: the panel's left and right borders run down, the dialog backing inside.
@@ -338,6 +375,7 @@ export class AdventureHud implements Hud {
   creatures: CreatureStats[] | null = null;
   /** The selected hero's morale and luck, as the hero screen has them. */
   moraleLuck: ((h: Hero) => { morale: number; luck: number }) | null = null;
+  wandering: (() => boolean) | null = null;
   /** The selected hero's army in the info bar: picked stacks and their moves (set by the map page). */
   army: ArmyClicks | null = null;
 
@@ -366,7 +404,7 @@ export class AdventureHud implements Hud {
     nb.disabled = b.disabled;
     b.destroy();
     this.buttons.set(name, nb);
-    this.side.addChild(nb);
+    this.columns.addChild(nb);
   }
 
   /** The sleep button shows Wake for a sleeping hero. */
@@ -483,13 +521,13 @@ export class AdventureHud implements Hud {
       b.onHint = (t) => this.setStatus(t);
       b.onClick = () => this.onButton(name);
       this.buttons.set(name, b);
-      this.side.addChild(b);
+      this.columns.addChild(b);
     }
     const scroll = (def: string, x: number, y: number, fn: () => void) => {
       const b = new DefButton(def, x, y, player);
       b.onHint = (t) => this.setStatus(t);
       b.onClick = fn;
-      this.side.addChild(b);
+      this.columns.addChild(b);
       return b;
     };
     scroll("iam012.def", HERO_LIST.x + 2, HERO_LIST.y, () => this.scrollHeroes(-1));
@@ -528,6 +566,11 @@ export class AdventureHud implements Hud {
     this.minimap.draw(s, world, level, me);
   }
 
+  /** A tile pointed out on the minimap (minimap.ts mark); null: none. */
+  markMinimap(at: { x: number; y: number } | null) {
+    this.minimap.mark(at);
+  }
+
   /** Resources, date, hero and town lists and the info bar. */
   async update(s: AdventureState, me: number, selected: number, selectedTown: number, underground: boolean, myTurn: boolean) {
     this.last = { s, me, selected, selectedTown, underground, myTurn };
@@ -545,10 +588,13 @@ export class AdventureHud implements Hud {
       const b = this.buttons.get(name);
       if (b) b.disabled = !myTurn;
     }
+    // Next Hero greyed out once no hero has a step left (VCMI's AdventureMapInterface::updateButtons; The owner's note 2026-11-23).
+    const next = this.buttons.get("nextHero");
+    if (next && myTurn && this.wandering && !this.wandering()) next.disabled = true;
     // Move hero greyed once the selected hero has no movement left (VCMI's AdventureMapInterface; A player's note).
     const move = this.buttons.get("move");
     if (move && myTurn && (s.heroes[selected]?.movement ?? 1) <= 0) move.disabled = true;
-    await Promise.all([this.drawHeroList(s, me, selected), this.drawTownList(s, me, selectedTown), this.drawInfo(s, me, selected, selectedTown, myTurn)]);
+    await Promise.all([this.drawHeroList(s, me, selected), this.drawTownList(s, me, selectedTown), this.infoBox.draw(s, me, selected, selectedTown, myTurn)]);
   }
 
   private async drawHeroList(s: AdventureState, me: number, selected: number) {
@@ -583,6 +629,8 @@ export class AdventureHud implements Hud {
         if (h.id === selected) c.addChild(Object.assign(new Sprite(sel), { x: 7, y: 0 }));
         c.eventMode = "static";
         c.cursor = "pointer";
+        // (Named for a controller's glyph on it: L3's hero screen, map/padKeys.ts.)
+        (c as Container & { padRef?: string }).padRef = `hero: ${h.id}`;
         c.on("pointertap", () => this.onHero(h.id));
         c.on("rightdown", (e) => this.onListInfo({ hero: h.id }, e.global.x, e.global.y));
         // The original's "Orrin the Knight" (GENRLTXT 15); Options: with its movement and spell points.
@@ -624,6 +672,8 @@ export class AdventureHud implements Hud {
       }
       c.eventMode = "static";
       c.cursor = "pointer";
+      // (Named for a controller's glyph on it: R1's next town, map/padKeys.ts.)
+      (c as Container & { padRef?: string }).padRef = `town: ${o.id}`;
       c.on("pointertap", () => this.onTown(o.id));
       c.on("rightdown", (e) => this.onListInfo({ town: o.id }, e.global.x, e.global.y));
       c.on("pointerover", () => this.setStatus(townHoverName(o)));
@@ -631,238 +681,17 @@ export class AdventureHud implements Hud {
     });
   }
 
-  /** Until when the new day's animation plays in the info bar. */
-  private dayUntil = 0;
-  private lastInfo: [AdventureState, number, number, number, boolean] | null = null;
   /** The info bar again, as last drawn (after the army changed). */
   redrawInfo() {
-    if (this.lastInfo) void this.drawInfo(...this.lastInfo);
+    this.infoBox.redraw();
   }
-
-  /** The box stepped by clicks: the game's status, then the date, each for three seconds (VCMI's CInfoBar). */
-  private statusView: "game" | "date" | null = null;
-  private statusUntil = 0;
-  private cycleInfo() {
-    const now = performance.now();
-    const showing = now < this.statusUntil ? this.statusView : null;
-    this.statusView = showing === null ? "game" : showing === "game" ? "date" : null;
-    this.statusUntil = this.statusView ? now + 3000 : 0;
-    this.redrawInfo();
-    if (this.statusView) {
-      const until = this.statusUntil;
-      setTimeout(() => until === this.statusUntil && this.redrawInfo(), 3050);
-    }
-  }
-
-  /** Until when, and what, the info bar shows of something picked up. */
-  private compUntil = 0;
-  private comps: { comps: { texture: Texture; caption: Text }[]; text: Text } | null = null;
 
   showComponents(comps: { texture: Texture; caption: Text }[], text: Text, ms = 3000) {
-    this.comps = { comps, text };
-    this.compUntil = performance.now() + ms;
-    this.redrawInfo();
-    setTimeout(() => performance.now() >= this.compUntil && this.redrawInfo(), ms + 50);
+    this.infoBox.showComponents(comps, text, ms);
   }
 
-  /** The original's new day in the info bar: NEWDAY (or NEWWEEKn on a Monday) and "Day n" / "Week n", 1.5 s. */
   showNewDay(s: AdventureState) {
-    this.dayUntil = performance.now() + 1500;
-    if (this.lastInfo) void this.drawInfo(...this.lastInfo);
-    setTimeout(() => this.lastInfo && void this.drawInfo(...this.lastInfo), 1600);
-    void s;
-  }
-
-  /** The game's status in the info box (VCMI's VisibleGameStatusInfo): towns by hall, allies' and enemies' flags. */
-  private async gameStatus(c: Container, s: AdventureState, me: number) {
-    c.addChild(new Sprite(await loadImage("adstatin.pcx")));
-    const [halls, flags, texts] = await Promise.all([loadDef("itmtl.def"), loadDef("itgflags.def"), gameTexts()]);
-    const count = [0, 0, 0, 0];
-    for (const o of s.objects) {
-      if (!o.town || o.removed || o.owner !== me) continue;
-      const level = hallLevel(o.town!.built);
-      if (level >= 0) count[level]++;
-    }
-    count.forEach((n, i) => {
-      const f = halls.get(0)?.[i];
-      if (f) c.addChild(Object.assign(new Sprite(f.texture), { x: 6 + 42 * i, y: 11 }));
-      if (!n) return;
-      const l = new GameText("smalfont", [...WHITE] as [number, number, number], "center", 40);
-      l.value = said(String(n));
-      // (VCMI's VisibleGameStatusInfo: CENTER labels on 26 + 42 per hall, 64.)
-      l.centreOn(26 + 42 * i, 64);
-      c.addChild(l);
-    });
-    const players = s.players.filter((p) => p.alive).map((p) => p.color);
-    const rows: [string, number[], number][] = [
-      [texts.general[390] || fallback("Allies"), players.filter((p) => p === me || allied(s, me, p)), 106],
-      [texts.general[391] || fallback("Enemies"), players.filter((p) => p !== me && !allied(s, me, p)), 136],
-    ];
-    for (const [name, who, y] of rows) {
-      const l = new GameText("smalfont", [...WHITE] as [number, number, number]);
-      l.value = fmt`${said(name)}:`;
-      l.position.set(10, y);
-      c.addChild(l);
-      let x = 10 + l.width + 4;
-      for (const p of who) {
-        const f = flags.get(0)?.[p];
-        if (!f) continue;
-        c.addChild(Object.assign(new Sprite(f.texture), { x, y: y - 4 }));
-        x += f.texture.width;
-      }
-    }
-  }
-
-  /**
-   * The date in the info box (VCMI's VisibleDateInfo): the day's own picture (NEWDAY, or NEWWEEKn
-   * on the first day of a week) and "Day n" / "Week n" over it, in the game's own words.
-   */
-  private async dateView(c: Container, s: AdventureState, anim: (frames: { texture: Texture; x?: number; y?: number }[], x: number, y: number, ms: number, once?: boolean) => Sprite) {
-    const card = newDayCard(s.day);
-    const [frames, texts] = await Promise.all([
-      loadDef(card.def)
-        .catch(() => loadDef("newday.def"))
-        .then((d) => (d.get(0) ?? []) as { texture: Texture }[]),
-      gameTexts(),
-    ]);
-    c.addChild(anim(frames, 1, 0, 180, true));
-    // (Centred on the box's middle, 31 down, as a CENTER label.)
-    const txt = new GameText("medfont", [...WHITE] as [number, number, number]);
-    txt.value = fmt`${card.newWeek ? texts.general[63] || fallback("Week") : texts.general[64] || fallback("Day")} ${card.n}`;
-    txt.centreOn(Math.floor(INFO.w / 2), 31);
-    c.addChild(txt);
-  }
-
-  /** Info bar: the selected hero (or town), else the date; the hourglass while others move. */
-  private async drawInfo(s: AdventureState, me: number, selected: number, selectedTown: number, myTurn: boolean) {
-    this.lastInfo = [s, me, selected, selectedTown, myTurn];
-    const c = new Container();
-    c.position.set(INFO.x, INFO.y);
-    const h: Hero | undefined = s.heroes[selected];
-    const t = selectedTown >= 0 ? s.objects[selectedTown] : undefined;
-    // A DEF animation; each frame has its own offset inside the DEF's box.
-    const anim = (frames: { texture: Texture; x?: number; y?: number }[], x: number, y: number, ms: number, once = false) => {
-      const sp = new Sprite(frames[0]?.texture ?? Texture.EMPTY);
-      const place = (f?: { x?: number; y?: number }) => sp.position.set(x + (f?.x ?? 0), y + (f?.y ?? 0));
-      place(frames[0]);
-      let i = 0;
-      const timer = setInterval(() => {
-        if (sp.destroyed) return clearInterval(timer);
-        if (once && i >= frames.length - 1) return clearInterval(timer);
-        i = (i + 1) % frames.length;
-        if (frames[i]) {
-          sp.texture = frames[i].texture;
-          place(frames[i]);
-        }
-      }, ms);
-      return sp;
-    };
-    if (myTurn && this.comps && performance.now() < this.compUntil) {
-      // Something picked up (VCMI's VisibleComponentInfo): ADSTATOT, the line, up to two pictures with captions.
-      const { comps, text } = this.comps;
-      c.addChild(Object.assign(new Sprite(await loadImage("adstatot.pcx")), { x: 0, y: 0 }));
-      let top = 8;
-      if (text) {
-        const line = new GameText("smalfont", [...WHITE] as [number, number, number], "center", INFO.w - 16);
-        line.value = text;
-        line.position.set(8, top);
-        c.addChild(line);
-        top += line.height + 4;
-      }
-      const shown = comps.slice(0, 2);
-      const slot = INFO.w / Math.max(1, shown.length);
-      shown.forEach((p, i) => {
-        const pic = new Sprite(p.texture);
-        const k = Math.min(1, 80 / p.texture.width, (INFO.h - top - 20) / p.texture.height);
-        pic.scale.set(k);
-        pic.position.set(Math.round(i * slot + (slot - pic.width) / 2), top + Math.round((INFO.h - top - 20 - pic.height) / 2));
-        c.addChild(pic);
-        const cap = new GameText("smalfont", [...WHITE] as [number, number, number], "center", slot);
-        cap.value = p.caption;
-        cap.position.set(i * slot, INFO.h - 18);
-        c.addChild(cap);
-      });
-    } else if (myTurn && this.statusView === "game" && performance.now() < this.statusUntil) {
-      await this.gameStatus(c, s, me);
-    } else if (myTurn && performance.now() < this.dayUntil) {
-      await this.dateView(c, s, anim);
-    } else if (!myTurn && s.winner === undefined) {
-      // Others' turn: the mover's crest and the hourglass (VCMI's VisibleEnemyTurnInfo). Not once the
-      // game is over (no one moves then): the box keeps the hero, town or date under the victory message.
-      c.addChild(new Sprite(await loadImage("adstatnx.pcx")));
-      // The mover's crest; in simultaneous turns, the crests of everyone still moving, in turn.
-      const crests = (await loadDef("crest58.def")).get(0) ?? [];
-      const movers = movingNow(s).filter((p) => p !== me || s.turnMode === "sequential");
-      if (movers.length && crests[movers[0]]) {
-        const crest = new Sprite(crests[movers[0]].texture);
-        crest.position.set(20, 51);
-        c.addChild(crest);
-        let k = 0;
-        const t = setInterval(() => {
-          if (crest.destroyed || movers.length < 2) return clearInterval(t);
-          k = (k + 1) % movers.length;
-          const f = crests[movers[k]];
-          if (f) crest.texture = f.texture;
-        }, 1000);
-      }
-      const [sand, glass] = await Promise.all([loadDef("hoursand.def"), loadDef("hourglas.def")]);
-      c.addChild(anim((sand.get(0) ?? []) as { texture: Texture }[], 99, 51, 100));
-      c.addChild(anim((glass.get(0) ?? []) as { texture: Texture }[], 99, 51, 1000, true));
-      // Beyond the original (allies' turns, map/follow.ts): what the ally followed is doing, and a
-      // click lets go of following (a free camera) or takes it up again.
-      const f = this.follow;
-      if (f) {
-        const line = (value: Text, y: number, color: readonly [number, number, number]) => {
-          const t = new GameText("smalfont", [...color] as [number, number, number], "center", INFO.w - 12);
-          t.value = value;
-          t.position.set(6, y);
-          c.addChild(t);
-        };
-        if (f.caption) line(f.caption, 114, WHITE);
-        line(f.following ? tr("Following") : tr("Click to follow"), 140, f.following ? WHITE : YELLOW);
-        c.label = "button: Follow allies' turns";
-        c.cursor = "pointer";
-        c.on("pointertap", () => this.onFollow());
-      }
-    } else if (h && !h.removed && h.owner === me && selectedTown < 0 && !(this.statusView === "date" && performance.now() < this.statusUntil)) {
-      // The selected hero (VCMI's CInteractableHeroTooltip): as the right-click view, and its army can be rearranged here.
-      const tip = await heroQuickView(h, me, this.creatures ?? [], null, { background: "adstathr.pcx", margin: false, moraleLuck: this.moraleLuck?.(h), army: this.army ? { clicks: this.army, changed: () => this.redrawInfo() } : undefined });
-      // Beyond the original: a click anywhere but the army opens the hero screen (the original's
-      // own click steps through the box's views, which is what the classic interface keeps).
-      if (extra("infoBoxHero")) {
-        tip.eventMode = "static";
-        tip.cursor = "pointer";
-        tip.hitArea = new Rectangle(0, 0, INFO.w, INFO.h);
-        tip.on("pointertap", () => this.onInfoHero());
-      }
-      c.addChild(tip);
-    } else if (t?.town && !(this.statusView === "date" && performance.now() < this.statusUntil)) {
-      c.addChild(await townQuickView(t, me, this.creatures ?? [], upperArmy(s, t), { background: "adstatcs.pcx", margin: false }));
-    } else if (this.statusView === "date" && performance.now() < this.statusUntil) {
-      // The date, as the click cycle's second step: the day's own picture and its number
-      // (VCMI's VisibleDateInfo, the same view a new day shows).
-      await this.dateView(c, s, anim);
-    } else {
-      // Nothing selected: the game's status, as VCMI's CInfoBar::showSelection does.
-      await this.gameStatus(c, s, me);
-    }
-    // A click on the box (but the hero's, which opens the hero screen) steps through the game's
-    // status and the date, as VCMI's CInfoBar. The box always takes the pointer, so a right-click
-    // anywhere in it (even over the hero view) reaches the help below.
-    c.eventMode = "static";
-    c.hitArea = new Rectangle(0, 0, INFO.w, INFO.h);
-    if (myTurn && !c.children.some((x) => x.eventMode === "static")) {
-      c.cursor = "pointer";
-      c.on("pointertap", () => this.cycleInfo());
-    }
-    // Right-click: the original's own help for the status window (HELP.TXT 292), in a popup while held.
-    c.on("rightdown", async (e) => {
-      const text = helpRow(292)?.help || (await gameTexts()).general[109] || tr("The info box: the selected hero or town, the date, or what was just found.");
-      if (DefButton.showHelp) DefButton.showHelp(text, e.global.x, e.global.y);
-      else this.setStatus(text);
-    });
-    this.info.removeChildren().forEach((x) => x.destroy({ children: true }));
-    this.info.addChild(c);
+    this.infoBox.showNewDay(s);
   }
 }
 
@@ -873,7 +702,7 @@ export function garrisonMark(x: number, y: number): Graphics {
     .rect(0, 0, 3, 3)
     .rect(4.5, 0, 3, 3)
     .rect(9, 0, 3, 3)
-    .fill(0xf2d674)
+    .fill(GLYPH)
     .rect(4, 6, 4, 6)
     .fill(0x2a1c08);
   g.position.set(x, y);

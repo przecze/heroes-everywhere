@@ -1,7 +1,7 @@
 // Hero specialties (data in specialtyData.ts): creature specialists, secondary skill specialists,
 // resources every day, spell specialists, and a few fixed bonuses. Shared by the adventure map
 // and battles (a battle hero carries its type and level).
-import { LEARNING, SKILLS, type SkillKey, type SkillList, skillLevel } from "./skills.ts";
+import { LEARNING, type SkillKey, type SkillList, skillId, skillLevel } from "./skills.ts";
 import { SPECIALTIES, type Specialty } from "./specialtyData.ts";
 import { applyHotaSpecialties } from "./specialtyHota.ts";
 import { SPELL } from "./spells.ts";
@@ -32,7 +32,7 @@ export const specialtyOf = (h: SpecialtyHero | undefined): Specialty | undefined
 /** Secondary skill specialists: the skill's effect is 5% better per hero level. */
 export function skillFactor(h: SpecialtyHero | undefined, skill: SkillKey): number {
   const sp = specialtyOf(h);
-  return sp?.skill === SKILLS.indexOf(skill) ? 1 + 0.05 * (h?.level ?? 1) : 1;
+  return sp?.skill !== undefined && sp.skill === skillId(skill) ? 1 + 0.05 * (h?.level ?? 1) : 1;
 }
 
 /** Experience after Learning (HotA: 20 / 40 / 60% more; Kinkeria 5% more of that per level), rounded down. */
@@ -80,6 +80,15 @@ export function speedBonus(h: SpecialtyHero | undefined, creature: number): numb
   let v = sp?.creatures?.includes(creature) ? 1 : 0;
   // (Xeron's Devils: a speed bonus for some creatures only.)
   for (const b of sp?.bonuses ?? []) if (b.type === "STACKS_SPEED" && (!b.creatures || b.creatures.includes(creature))) v += b.val ?? 0;
+  return v;
+}
+
+/** The part of speedBonus a creature specialty gives its own creatures (Edric's Griffins, Xeron's Devils), not
+ * Sir Mullich's stack-wide one: the day's base movement counts it (heroes.thelazy.net Movement). */
+export function specialtyCreatureSpeed(h: SpecialtyHero | undefined, creature: number): number {
+  const sp = specialtyOf(h);
+  let v = sp?.creatures?.includes(creature) ? 1 : 0;
+  for (const b of sp?.bonuses ?? []) if (b.type === "STACKS_SPEED" && b.creatures?.includes(creature)) v += b.val ?? 0;
   return v;
 }
 

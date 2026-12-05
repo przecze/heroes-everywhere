@@ -1,7 +1,7 @@
 // The random map generator, checked with the game's own rules on the stand-in data.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Obj, START_PRESETS, guardStrength, rmgFor, rmgIndex, rmgKey, rmgTemplatesFor, buildGameData, createAdventure, findPaths, generateRandomMap, maskTiles, parseRandomMapName, parseRmgBundle, rmgBundleWithVcmi, rmgTemplateFacts, VCMI_HOTA_TEMPLATES, randomMapName, randomMapSlots, visit } from "../src/index.ts";
+import { Obj, START_PRESETS, guardStrength, pandoraCount, rmgFor, rmgIndex, rmgKey, rmgTemplatesFor, buildGameData, createAdventure, findPaths, generateRandomMap, maskTiles, parseRandomMapName, parseRmgBundle, rmgBundleWithVcmi, rmgTemplateFacts, VCMI_HOTA_TEMPLATES, randomMapName, randomMapSlots, visit } from "../src/index.ts";
 import { fakeRes } from "../../../tools/shots/fake.ts";
 
 const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
@@ -96,6 +96,10 @@ test("allied computers: one team, and an ally's town is neither fought for nor t
   assert.equal(town.owner, 2, "still the ally's");
   const enemy = s.objects.find((x) => x.type === Obj.TOWN && x.owner === 0)!;
   for (const g of enemy.town!.garrison.keys()) enemy.town!.garrison[g] = null;
+  w.refresh(s);
+  // (Walked in: the hero stands in the gate, as the move puts it there before the visit.)
+  const gate = w.visitBy.findIndex((v) => v === enemy.id + 1);
+  [h.x, h.y, h.z] = [gate % w.size, Math.floor(gate / w.size) % w.size, Math.floor(gate / (w.size * w.size))];
   const got = visit(s, w, h, enemy);
   assert.equal(enemy.owner, 1, "an enemy's empty town is taken");
   // The hero goes in, as the original's: the town screen opens (2026-10-26).
@@ -255,4 +259,13 @@ test("HotA's templates as VCMI keeps them: zones like others, forced levels, por
     for (const problem of mapProblems(s, w, o)) bad.push(`${name}: ${problem}`);
   }
   assert.deepEqual(bad, []);
+});
+
+test("creature rewards: the AI value share rounded to 2, 5, 10, and never over 150 in HotA (heroes.thelazy.net Seer's Hut)", () => {
+  // Cerberi (392): 9000 / 392 = 22 -> 20; Peasants (15) at level 1: 333 -> 150, not 330.
+  assert.equal(pandoraCount(3, 392), 20);
+  assert.equal(pandoraCount(1, 1000), 5);
+  assert.equal(pandoraCount(1, 700), 8);
+  assert.equal(pandoraCount(1, 15), 150);
+  assert.equal(pandoraCount(7, 5000), 5);
 });

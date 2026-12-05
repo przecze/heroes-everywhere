@@ -5,6 +5,7 @@
 import { tr } from "../i18n/index.ts";
 import { setSetting } from "../settings.ts";
 import { heldUpright, onLayout, relayout, screenSize, toggleTurn } from "./screen.ts";
+import { firstTime } from "../once.ts";
 
 type Mode = "upright" | "turned" | "small" | "landscape" | "desktop";
 
@@ -40,15 +41,7 @@ export function setupTurn(toggle: HTMLButtonElement | null) {
     toggleTurn();
   };
 
-  const seen = () => {
-    try {
-      if (localStorage.getItem("heroes.turnNoteSeen")) return true;
-      localStorage.setItem("heroes.turnNoteSeen", "1");
-    } catch {
-      // no storage: shown each time, as before
-    }
-    return false;
-  };
+  const seen = () => !firstTime("turnNote");
   const show = (m: Mode) => {
     const text = NOTES[m]?.map((s) => tr(s));
     if (!text) return void (note.hidden = true);

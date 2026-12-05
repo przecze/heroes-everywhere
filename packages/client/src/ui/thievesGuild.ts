@@ -1,14 +1,17 @@
 // The original Thieves' Guild window (TPRANK.PCX): players ranked 1st to 8th per row, with
 // their flags; the best hero, personality and best monster per player. Positions follow VCMI's
 // CThievesGuildWindow.
-import { FRAME_PAD, SHEET_IN, SPLIT, fitOnPage, fitSheet, splitLine } from "./blocks/phoneWindow.ts";
+import { TPRANK, partTexture, slicedBox } from "./blocks/windowParts.ts";
+import { SHEET_IN, SPLIT, fitOnPage, fitSheet, splitLine } from "./blocks/phoneWindow.ts";
+import { FRAME_PAD } from "./blocks/phoneFrames.ts";
 import { creatureHold } from "./stackWindow.ts";
 import { dateParts } from "@heroes/core";
 import type { CreatureStats, ThievesGuildInfo } from "@heroes/core";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { creaturePortrait, heroPortrait, loadDef, loadImage } from "../assets.ts";
 import { type FontName, WHITE, YELLOW } from "../text.ts";
-import { DefButton, goldBorder, label, loadImagePlayer } from "./kit.ts";
+import { DefButton, goldBorder, label } from "./kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { type Modals } from "./modals.ts";
 import { messageBox } from "./dialogs.ts";
 import { bigText, openPage } from "./mobilePage.ts";
@@ -204,45 +207,55 @@ async function uprightThieves(modals: Modals, player: number, info: ThievesGuild
   const portraits = await Promise.all(info.bestHero.map((b) => (b ? heroPortrait(b, "small") : null)));
   const banners = await Promise.all(info.players.map((p) => loadImage(`${BANNERS[p]}.pcx`).catch(() => null)));
   const monsters = await Promise.all(info.bestCreature.map((cr) => (cr === null ? null : creaturePortrait(creatures[cr], "small"))));
+  // TPRANK's own boxes, at twice the original's pixels: a ranking's name box under each ranking, the personality's and
+  // best monster's boxes under a player's line.
+  const [nameT, persT, monT] = await Promise.all([partTexture(TPRANK, "name", player), partTexture(TPRANK, "personality", player), partTexture(TPRANK, "monster", player)]);
+  const boxed = (t: typeof nameT, w: number, h: number, name: string): Container | null => {
+    if (!t) return null;
+    const b = slicedBox(t, Math.round(w / 2), Math.round(h / 2), 1, name);
+    b.scale.set(2);
+    return b;
+  };
+  const IN = 6;
   let shell: Awaited<ReturnType<typeof openPage>> | null = null;
   const draw = () => {
     const root = new Container();
     root.label = "window: thieves' guild";
     let y = P;
-    // The nine rankings.
+    // The nine rankings, each on a name box of TPRANK's.
     info.rows.forEach((placesHere, g) => {
-      if (g) root.addChild(new Graphics().rect(P, y - 4, SHEET_IN, 1).fill({ color: 0xc9a046, alpha: 0.35 }));
       const row = new Container();
       row.label = `panel: ${rows[g]}`;
-      const name = bigText(rows[g], "medfont", YELLOW, 1, { w: SHEET_IN });
+      const name = bigText(rows[g], "medfont", YELLOW, 1, { w: SHEET_IN - 2 * IN });
+      name.position.set(IN, IN - 2);
       row.addChild(name);
       let x = 0;
-      let ly = Math.ceil(name.height) + 2;
+      let ly = Math.ceil(name.height) + IN - 2;
       const lineH = 18;
       const shown = placesHere.map((players, b) => [players, b] as const).filter(([players]) => players.length);
       // (Hidden by the Tavern's level, or nobody there: the name alone, dimmed, one line.)
+      let h = ly + lineH + IN;
       if (!shown.length) {
         name.alpha = 0.5;
-        row.position.set(P, y);
-        root.addChild(row);
-        y += Math.ceil(name.height) + 10;
-        return;
+        h = Math.ceil(name.height) + 2 * IN - 2;
       }
       for (const [players, b] of shown) {
         const word = bigText(said(places[b]), "medfont", WHITE, 1);
         const w = Math.ceil(word.width) + 4 + players.length * 12 * FLAG + 12;
-        if (x && x + w > SHEET_IN) ((x = 0), (ly += lineH + 4));
-        word.position.set(x, ly);
+        if (x && x + w > SHEET_IN - 2 * IN) ((x = 0), (ly += lineH + 4), (h += lineH + 4));
+        word.position.set(IN + x, ly);
         row.addChild(word);
         players.forEach((p, i) => {
           const t = flags.get(0)?.[p]?.texture;
-          if (t) row.addChild(Object.assign(new Sprite(t), { x: x + Math.ceil(word.width) + 4 + i * 12 * FLAG, y: ly + 1, scale: { x: FLAG, y: FLAG } }));
+          if (t) row.addChild(Object.assign(new Sprite(t), { x: IN + x + Math.ceil(word.width) + 4 + i * 12 * FLAG, y: ly + 1, scale: { x: FLAG, y: FLAG } }));
         });
         x += w;
       }
+      const box = boxed(nameT, SHEET_IN, h, "part: name");
+      if (box) row.addChildAt(box, 0);
       row.position.set(P, y);
       root.addChild(row);
-      y += Math.ceil(ly + lineH) + 10;
+      y += h + 4;
     });
     // A line per player: best hero, personality, best monster.
     splitLine(root, P, y, SHEET_IN);
@@ -271,6 +284,10 @@ async function uprightThieves(modals: Modals, player: number, info: ThievesGuild
         f.on("pointertap", () => onHero(c));
         line.addChild(f);
       }
+      const pbox = boxed(persT, cols[2] - cols[1] - 6, ROW - 4, "part: personality");
+      if (pbox) line.addChild(Object.assign(pbox, { x: cols[1] - 4 }));
+      const mbox = boxed(monT, SHEET_IN - cols[2], ROW - 4, "part: monster");
+      if (mbox) line.addChild(Object.assign(mbox, { x: cols[2] }));
       const pers = info.personality[c];
       if (pers) {
         const t = bigText(tr(pers), "medfont", WHITE, 1, { w: cols[2] - cols[1] - 6 });
@@ -282,7 +299,7 @@ async function uprightThieves(modals: Modals, player: number, info: ThievesGuild
       if (mon && cr !== null) {
         const m = new Sprite(mon);
         m.scale.set((ROW - 4) / mon.height);
-        m.position.set(cols[2], 0);
+        m.position.set(cols[2] + Math.round((SHEET_IN - cols[2] - m.width) / 2), 0);
         creatureHold(m, modals, player, creatures[cr], () => ({ count: 0 }));
         line.addChild(m);
       }

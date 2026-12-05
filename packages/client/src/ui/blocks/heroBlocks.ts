@@ -4,7 +4,7 @@
 // doll with its backpack, and the army. Every picture explains itself as on the original screen (a tap: its text with
 // OK; held: the popup), the artifacts and stacks move as everywhere (ArtifactHand, ArmyClicks).
 import { heroPortraitHold } from "../heroPortraitHold.ts";
-import { type ArtifactRef, COMBOS, type GameData, type Hero, LEVEL_NAMES, LOCKED, type MoraleLuckPart, SKILL_NAMES, effectivePrimary, experienceForLevel, maxMana, stackSkills } from "@heroes/core";
+import { type ArtifactRef, COMBOS, type GameData, type Hero, LEVEL_NAMES, LOCKED, type MoraleLuckPart, assemblable, SKILL_NAMES, effectivePrimary, experienceForLevel, maxMana } from "@heroes/core";
 import { Container, Graphics, Sprite, Texture } from "pixi.js";
 import { heroPortrait, loadDef, specialtyIcon } from "../../assets.ts";
 import { WHITE, YELLOW } from "../../text.ts";
@@ -16,7 +16,8 @@ import { type ArtifactHand, type HandPlace } from "../artifactHand.ts";
 import type { ArmyClicks } from "../armyClicks.ts";
 import { heroClassName, moraleLuckText, resolveText, skillText, textTable, englishLine } from "../gameText.ts";
 import { gameTexts } from "../highScores.ts";
-import { ARTS, SLOT_POS, specialties } from "../heroScreen.ts";
+import { ARTS, SLOT_POS } from "../heroModel.ts";
+import { specialties } from "../heroShared.ts";
 import { StackGrid } from "./stackGrid.ts";
 import { HEROSCR4, part } from "./windowParts.ts";
 import { block } from "./block.ts";
@@ -194,6 +195,8 @@ export interface DollOptions {
   setBagScroll: (n: number) => void;
   /** Taking a worn combination apart. */
   disassemble: (slot: number) => void;
+  /** Every part of a combination worn: held on one of them, the question to put it together (heroShared.ts askAssemble). */
+  assemble?: (combo: number) => void;
   redraw: () => void;
 }
 
@@ -229,13 +232,15 @@ export async function heroDoll(modals: Modals, player: number, h: Hero, o: DollO
     // Held (the right button): the artifact's text; a worn combination asks to come apart.
     s.on("pointerdown", (e) => {
       if (e.button !== 2 || art < 0) return;
-      const text = artifactText(o.data, art, h);
+      const text = artifactText(o.data, art, h, ref);
+      const into = ref.slot !== undefined && o.assemble ? assemblable(h).find((combo) => COMBOS[combo]?.includes(art)) : undefined;
       if (wornCombo) void askApart(text);
+      else if (into !== undefined) o.assemble!(into);
       else textPopup(text, player, e.global.x, e.global.y);
     });
     s.on("pointertap", (e) => {
       if (e.button !== 0) return;
-      if (!o.hand.held && wornCombo) return void askApart(artifactText(o.data, art, h)).then((done) => !done && o.hand.click(hp, bagAt));
+      if (!o.hand.held && wornCombo) return void askApart(artifactText(o.data, art, h, ref)).then((done) => !done && o.hand.click(hp, bagAt));
       o.hand.click(hp, bagAt);
     });
     c.addChild(s);
@@ -260,7 +265,7 @@ export async function heroDoll(modals: Modals, player: number, h: Hero, o: DollO
 export async function heroArmy(h: Hero, data: GameData, army: ArmyClicks, cols: number, changed: () => void, who = 0): Promise<StackGrid> {
   const g = new StackGrid(
     { size: "large", cols, gap: 4, count: "corner", countFont: "medfont", frames: true, band: h.owner },
-    { creatures: data.creatures, clicks: army, who, changed, info: (slot, count) => ({ count, ...stackSkills(h, data.creatures[h.army[slot]?.creature ?? -1]) }) },
+    { creatures: data.creatures, clicks: army, who, changed },
   );
   await g.set(h.army);
   return g;

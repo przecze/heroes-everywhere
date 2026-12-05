@@ -63,6 +63,12 @@ export const SPELL = {
   FROZEN: 90,
 } as const;
 
+/** A spell a hero's book can hold (SPTRAITS rows 0-69): never a creature's ability (Disease, Stone Gaze, 70+), which
+ * the table lists with a level of its own. Every way a hero gains spells asks this. */
+export function isBookSpell(id: number): boolean {
+  return id >= 0 && id < 70;
+}
+
 /** How a combat spell picks its targets. */
 export type SpellShape =
   | "single" // one creature

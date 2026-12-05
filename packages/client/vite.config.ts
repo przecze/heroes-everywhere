@@ -7,7 +7,7 @@ import { connect } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Connect, Plugin, UserConfig } from "vite";
 import { gameData } from "./gameFiles.ts";
-import { appFiles, integrity, serverWorker } from "./buildPlugins.ts";
+import { appFiles, classicScripts, integrity, serverWorker } from "./buildPlugins.ts";
 import { savesApi } from "./savesApi.ts";
 import { timelineApi } from "./timelineApi.ts";
 import { setupPage } from "./setupPage.ts";
@@ -50,7 +50,7 @@ function multiplayer(): Plugin {
 // (A plain object, not Vite's defineConfig: serve.ts loads this file without Vite installed.)
 export default {
   define: { __BUILT__: JSON.stringify(new Date().toISOString().slice(0, 16)) },
-  plugins: [gameData(), setupPage(), games(), multiplayer(), appFiles(), serverWorker(), integrity()],
+  plugins: [gameData(), setupPage(), games(), multiplayer(), classicScripts(), appFiles(), serverWorker(), integrity()],
   // The names this server answers to besides localhost and plain addresses (PUBLIC_HOST, comma-separated).
   preview: { allowedHosts: (process.env.PUBLIC_HOST ?? "").split(",").filter(Boolean) },
   worker: { format: "es" },

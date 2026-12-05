@@ -6,7 +6,8 @@
 // held sideways: the pages, the scenario picker and the players' tools fold away under More….
 
 import { dialogBacking } from "./look.ts";
-import { closeMenuViews } from "./layers.ts";
+import { closeMenuViews } from "./menuViews.ts";
+import { keepText, keptText } from "../kept.ts";
 
 let gameOptions: (() => void) | null = null;
 
@@ -92,19 +93,10 @@ export function setupPageMenu() {
     moreList.hidden = !open;
     more.setAttribute("aria-expanded", String(open));
     more.classList.toggle("open", open);
-    try {
-      localStorage.setItem("heroes.menuMore", open ? "1" : "0");
-    } catch {
-      // not kept
-    }
+    // not kept
+    keepText("heroes.menuMore", open ? "1" : "0");
   };
-  let wasOpen = false;
-  try {
-    wasOpen = localStorage.getItem("heroes.menuMore") === "1";
-  } catch {
-    // folded
-  }
-  unfold(wasOpen);
+  unfold(keptText("heroes.menuMore") === "1");
   more.addEventListener("click", () => unfold(moreList.hidden));
   // Choosing an item (a button or a link) closes it: what it opens comes up in front.
   menu.addEventListener("click", (e) => {

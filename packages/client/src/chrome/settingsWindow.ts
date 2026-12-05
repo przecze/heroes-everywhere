@@ -12,6 +12,7 @@ import { type PageWindow, pageWindow } from "./look.ts";
 import { inDemo } from "../demo.ts";
 import { toggleLayouts } from "./layouts.ts";
 import { me } from "../feedback/listening.ts";
+import { escapeHtml as esc } from "../html.ts";
 
 let refit = () => {};
 /** What re-lays the canvas out after the touch layout setting changes (set by main). */
@@ -179,7 +180,6 @@ export function toggleExtras() {
     const g = groups.find((x) => x[0] === e[1].area) ?? (groups.push([e[1].area, []]), groups[groups.length - 1]);
     g[1].push(e);
   }
-  const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
   extrasPanel = pageWindow(
     "optionsPanel sysLook extrasPanel",
     tr("Additions beyond HotA"),

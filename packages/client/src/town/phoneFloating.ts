@@ -1,6 +1,7 @@
 // Phones, floating (EXTRAS townFloating, off by default): the town's blocks floating on a dimmed, blurred copy of the
 // picture that fills the rest of the screen; the bar of the buildings' pictures, Leave nearest the thumb.
-import { B, dwellingId, fortLevel, hallLevel, levelCount, townLevelCreature, upperArmy, visitingHero, weeklyGrowth, TOWNS, type AdvObject } from "@heroes/core";
+import { TRIM, TRIM_FAINT } from "../ui/blocks/palette.ts";
+import { B, dwellingId, hallLevel, levelCount, townLevelCreature, upperArmy, visitingHero, weeklyGrowth, TOWNS, type AdvObject } from "@heroes/core";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { creaturePortrait } from "../assets.ts";
 import { en, tr, said, fmt } from "../i18n/index.ts";
@@ -14,7 +15,8 @@ import { barIcons } from "./barIcons.ts";
 import { heroSlot } from "./heroSlot.ts";
 import { ARMIES_H, ARMIES_W, pageCorners, phoneBar, phoneLayout, uprightBar } from "./phoneLayout.ts";
 import type { TownScreen } from "./screen.ts";
-import { buildingClicked, massRecruit, townServices } from "./windows.ts";
+import { buildingClicked, townServices } from "./windows.ts";
+import { massRecruit } from "./recruiting.ts";
 import { townName } from "../i18n/towns.ts";
 
 export class TownFloating {
@@ -51,7 +53,8 @@ export class TownFloating {
     // ---- the bar: the buildings as the original's pictures
     const go = (id: number) => () => void buildingClicked(town.ctx(), id);
     const items: { title: string; fn: () => void; id?: number }[] = [{ title: en("Build"), fn: go(B.VILLAGE_HALL + Math.max(0, hallLevel(t.built))) }];
-    if (fortLevel(t.built)) items.push({ title: en("Recruit all"), fn: () => void massRecruit(town.ctx()) });
+    // (Recruit all also before the Fort stands, as the town panel's no-Fort picture: the owner 2026-11-16.)
+    items.push({ title: en("Recruit all"), fn: () => void massRecruit(town.ctx()) });
     if (t.built.includes(B.MAGE_GUILD_1)) items.push({ title: en("Mage Guild"), fn: go(B.MAGE_GUILD_1) });
     if (t.built.includes(B.TAVERN)) items.push({ title: en("Tavern"), fn: go(B.TAVERN) });
     if (t.built.includes(B.MARKETPLACE)) items.push({ title: en("Market"), fn: go(B.MARKETPLACE) });
@@ -76,7 +79,7 @@ export class TownFloating {
     const CELL = 62;
     const armiesW = ARMIES_W;
     const armiesH = ARMIES_H;
-    armies.addChild(new Graphics().roundRect(0, 0, armiesW, armiesH, 6).fill({ color: 0, alpha: 0.6 }).stroke({ color: 0x7a5d30, width: 1, alpha: 0.8 }));
+    armies.addChild(new Graphics().roundRect(0, 0, armiesW, armiesH, 6).fill({ color: 0, alpha: 0.6 }).stroke({ color: TRIM_FAINT, width: 1, alpha: 0.8 }));
     const visiting = visitingHero(s, w, o);
     for (const [row, which, army] of [[0, "up", upperArmy(s, o)], [1, "down", visiting?.army ?? []]] as const) {
       const slot = await heroSlot(town, o, which, redraw);
@@ -96,7 +99,7 @@ export class TownFloating {
       const c = new Container();
       c.label = "panel: creatures to recruit";
       const rows = Math.ceil(levels / cols);
-      c.addChild(new Graphics().roundRect(0, 0, cols * RC + 8, rows * RH + 8, 6).fill({ color: 0, alpha: 0.6 }).stroke({ color: 0x7a5d30, width: 1, alpha: 0.8 }));
+      c.addChild(new Graphics().roundRect(0, 0, cols * RC + 8, rows * RH + 8, 6).fill({ color: 0, alpha: 0.6 }).stroke({ color: TRIM_FAINT, width: 1, alpha: 0.8 }));
       c.eventMode = "static";
       return c;
     };
@@ -183,7 +186,7 @@ export class TownFloating {
       leave.scale.set((leave.scale.x * rowH) / leave.height);
       leave.position.set(L.safeRight - leave.width, L.barY + Math.round((barH - leave.height) / 2));
       const barTop = pack(made, L.left, 1, leave.x - gap - L.left, L.barY + 8, rowH, 2);
-      if (!frame) town.touch.addChild(new Graphics().rect(-screenSize.ox, barTop - gap, W, L.bottom - barTop + gap).fill({ color: 0, alpha: 0.85 }).rect(-screenSize.ox, barTop - gap, W, 2).fill(0xc9a046));
+      if (!frame) town.touch.addChild(new Graphics().rect(-screenSize.ox, barTop - gap, W, L.bottom - barTop + gap).fill({ color: 0, alpha: 0.85 }).rect(-screenSize.ox, barTop - gap, W, 2).fill(TRIM));
       docked.bar.position.set(8, L.top);
       if (frame) {
         // All seven in two rows (gold and the town's own first), the town's name beside the shorter.
@@ -273,7 +276,7 @@ export class TownFloating {
         barTop = pack(made, L.left, 1, docked.bar.x - 2 * gap - L.left, L.barY + 4, rowH, 2);
       }
       const stripTop = Math.min(barTop - gap, L.barY);
-      town.touch.addChild(new Graphics().rect(sx0, stripTop, sx1 - sx0, L.bottom - stripTop).fill({ color: 0, alpha: 0.85 }).rect(sx0, stripTop, sx1 - sx0, 2).fill(0xc9a046));
+      town.touch.addChild(new Graphics().rect(sx0, stripTop, sx1 - sx0, L.bottom - stripTop).fill({ color: 0, alpha: 0.85 }).rect(sx0, stripTop, sx1 - sx0, 2).fill(TRIM));
       rosterBox = roster(levels);
       await fillRoster(rosterBox, levels);
       const rosterW = levels * RC + 8;

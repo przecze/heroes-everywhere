@@ -7,6 +7,7 @@ import type { Bonus, HostClientMessage, Look, MyGame, RoomInfo, Slot } from "./p
 import { type Client, DEADLINE_MAX_HOURS, MAX_ROOMS, PLAYABLE, type Room, type RoomsHost, VACATION_MAX_MS, alliesOnline, looking, seatOf } from "./roomTypes.ts";
 import { back, nudge, reopened, startClock, tick } from "./roomTurns.ts";
 import { recap, tellLook } from "./roomWatch.ts";
+import { answerBack, askBack, backChanged, calm, keep } from "./roomBack.ts";
 import { LobbyError, validClock } from "./wellFormed.ts";
 import { knownLang, say } from "./words.ts";
 
@@ -41,6 +42,7 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
   mpPeek: async (h, c, m) => {
     const r = h.room(m.room);
     r.info.players.forEach((p) => (p.online = [...r.clients].some((o) => o.name === p.name)));
+    if (r.server?.state?.winner !== undefined) r.info.over = true;
     const mine = c.who && r.info.players.find((p) => p.key === c.who!.key)?.name;
     return c.send({ t: "mpPeek", room: r.info, ...(mine ? { mine } : {}), ...(c.who ? { you: c.who.name } : {}) });
   },
@@ -84,6 +86,8 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
     const seated = r.info.players.find((p) => p.name === name);
     if (seated && c.lang) seated.lang = c.lang;
     const wasEmpty = !r.clients.size;
+    // (Someone not asked comes in while the others answer: the ask is dropped.)
+    if (seated && ![...r.clients].some((o) => o.name === name)) backChanged(h, r);
     r.clients.add(c);
     if (wasEmpty) reopened(h, r, name);
     back(h, r, name);
@@ -147,6 +151,23 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
     h.save(room);
     return h.broadcastRoom(room);
   },
+  /**
+   * The host puts a colour on a team before the start (2026-11-04: "when creating the game there was no
+   * team choice, it was imposed"). With the friends all allied their own team wins over this; the map's teams
+   * stay where the host sets none.
+   */
+  mpTeam: async (h, c, m) => {
+    const room = c.room;
+    if (!room || room.info.started || room.info.host !== c.name) return;
+    const slot = room.info.slots?.find((x) => x.seat === m.seat);
+    if (!slot || (!slot.computer && !slot.human)) throw new LobbyError("That colour isn't in the game.");
+    const teams = { ...room.info.teams };
+    if (m.team === null) delete teams[m.seat];
+    else teams[m.seat] = Math.max(0, Math.min(7, Math.round(m.team)));
+    room.info.teams = Object.keys(teams).length ? teams : undefined;
+    h.save(room);
+    return h.broadcastRoom(room);
+  },
   mpVacation: async (h, c, m) => {
     const room = c.room;
     const seat = room ? seatOf(room, c.name) : -1;
@@ -197,7 +218,7 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
       const s = r.server?.state;
       const waiting = s ? r.info.players.filter((p) => s.players[p.seat]?.controller === "human" && canAct(s, p.seat)) : [];
       games.push({
-        room: { ...r.info, players: r.info.players.map((p) => ({ ...p, online: [...r.clients].some((o) => o.name === p.name) })) },
+        room: { ...r.info, players: r.info.players.map((p) => ({ ...p, online: [...r.clients].some((o) => o.name === p.name) })), over: s?.winner !== undefined },
         seat: me.seat,
         day: s?.day ?? 0,
         myTurn: waiting.includes(me),
@@ -235,7 +256,7 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
   mpList: async (h, c, m) => {
     const online = (r: Room) => r.info.players.map((p) => ({ ...p, online: [...r.clients].some((o) => o.name === p.name) }));
     // Waiting rooms first, newest last; games in progress after them (to continue under your name).
-    const rooms = [...h.rooms.values()].sort((a, b) => Number(a.info.started) - Number(b.info.started)).map((r) => ({ ...r.info, players: online(r) }));
+    const rooms = [...h.rooms.values()].sort((a, b) => Number(a.info.started) - Number(b.info.started)).map((r) => ({ ...r.info, players: online(r), over: r.server?.state?.winner !== undefined }));
     return c.send({ t: "mpRooms", rooms: rooms.slice(0, 50) });
   },
   mpChat: async (h, c, m) => {
@@ -264,11 +285,16 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
     const allies = (room.info.allies ?? []).filter((i) => !taken.has(i) && controllers[i] === "ai");
     room.info.allies = allies.length ? allies : undefined;
     const friendly = (i: number) => taken.has(i) || allies.includes(i);
-    const friends = room.info.allied || allies.length ? [0, 1, 2, 3, 4, 5, 6, 7].find((t) => !map.players.some((mp, i) => mp.team === t && !friendly(i))) : undefined;
+    // The host's own teams (the lobby's team column) for everyone not on the friends' team.
+    const set = room.info.teams ?? {};
+    const teamOfOther = (i: number) => set[i] ?? map.players[i]?.team;
+    const friends = room.info.allied || allies.length ? [0, 1, 2, 3, 4, 5, 6, 7].find((t) => !map.players.some((_, i) => !friendly(i) && teamOfOther(i) === t)) : undefined;
+    const teamOf = (i: number) => (friends !== undefined && friendly(i) ? friends : set[i]);
     const choices = map.players.map((_, i) => {
       const p = room.info.players.find((x) => x.seat === i);
-      if (!p) return allies.includes(i) && friends !== undefined ? { team: friends } : undefined;
-      return p.faction || p.bonus || friends !== undefined ? { ...(p.faction ? { faction: p.faction } : {}), ...(p.bonus ? { bonus: p.bonus } : {}), ...(friends !== undefined ? { team: friends } : {}) } : undefined;
+      const team = teamOf(i);
+      if (!p) return team !== undefined ? { team } : undefined;
+      return p.faction || p.bonus || team !== undefined ? { ...(p.faction ? { faction: p.faction } : {}), ...(p.bonus ? { bonus: p.bonus } : {}), ...(team !== undefined ? { team } : {}) } : undefined;
     });
     await room.server.handle({ t: "advStart", mapFile: room.info.map, seed: h.seed(), controllers, turnMode: room.info.turnMode, choices, noHota: room.info.noHota, rules: room.info.rules }, -1);
     // (Days of play: an advanced start begins weeks in.)
@@ -310,10 +336,15 @@ const HANDLERS: { [K in HostClientMessage["t"]]: Handler<K> } = {
       h.tell(room, "%1 is back from vacation and plays %2 again.", c.name, { colour: seat });
       h.broadcastRoom(room);
     }
+    // (A way back, roomBack.ts: the game before a move that brings a battle, and as each day begins.)
+    const before = m.msg.t === "advAct" ? calm(room) : undefined;
     await room.server.handle(m.msg, seat);
+    keep(room, before);
     await nudge(h, room);
     return tick(h, room);
   },
+  mpBack: (h, c, m) => askBack(h, c, m.to),
+  mpBackAnswer: (h, c, m) => answerBack(h, c, m.yes),
 };
 
 /** One message from a connection, to its handler. */

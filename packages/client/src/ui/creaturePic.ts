@@ -85,3 +85,8 @@ export async function creaturePic(c: CreatureStats, big = true): Promise<Contain
   animate(sp, frames, machine, wide ? 170 : 150);
   return card;
 }
+
+/** A creature on its town's backdrop, as in the recruit and hire windows (100 x 130), animated as the original. */
+export function creatureCard(c: CreatureStats): Promise<Container> {
+  return creaturePic(c, true);
+}

@@ -93,6 +93,29 @@ test("a whirlpool carries only a boat: a hero on foot isn't swept onto the water
   assert.deepEqual([h.x, h.y], [x, y]);
 });
 
+test("a route to a monster never runs over a pickup that lies in its zone", () => {
+  const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
+  const data = buildGameData(Object.fromEntries(files.map((f) => [f, fakeRes(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+  const o = { size: 36, players: 2, humans: 1, monsters: 1, seed: 1 };
+  const map = generateRandomMap(data, o);
+  const { state: s, world: w } = createAdventure(map, data, { seed: 1, mapFile: randomMapName(o), controllers: map.players.map((p) => (p.canHuman ? "human" : "ai")) });
+  const h = s.heroes.find((x) => !x.removed)!;
+  h.movement = h.maxMovement = 30000;
+  const before = findPaths(w, s, h);
+  const monster = s.objects.find((x) => x.type === Obj.MONSTER && !x.removed && before.has(w.index(x.x, x.y, x.z)))!;
+  const at = w.index(monster.x, monster.y, monster.z);
+  const path = mapPathTo(before, at);
+  const last = path[path.length - 2];
+  assert.ok(w.guardedBy[last] && !w.visitBy[last], "the route's last tile before the monster is bare ground in its zone");
+  // A pile of Wood on that tile.
+  const wood = { ...monster, id: s.objects.length, type: Obj.RESOURCE, x: last % w.size, y: Math.floor(last / w.size) % w.size } as AdvObject;
+  s.objects.push(wood);
+  w.visitBy[last] = wood.id + 1;
+  const after = findPaths(w, s, h);
+  assert.ok(after.has(last), "the pile itself can be walked to");
+  for (const [i] of after) assert.ok(!mapPathTo(after, i).slice(1, -1).includes(last), `no route runs on over the pile (to ${i})`);
+});
+
 test("upgrade a town: the map's hall and fort levels, not always Capitol and Castle", () => {
   const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
   const data = buildGameData(Object.fromEntries(files.map((f) => [f, fakeRes(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);

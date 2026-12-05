@@ -4,10 +4,11 @@
 // on from there starts a branch beside the old line, so the timeline is a tree. This file is the
 // part without storage or screens: what a point is, when one is taken, what it is called, and where
 // it sits when the tree is drawn left to right.
-import type { AdventureState } from "@heroes/core";
+import { type AdventureState, happening } from "@heroes/core";
 import { type GameSummary, myColor, summarize } from "../gameSummary.ts";
+import type { CampaignProgress } from "../campaign/session.ts";
 
-export type PointKind = "start" | "day" | "battle" | "town" | "won" | "lost" | "here";
+export type PointKind = "start" | "day" | "before" | "battle" | "town" | "won" | "lost" | "here";
 
 export interface TimelinePoint {
   id: string;
@@ -58,6 +59,21 @@ export interface TimelineGame {
   /** Begun from a saved game of the original. */
   imported?: boolean;
   over?: boolean;
+  /** How many points it has (the server's list counts every device's; this device counts its own): "N saves". */
+  points?: number;
+  /** A campaign's scenario: which, and the campaign's progress as it stood when the scenario began (timeline/campaigns.ts). */
+  campaign?: CampaignMark;
+}
+
+/**
+ * A campaign scenario's game: the campaign, the scenario, the campaign's run (begun anew after it was won: another
+ * run), and its progress when the scenario began, so going back to it puts the campaign back there too.
+ */
+export interface CampaignMark {
+  file: string;
+  scenario: number;
+  run?: string;
+  before?: CampaignProgress;
 }
 
 /** A whole state every so many points along a line, so going back never patches a long chain. */
@@ -66,16 +82,28 @@ export const KEYFRAME = 10;
 const EVENTS = 4;
 
 /** One game, whatever device or saved copy it is played from: its map and its own seed. */
-export const gameId = (s: AdventureState) => `${s.mapFile.replace(/[^\w.-]+/g, "_").slice(0, 60)}-${(s.id >>> 0).toString(36)}`;
+export const gameId = (s: Pick<AdventureState, "mapFile" | "id">) => `${s.mapFile.replace(/[^\w.-]+/g, "_").slice(0, 60)}-${(s.id >>> 0).toString(36)}`;
 
 /** The moment being played past the last point (not a point yet): drawn and told like one. */
 export const nowPoint = (id: string, day: number): TimelinePoint => ({ id, game: "", at: Date.now(), day, kind: "here", events: [], logLen: 0, logTail: "", whole: false, depth: 0, size: 0 });
 
+/**
+ * The points with the moment being played (NOW) hung after `head` as the newest of all, so the line that leads to it is
+ * the top lane, straight from the start, and what was played on past the head before (a line gone back from) hangs
+ * below it. (Placed apart on a lane of its own under every branch, it showed alone, its line lanes away out of view:
+ * The owner, 2026-11-21, "timeline shows only hourglass", "no way to go back to the start of current turn".)
+ */
+export function withNow(points: TimelinePoint[], head: string | undefined, day?: number): TimelinePoint[] {
+  const from = points.find((p) => p.id === head) ?? [...points].sort((a, b) => b.at - a.at)[0];
+  const latest = Math.max(Date.now(), ...points.map((p) => p.at)) + 1;
+  // (Its day: another device's running copy's when given, else the head's: a new day of yours is always a point.)
+  return [...points, { ...nowPoint(NOW_ID, day ?? from?.day ?? 1), at: latest, ...(from ? { parent: from.id } : {}) }];
+}
+/** NOW's id (the strip's NOW). */
+export const NOW_ID = "now";
+
 export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
-const BATTLE = /is victorious|has been defeated|lays siege|surrenders|flee\.$|retreats/;
-const CLAIM = /claims|brings the Grail/;
-const END = /wins the game|is out of the game/;
 
 /** The log lines added since `p` (it is found by its last line; failing that the last few). */
 export function linesSince(s: AdventureState, p: Pick<TimelinePoint, "logLen" | "logTail"> | undefined): string[] {
@@ -87,8 +115,8 @@ export function linesSince(s: AdventureState, p: Pick<TimelinePoint, "logLen" | 
   return at >= 0 ? log.slice(at + 1) : log.slice(-EVENTS);
 }
 
-/** The lines worth telling on the timeline: battles, towns and the Grail, the game's end. */
-export const happenings = (lines: string[]) => lines.filter((l) => BATTLE.test(l) || CLAIM.test(l) || END.test(l));
+/** The lines worth telling on the timeline: fights, towns taken and the Grail, the game's end (core's `happening`: no mines). */
+export const happenings = (lines: string[]) => lines.filter((l) => happening(l) !== null);
 
 /** Your heroes' names (also those beaten or gone), to tell your battles from the others'. */
 const yourNames = (s: AdventureState, color: number) => s.heroes.filter((h) => h.owner === color).map((h) => h.name);
@@ -97,21 +125,34 @@ const yourNames = (s: AdventureState, color: number) => s.heroes.filter((h) => h
  * Whether the state is worth a point, after `head` (where this device is in the game): a new day on
  * your move, or a big happening of yours. Not in the middle of your battle (its end is the point).
  */
-export function pointFor(s: AdventureState, head: TimelinePoint | undefined, yourMove: boolean): { kind: PointKind; events: string[] } | null {
+export function pointFor(s: AdventureState, head: TimelinePoint | undefined, yourMove: boolean, turnTaken: (day: number) => boolean = (day) => !!head && head.day >= day): { kind: PointKind; events: string[] } | null {
   const color = myColor(s);
   if (s.battles[color]) return null;
   if (!head) return { kind: "start", events: [] };
   const fresh = linesSince(s, head);
   const told = happenings(fresh);
-  if (s.winner !== undefined && head.kind !== "won" && head.kind !== "lost") return { kind: s.winner >= 0 && s.players[s.winner]?.team === s.players[color]?.team ? "won" : "lost", events: told.filter((l) => END.test(l)).slice(-EVENTS) };
+  if (s.winner !== undefined && head.kind !== "won" && head.kind !== "lost") return { kind: s.winner >= 0 && s.players[s.winner]?.team === s.players[color]?.team ? "won" : "lost", events: told.filter((l) => happening(l) === "end").slice(-EVENTS) };
   if (s.winner !== undefined) return null;
   // Yours alone (the others' doings stay as unseen as on the map): your heroes', your towns', the game's end.
   const names = [...yourNames(s, color), ...s.objects.filter((o) => o.town && o.owner === color && o.name).map((o) => o.name!)];
-  const mine = told.filter((l) => END.test(l) || names.some((n) => l.includes(n)));
-  if (mine.length) return { kind: mine.some((l) => CLAIM.test(l)) && !mine.some((l) => BATTLE.test(l)) ? "town" : "battle", events: mine.slice(-EVENTS) };
-  if (s.day > head.day && yourMove) return { kind: "day", events: mine.slice(-EVENTS) };
+  const mine = told.filter((l) => happening(l) === "end" || names.some((n) => l.includes(n)));
+  // The start of your turn, always a point of its own (2026-11-21: "no way to go back to the start of current
+  // turn"): once per day on the line, also when a happening of that day came first (a computer's attack on you
+  // before your move, a point of its own then) and so the line's last point already had this day.
+  if (yourMove && !turnTaken(s.day)) return { kind: "day", events: mine.slice(-EVENTS) };
+  if (mine.length) return { kind: mine.some((l) => happening(l) === "town") && !mine.some((l) => happening(l) === "battle") ? "town" : "battle", events: mine.slice(-EVENTS) };
   return null;
 }
+
+/**
+ * A battle of yours begins: the state before it (`calm`, the last one with no battle of yours) is worth a point of
+ * its own, "before the battle", so a fight gone wrong is one step back and not a day (2026-11-13: "saves before
+ * every battle?").
+ */
+export const battleBegins = (calm: AdventureState | null | undefined, s: AdventureState): boolean => {
+  const color = myColor(s);
+  return !!calm && !!s.battles[color] && !calm.battles[myColor(calm)] && gameId(calm) === gameId(s) && calm.winner === undefined;
+};
 
 /** A point's descriptor (with the state it was taken from). */
 export function describe(s: AdventureState, game: string, parent: TimelinePoint | undefined, kind: PointKind, events: string[]): Omit<TimelinePoint, "id" | "whole" | "depth" | "size"> {
@@ -129,10 +170,10 @@ export function describe(s: AdventureState, game: string, parent: TimelinePoint 
 }
 
 /** A new game entry for the state. */
-export function gameFor(s: AdventureState, name: string, imported = false): TimelineGame {
+export function gameFor(s: AdventureState, name: string, imported = false, campaign?: CampaignMark): TimelineGame {
   const sum = summarize(s);
   const now = Date.now();
-  return { id: gameId(s), mapFile: s.mapFile, name, color: sum.color, faction: sum.faction, createdAt: now, updatedAt: now, humans: s.players.filter((p) => p.controller === "human").length, summary: sum, day: s.day, ...(imported ? { imported } : {}) };
+  return { id: gameId(s), mapFile: s.mapFile, name, color: sum.color, faction: sum.faction, createdAt: now, updatedAt: now, humans: s.players.filter((p) => p.controller === "human").length, summary: sum, day: s.day, ...(imported ? { imported } : {}), ...(campaign ? { campaign } : {}) };
 }
 
 export interface Placed {

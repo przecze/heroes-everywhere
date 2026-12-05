@@ -1,6 +1,7 @@
 // The touch HUD's widgets where the player wants them (2026-10-26: "floats, I can't move them yet"; EXTRAS
 // moveWidgets): each widget's grab handle (dragged: it moves; tapped: it folds), kept whole on the screen and off the
 // others, and "Move the panels" (from the more grid), where a drag moves any widget and squares beside change shapes.
+import { BRIGHT, GLYPH } from "../../ui/blocks/palette.ts";
 import { drawShape } from "./chip.ts";
 import { Container, Graphics, Rectangle } from "pixi.js";
 import { tr, type Text } from "../../i18n/index.ts";
@@ -41,6 +42,8 @@ export class PanelArranger {
    */
   apply() {
     const hud = this.hud;
+    // (A HUD taken down while a redraw was on its way: the page went to the desktop layout, a controller's first press.)
+    if (hud.root.destroyed) return;
     const kept = extra("moveWidgets") ? hud.store.moves() : {};
     // (Open while placed: a folded piece is kept on the screen by its open size.)
     for (const p of Object.values(hud.pieces)) p.visible = true;
@@ -110,12 +113,12 @@ export class PanelArranger {
       if (isFolded) {
         // Folded: a gold chevron pointing where the piece opens.
         const d = across ? [[-4, 2], [0, -2], [4, 2]] : toRight ? [[-2, -4], [2, 0], [-2, 4]] : [[2, -4], [-2, 0], [2, 4]];
-        g.moveTo(cx + d[0][0], cy + d[0][1]).lineTo(cx + d[1][0], cy + d[1][1]).lineTo(cx + d[2][0], cy + d[2][1]).stroke({ color: 0xffe78c, width: 2.5 });
+        g.moveTo(cx + d[0][0], cy + d[0][1]).lineTo(cx + d[1][0], cy + d[1][1]).lineTo(cx + d[2][0], cy + d[2][1]).stroke({ color: BRIGHT, width: 2.5 });
       } else
         for (const i of [-1, 0, 1]) {
           // Three studs along it: a dark dent with a gold point, as the windows' rivets.
           const [sx, sy] = across ? [cx + i * 7, cy] : [cx, cy + i * 7];
-          g.circle(sx, sy + 0.5, 2.2).fill({ color: 0x000000, alpha: 0.55 }).circle(sx, sy, 1.6).fill(0xffe78c);
+          g.circle(sx, sy + 0.5, 2.2).fill({ color: 0x000000, alpha: 0.55 }).circle(sx, sy, 1.6).fill(BRIGHT);
         }
       handle.addChild(g);
       // (A finger's target round the small tab, grown away from its piece only: over the piece it took the taps meant
@@ -293,12 +296,12 @@ export class PanelArranger {
       for (const c of Object.values(hud.movers)) {
         if (!c.children.length) continue;
         const b = box(c);
-        frames.rect(b.x, b.y, b.w, b.h).stroke({ color: 0xffe78c, width: 3 });
+        frames.rect(b.x, b.y, b.w, b.h).stroke({ color: BRIGHT, width: 3 });
       }
       const S = hud.finger;
       const at = (c: Container, glyph: (g: Graphics) => void, label: string, fn: () => void, where: (b: ReturnType<typeof box>) => [number, number]) => {
         if (!c.children.length) return;
-        const g = new Graphics().roundRect(0, 0, S, S, 4).fill({ color: 0x2a1b0e, alpha: 0.95 }).stroke({ color: 0xffe78c, width: 2 });
+        const g = new Graphics().roundRect(0, 0, S, S, 4).fill({ color: 0x2a1b0e, alpha: 0.95 }).stroke({ color: BRIGHT, width: 2 });
         glyph(g);
         const t = new Container();
         t.label = `button: ${label}`; // i18n-ok
@@ -313,7 +316,7 @@ export class PanelArranger {
         opts.addChild(t);
         return t;
       };
-      const gold = 0xf2d674;
+      const gold = GLYPH;
       const shape = hud.store.shape();
       // The list: one column or two (two narrow bars or one wide), and a grip under it that sets how many rows show.
       at(hud.movers.list, (g) => {

@@ -14,12 +14,22 @@ export function alignment(faction: string): "good" | "evil" | "neutral" | undefi
 /** Grounds that cast one school's spells (or all, Magic Plains) at expert level. */
 const SCHOOL_GROUND: Record<string, string> = { fiery_fields: "fire", rocklands: "earth", lucid_pools: "water", magic_clouds: "air" };
 
+/**
+ * The school level a ground gives whoever casts there (3 = expert, 0 = none): in battle on its field, and on the
+ * adventure map to the hero standing on the patch (VCMI's battlefields.json MAGIC_SCHOOL_SKILL 3, which the hero gets on
+ * the map too: CGHeroInstance::updateSpecialTerrain).
+ */
+export function groundSchoolLevel(field: string | undefined, school: string): number {
+  return field === "magic_plains" || (!!field && SCHOOL_GROUND[field] === school) ? 3 : 0;
+}
+
 /** Is this spell cast at expert level here, whatever the caster's skill (heroes and creatures alike)? */
 export function expertGround(s: BattleState, spell: SpellInfo): boolean {
-  if (s.field === "magic_plains") return true;
-  const school = s.field ? SCHOOL_GROUND[s.field] : undefined;
-  return !!school && (spell.schools as string[]).includes(school);
+  return (spell.schools as string[]).some((sc) => groundSchoolLevel(s.field, sc) === 3);
 }
+
+/** The highest spell level a hero may cast on this ground: Cursed Ground's 1 (BLOCK_MAGIC_ABOVE), in battle and on the map. */
+export const groundSpellCap = (field: string | undefined): number => (field === "cursed_ground" ? 1 : 5);
 
 /**
  * Cursed Ground: heroes cast nothing above level 1, creatures cast no spells, no native terrain,

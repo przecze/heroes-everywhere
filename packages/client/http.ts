@@ -1,5 +1,5 @@
 // The small pieces every server-side endpoint file here shares (gate, review, push, saves, agent,
-// notes): answering with JSON, reading a request's body, its path and query.
+// notes): answering with JSON or a redirect, reading a request's body, its path and query, escaping HTML.
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 /** Answers with `value` as JSON (a string is sent as it is), never cached. */
@@ -9,6 +9,19 @@ export function json(res: ServerResponse, value: unknown, status = 200) {
   res.setHeader("cache-control", "no-store");
   res.end(typeof value === "string" ? value : JSON.stringify(value));
 }
+
+/** Sends the browser on to `to` (302). */
+export const redirect = (res: ServerResponse, to: string) => {
+  res.statusCode = 302;
+  res.setHeader("location", to);
+  res.end();
+};
+
+/** Text made safe inside HTML (and its attributes): the one escape every server page here uses. */
+export const escapeHtml = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** What no search engine, archive or translator may do with the game's pages (the gate's header, the pages' meta). */
+export const NO_INDEX = "noindex, nofollow, noarchive, nosnippet, noimageindex, notranslate";
 
 /** Ends the request with a bare status (403 by default): no body, nothing to learn. */
 export const refuse = (res: ServerResponse, status = 403) => void ((res.statusCode = status), res.end());

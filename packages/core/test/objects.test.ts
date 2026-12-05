@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { parseH3m } from "@heroes/formats";
 import { ResourceStore } from "@heroes/formats/node";
+import { fakeRes } from "../../../tools/shots/fake.ts";
 import { stepCost, cannotDig, adventureAiTurn, heroBonuses, type AdvObject, HERO_COST, levelUpOffer, experienceForLevel, MAX_LEVEL, randomArtifactPool, LOCKED, MACHINE_SLOT, assemblable, blacksmithMachine, initEquipment, monsterReaction, universityOffer, heroSpells, abandonedMine, TOWNS, visitTownSpecials, weeklyTownSpecials, marketCount, siegeBonuses, blackMarketStock, townIncome, SKILLS, stockGuild, siegeOf, rollPortal, timedEvents, thievesGuild, tavernLevel, SLOT, applyAdventureAction, buildGameData, effectivePrimary, giveArtifact, dwellingCreatures, dwellingPrice, findPaths, gainExperience, isRevealed, reveal, Obj, maxMovement, tradeRate, artifactOffer, BLACK_MARKET_MARKETS, JUNKMAN_MARKETS, creatureOffer, FREELANCER_MAP_MARKETS, visitTile, mapHeroesOf, createAdventure, finishBattle, maxMana, INTELLIGENCE, newDay, runAi, visit, mapData, splitMonster, UPGRADE_OF, AIRSHIP, airshipStop, isAirship, cannotBuildBoat, BANKS, dailyIncome, heroMoraleLuck, heroMoraleLuckParts, spawnMonthStacks, rollRefugees, raiseDead, fight, castRefusal, generateScene, parseSceneName, portalLinks, refreshMovement, GAME_LINE_FILES, captureObject, B } from "../src/index.ts";
 
 const dataDirs = (process.env.HEROES_DATA_DIRS ?? "").split(":").filter((d) => d && existsSync(d));
@@ -35,6 +36,27 @@ test("several level-ups at once: each pick's offer is drawn from the skills the 
     assert.equal(h.levelUps.length, h.levelUpPrimary?.length);
     applyAdventureAction(s, w, { type: "chooseSkill", hero: h.id, option: 0 }, h.owner);
   }
+});
+
+test("a level with no skill left to offer still has its window: the primary skill's gain and OK (2026-11-19)", { skip }, () => {
+  const { s, w, h } = setup();
+  s.players[h.owner].controller = "human";
+  // Eight skills, each at Expert: nothing to learn or raise.
+  h.skills = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => [k, 3] as [number, number]);
+  h.levelUps = [];
+  h.levelUpPrimary = [];
+  const level = h.level;
+  const primary = [...h.primary];
+  gainExperience(s, w, h, experienceForLevel(level + 2) - h.experience);
+  assert.equal(h.level, level + 2);
+  assert.equal(h.levelUps.length, 2, "one window per level, even with no skill on offer");
+  assert.deepEqual(h.levelUps, [[], []]);
+  assert.equal(h.primary.reduce((a, b) => a + b, 0), primary.reduce((a, b) => a + b, 0) + 2);
+  applyAdventureAction(s, w, { type: "chooseSkill", hero: h.id, option: 0 }, h.owner);
+  assert.equal(h.levelUps.length, 1, "the next level's window stays after the first OK");
+  applyAdventureAction(s, w, { type: "chooseSkill", hero: h.id, option: 0 }, h.owner);
+  assert.equal(h.levelUps.length, 0);
+  assert.equal(h.skills.length, 8);
 });
 
 const ARCHANGEL = 13;
@@ -115,7 +137,6 @@ test("creature banks as HotA: the strongest guards named, the dead's places lowe
   assert.equal(h.temp, undefined, "gone after the battle");
   // The Ancient Altar: 25 Haspids keep the Horn of the Abyss.
   Object.assign(bank, { type: 146, subid: 4, bank: undefined });
-  h.backpack = [];
   const ev = win();
   assert.ok(h.equipped?.includes(161) || h.backpack?.includes(161), "the Horn of the Abyss");
   assert.ok(ev.some((e) => e.e === "visit" && /Horn of the Abyss/.test(e.message)));
@@ -588,6 +609,28 @@ test("skills: starting skills, level-up offers for humans, Learning/Logistics/Es
   assert.ok(s.players[h.owner].resources[6] >= gold + 1000);
 });
 
+test("base movement: a creature specialist's own creatures count with their +1 speed, Sir Mullich's +2 doesn't", () => {
+  // heroes.thelazy.net Movement: speed artifacts, Sir Mullich and native terrain don't affect the base movement, a creature specialty does.
+  const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
+  const data = buildGameData(Object.fromEntries(files.map((f) => [f, fakeRes(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+  const map = generateScene(data, { kind: "object", id: Obj.EVENT, sub: 0 });
+  const { state: s, world: w } = createAdventure(map, data, { seed: 1, mapFile: "scene:object-26-0", controllers: ["human", "ai"] });
+  const h = s.heroes.find((x) => x.owner === 0 && !x.removed)!;
+  const [GRIFFIN, DEVIL] = [4, 54];
+  w.creatures[GRIFFIN] = { ...w.creatures[GRIFFIN], speed: 6 };
+  w.creatures[DEVIL] = { ...w.creatures[DEVIL], speed: 9 };
+  h.skills = [];
+  h.equipped = undefined;
+  h.stablesWeek = undefined;
+  const day = (type: number, creature: number) => maxMovement(w, { ...h, type, boat: undefined, airship: undefined, army: [{ creature, count: 10 }, null, null, null, null, null, null] });
+  assert.equal(day(2, GRIFFIN), 1760, "Edric's Griffins: speed 7");
+  assert.equal(day(0, GRIFFIN), 1700, "a non-specialist's Griffins: speed 6");
+  assert.equal(day(144, GRIFFIN), 1700, "Sir Mullich's +2 to every stack doesn't count");
+  // Xeron (HotA): flat bonuses for Devils, among them +1 speed (a STACKS_SPEED limited to them).
+  assert.equal(day(155, DEVIL), 1960, "Xeron's Devils: speed 10");
+  assert.equal(day(0, DEVIL), 1900);
+});
+
 test("HotA Dimension Door: landing in a monster's zone starts the fight", { skip }, () => {
   const { s, w, h } = setup();
   h.spells = [8];
@@ -891,7 +934,7 @@ test("university teaches for 2000, hill fort upgrades, factory sells machines, p
   const gold = s.players[h.owner].resources[6];
   applyAdventureAction(s, w, { type: "buyMachineAt", hero: h.id, object: yard.id, artifact: 146 }, h.owner);
   assert.equal(h.equipped![SLOT.MACH1], 146);
-  assert.equal(s.players[h.owner].resources[6], gold - 4000);
+  assert.equal(s.players[h.owner].resources[6], gold - 3000, "HotA: 3000 (heroes.thelazy.net War Machine)");
 });
 
 test("wandering monsters: a weak, friendly stack joins or flees; a savage one fights", { skip }, () => {
@@ -920,13 +963,13 @@ test("wandering monsters: the easiest difficulty adds one join disposition (H3),
   h.army = [{ creature: 13, count: 50 }, null, null, null, null, null, null]; // Archangels (not Pikemen)
   h.skills = [];
   o.data = { aggression: 2 };
-  s.difficulty = 1; // Normal: no bonus => one short of their mood, they ask for gold.
-  assert.equal(monsterReaction(s, w, h, o).kind, "pay");
+  s.difficulty = 1; // Normal: no bonus => short of their mood and no Diplomacy to pay them with, they run.
+  assert.equal(monsterReaction(s, w, h, o).kind, "flee");
   s.difficulty = 0; // Easy: +1 disposition => they join for free.
   assert.equal(monsterReaction(s, w, h, o).kind, "join");
 });
 
-test("wandering monsters: join at their mood, ask gold one or two short, flee further short (the HoMM3 wiki)", { skip }, () => {
+test("wandering monsters: join at their mood, for gold up to twice the Diplomacy short of it, else flee (VCMI CGCreature::takenAction)", { skip }, () => {
   const { s, w, h } = setup();
   const o = s.objects.find((x) => x.type === Obj.MONSTER && !x.removed && x.subid !== 12 && x.subid !== 13)!;
   const md = mapData(w, o);
@@ -935,28 +978,31 @@ test("wandering monsters: join at their mood, ask gold one or two short, flee fu
   s.difficulty = 1;
   h.primary = [0, 0, h.primary[2], h.primary[3]];
   h.army = [{ creature: 13, count: 50 }, null, null, null, null, null, null]; // overwhelming: strength 11
-  // Diplomacy counts 1 (none) to 4 (expert); no kin here.
+  // Diplomacy counts its level, 0 (none) to 3 (expert); no kin here.
   const at = (mood: number, diplomacy: number) => {
-    h.skills = diplomacy > 1 ? [[4, diplomacy - 1]] : [];
+    h.skills = diplomacy > 0 ? [[4, diplomacy]] : [];
     o.data = { aggression: mood };
     return monsterReaction(s, w, h, o).kind;
   };
-  assert.deepEqual([1, 2, 3, 4].map((m) => at(m, 1)), ["join", "pay", "pay", "flee"]);
-  assert.deepEqual([4, 5, 6, 7].map((m) => at(m, 4)), ["join", "pay", "pay", "flee"]);
+  // Without Diplomacy only the most willing come (for free), never for gold (a player's note 2026-11-04: "the hero uses
+  // Diplomacy he hasn't got").
+  assert.deepEqual([1, 2, 3, 4].map((m) => at(m, 0)), ["join", "flee", "flee", "flee"]);
+  assert.deepEqual([1, 2, 3].map((m) => at(m, 1)), ["join", "join", "pay"]);
+  assert.deepEqual([4, 5, 6, 7, 8].map((m) => at(m, 3)), ["join", "pay", "pay", "pay", "flee"]);
   // Never fleeing: they fight instead; joining only for money: the free join becomes a price.
   md.neverFlees = true;
-  assert.equal(at(7, 4), "fight");
+  assert.equal(at(8, 3), "fight");
   delete md.neverFlees;
   md.joinOnlyForMoney = true;
-  assert.equal(at(4, 4), "pay");
+  assert.equal(at(4, 3), "pay");
   delete md.joinOnlyForMoney;
   // Turned down, they run unless only just won over (charisma equal to their mood): then they fight.
-  assert.equal(at(5, 4), "pay");
+  assert.equal(at(5, 3), "pay");
   assert.equal(monsterReaction(s, w, h, o, false).kind, "flee");
-  // One of their own against one of them (kin 2): strength 0, expert Diplomacy 4 => charisma 6.
+  // One of their own against one of them (kin 2): strength 0, expert Diplomacy 3 => charisma 5.
   h.army = [{ creature: o.subid, count: 1 }, null, null, null, null, null, null];
   o.amount = 1;
-  assert.equal(at(6, 4), "join");
+  assert.equal(at(5, 3), "join");
   assert.equal(monsterReaction(s, w, h, o, false).kind, "fight");
 });
 
@@ -1031,15 +1077,36 @@ test("HotA configurable objects: warehouses weekly, sea barrels once, lamps ask 
 
   s.players[h.owner].controller = "human";
   const lamp = put(145, 0);
-  res[6] = 1000;
+  res[6] = 500;
   const empty = visit(s, w, h, lamp);
   assert.ok(empty.some((e) => e.e === "visit"), "no gold: the genies won't come");
-  res[6] = 5000;
-  const ask = visit(s, w, h, lamp);
-  assert.ok(ask.some((e) => e.e === "offer" && e.kind === "ask"));
+  // The Ancient Lamp holds 4-6 Master Genies (h3hota.com; heroes.thelazy.net), 600 gold each; the lamp stays until all
+  // are recruited.
+  const genies = () => h.army.reduce((n, a) => n + (a?.creature === 37 ? a.count : 0), 0);
+  h.army = [{ creature: 0, count: 5 }, null, null, null, null, null, null];
+  res[6] = 1000;
+  assert.ok(visit(s, w, h, lamp).some((e) => e.e === "offer" && e.kind === "ask"), "gold for one genie: one is offered");
   applyAdventureAction(s, w, { type: "answerOffer", hero: h.id, accept: true }, h.owner);
-  assert.ok(h.army.some((a) => a?.creature === 37), "Master Genies join");
-  assert.ok(res[6] < 5000 && lamp.removed);
+  assert.equal(genies(), 1, "one Master Genie joins");
+  assert.equal(res[6], 400);
+  assert.ok(!lamp.removed, "the others stay in the lamp");
+  res[6] = 50000;
+  assert.ok(visit(s, w, h, lamp).some((e) => e.e === "offer" && e.kind === "ask"));
+  applyAdventureAction(s, w, { type: "answerOffer", hero: h.id, accept: true }, h.owner);
+  assert.ok(genies() >= 4 && genies() <= 6, `4-6 genies in all, not 6 for any rich hero: ${genies()}`);
+  assert.equal(res[6], 50000 - 600 * (genies() - 1));
+  assert.ok(lamp.removed, "an empty lamp is gone");
+  // Over many lamps a rich hero gets 4, 5 and 6 (the mod's data gave 6 from every one).
+  const counts = new Set<number>();
+  for (let i = 0; i < 30; i++) {
+    const l = put(145, 0);
+    h.army = [{ creature: 0, count: 5 }, null, null, null, null, null, null];
+    res[6] = 50000;
+    visit(s, w, h, l);
+    applyAdventureAction(s, w, { type: "answerOffer", hero: h.id, accept: true }, h.owner);
+    counts.add(genies());
+  }
+  assert.deepEqual([...counts].sort(), [4, 5, 6]);
 
   const tower = put(16, 27);
   const fight = enter(s, w, h, tower);
@@ -1256,7 +1323,7 @@ test("Factory: the Gantry is an eighth dwelling (Dreadnoughts, upgraded: Juggern
   const town = s.objects.find((o) => o.town && o.owner === h.owner)!;
   town.subid = TOWNS.findIndex((t) => t.faction === "factory");
   const t = town.town!;
-  t.built = [0, 5, 7, 10, 11, 14, 30, 31, 32, 33, 34, 35];
+  t.built = [0, 5, 7, 10, 11, 14, 16, 30, 31, 32, 33, 34, 35];
   t.available = [0, 0, 0, 0, 0, 0, 0];
   t.builtToday = false;
   s.players[h.owner].resources = [99, 99, 99, 99, 99, 99, 99999];
@@ -1617,7 +1684,8 @@ test("wandering monsters: weekly growth, VCMI's stacks, a refusal's insult, HotA
   assert.equal(monsterReaction(s, w, h, o).kind, "pay");
   // Ones too strong to flee from a weak hero, turned down, are insulted and attack.
   md.joinOnlyForMoney = false;
-  o.data!.aggression = 3;
+  // (Strength -3, expert Diplomacy 3, kin 2: charisma 2, their mood.)
+  o.data!.aggression = 2;
   h.army = [{ creature: o.subid, count: 1 }, null, null, null, null, null, null];
   h.skills = [[4, 3]];
   assert.equal(monsterReaction(s, w, h, o).kind, "join");
@@ -1752,6 +1820,8 @@ test("the computer uses its towns' services: the Magic University, the Portal of
   town.data = { ...(town.data ?? {}), portal: { creature: 2, available: 6 } };
   s.players[p].resources = [50, 50, 50, 50, 50, 50, 50000];
   if (s.ended) s.ended[p] = false;
+  // (The next morning each time: a player's towns have their day once a day, plan/index.ts.)
+  s.day++;
   adventureAiTurn(s, w, p);
   assert.equal((town.data!.portal as { available: number }).available, 0, "all six recruited");
   // Spell research (allowed by the map): a first-level guild of dull spells gets researched.
@@ -1762,6 +1832,7 @@ test("the computer uses its towns' services: the Magic University, the Portal of
   t.research = true;
   s.players[p].resources = [50, 50, 50, 50, 50, 50, 50000];
   s.ended[p] = false;
+  s.day++;
   adventureAiTurn(s, w, p);
   assert.equal(t.researchDay, s.day, "researched today");
 });
@@ -1779,6 +1850,16 @@ test("level-up guarantees (heroes.thelazy.net, Secondary skill): magic heroes se
     assert.ok(!k.some(([id]) => id === wisdom), "might: not yet");
     const school = { skills: [[0, 1]] as [number, number][], sinceWisdom: 0, sinceSchool: 2 };
     assert.ok(levelUpOffer({ rng: seed }, school, weights, [], undefined, true).some(([id]) => schools.includes(id)), "magic: a school on the third level");
+  }
+  // From a new hero: the level-up to level 3 (the second) offers Wisdom to a magic hero, to level 6 (the fifth) to a might one.
+  const rare = Array(30).fill(100).map((v, id) => (id === wisdom ? 1 : v));
+  for (let seed = 1; seed <= 30; seed++) {
+    for (const [magic, at] of [[true, 2], [false, 5]] as const) {
+      const fresh = { skills: [[0, 1]] as [number, number][] };
+      let first = 0;
+      for (let n = 1; n <= at && !first; n++) if (levelUpOffer({ rng: seed * 7 + n }, fresh, rare, [], undefined, magic).some(([id]) => id === wisdom)) first = n;
+      assert.ok(first > 0 && first <= at, `${magic ? "magic" : "might"}: Wisdom by level-up ${at} (level ${at + 1}), seed ${seed}`);
+    }
   }
   // Water Magic weighs 0 for this class, but the hero has it: it can still come up to improve.
   const water = SKILLS.indexOf("waterMagic");
@@ -1970,6 +2051,63 @@ test("a map event on water fires for a boat only, not for a hero water walking o
   assert.equal(h.experience, xp, "the event didn't fire");
 });
 
+test("Water Walk: the hero may land on bare ground in a monster's zone, and the monster attacks (wiki Fly, HotA 1.3.4)", { skip }, () => {
+  // (2026-11-15 19:58: the walk across the water to the beach the Firebirds watched was refused.)
+  const { s, w, h } = setup();
+  const free = (i: number) => i >= 0 && !w.blocked(i) && !w.visitBy[i] && !w.guardedBy[i] && !w.heroAt[i];
+  const land = (i: number) => free(i) && w.map.tiles[i].terrain !== 8 && w.map.tiles[i].terrain !== 9;
+  // Four free land tiles in a row: the hero, the water to be, the landing, the monster.
+  let at = -1;
+  for (let i = 3 * w.size; i < w.size * (w.size - 3) && at < 0; i++) {
+    const x = i % w.size;
+    if (x < 2 || x > w.size - 4) continue;
+    if ([-1, 0, 1, 2].every((d) => land(i + d))) at = i;
+  }
+  assert.ok(at >= 0, "room");
+  // (The water a column of three, so that the way is across it.)
+  for (const d of [-w.size, 0, w.size]) w.map.tiles[at + d].terrain = 8;
+  const [x, y] = [at % w.size, Math.floor(at / w.size)];
+  // A monster two tiles east of the water: the tile between is in its zone.
+  s.objects.push({ id: s.objects.length, type: 54, subid: 0, def: "", x: x + 2, y, z: 0, block: [255, 255, 255, 255, 255, 127], visit: [0, 0, 0, 0, 0, 128], flat: false, owner: -1, amount: 5 } as AdvObject);
+  [h.x, h.y, h.z] = [x - 1, y, 0];
+  h.movement = h.maxMovement = 1500;
+  h.waterWalk = { day: s.day, efficiency: 100 };
+  w.refresh(s);
+  assert.ok(w.guardedBy[at + 1], "the landing is in the monster's zone");
+  assert.ok(findPaths(w, s, h).has(at + 1), "a route lands there");
+  const events = applyAdventureAction(s, w, { type: "move", hero: h.id, to: at + 1, throughGarrisons: true }, h.owner);
+  assert.equal(w.index(h.x, h.y, h.z), at + 1, "landed");
+  assert.deepEqual(events.find((e) => e.e === "move"), { e: "move", hero: h.id, path: [at - 1, at, at + 1] }, "over the water");
+  // (The monster meets the hero: a fight, or its offer to join first.)
+  assert.ok(events.some((e) => e.e === "battle" || e.e === "offer"), "the monster meets the hero");
+});
+
+test("a player's hero goes through a Subterranean Gate whose far side a monster watches, with throughGarrisons on (2026-11-15)", { skip }, () => {
+  const store = new ResourceStore(dataDirs, (process.env.HEROES_LOOSE_DIRS ?? "").split(":").filter(Boolean));
+  const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits", ...GAME_LINE_FILES] as const;
+  const data = buildGameData(Object.fromEntries(files.map((f) => [f, store.get(`${f}.txt`)!])) as Record<(typeof files)[number], Uint8Array>);
+  const map = parseH3m(gunzipSync(readFileSync(join(mapDir!, "Arrogance.h3m"))));
+  const { state: s, world: w } = createAdventure(map, data, { seed: 1, mapFile: "Arrogance.h3m", controllers: map.players.map((p) => (p.canHuman ? "human" : "none")) });
+  for (const o of s.objects) if (o.type === 54) o.removed = true;
+  w.refresh(s);
+  const g = s.objects.find((x) => x.type === 103 && x.link !== undefined)!;
+  const h = s.heroes.find((x) => !x.removed && s.players[x.owner].controller === "human")!;
+  const entrance = visitTile(w, g);
+  const exit = visitTile(w, s.objects[g.link!]);
+  const [ex, ey] = [entrance % w.size, Math.floor(entrance / w.size) % w.size];
+  const spot = [[0, 1], [1, 1], [-1, 1]].map(([dx, dy]) => w.index(ex + dx, ey + dy, g.z)).find((i) => i >= 0 && !w.blocked(i) && !w.visitBy[i] && w.map.tiles[i].terrain !== 8)!;
+  [h.x, h.y, h.z] = [spot % w.size, Math.floor(spot / w.size) % w.size, g.z];
+  // A monster beside the far side.
+  const [fx, fy, fz] = [exit % w.size, Math.floor(exit / w.size) % w.size, s.objects[g.link!].z];
+  const m = [[1, 1], [-1, 1], [1, 0], [-1, 0], [0, 1]].map(([dx, dy]) => [fx + dx, fy + dy]).find(([mx, my]) => { const i = w.index(mx, my, fz); return i >= 0 && !w.blocked(i) && !w.visitBy[i] && w.map.tiles[i].terrain !== 8; })!;
+  s.objects.push({ id: s.objects.length, type: 54, subid: 0, def: "", x: m[0], y: m[1], z: fz, block: [255, 255, 255, 255, 255, 127], visit: [0, 0, 0, 0, 0, 128], flat: false, owner: -1, amount: 5 } as AdvObject);
+  h.movement = 2000;
+  w.refresh(s);
+  assert.ok(w.guardedBy[exit], "the far side is watched");
+  const ev = applyAdventureAction(s, w, { type: "move", hero: h.id, to: entrance, throughGarrisons: true }, h.owner);
+  assert.ok(ev.some((e) => e.e === "teleport"), "through the gate");
+});
+
 test("Witch Huts teach any skill but Leadership, Necromancy and Runes (heroes.thelazy.net Witch Hut)", { skip }, () => {
   const { s, w, h } = setup();
   const o = { id: s.objects.length, type: 113, subid: 0, def: "", x: 0, y: 0, z: 0, block: [0, 0, 0, 0, 0, 0], visit: [0, 0, 0, 0, 0, 0], flat: false, owner: -1 } as AdvObject;
@@ -2003,4 +2141,45 @@ test("one Capitol to a kingdom: a captured town's Capitol falls to a City Hall w
     captureObject(s, w, h, third);
     assert.ok(third.town!.built.includes(B.CAPITOL));
   }
+});
+
+test("wiki map objects (2026-11-14): Black Market 3/3/1, University class bans, Magic Spring's two points", { skip }, async () => {
+  const { s, w, h } = setup();
+  const { artifactTier, cannotLearnSkill } = await import("../src/index.ts");
+  const put = (type: number, subid: number, visitMask?: number[]) => {
+    const o: AdvObject = { id: s.objects.length, type, subid, def: "", x: h.x + 1, y: h.y, z: h.z, block: [255, 255, 255, 255, 255, 255], visit: visitMask ?? [0, 0, 0, 0, 0, 64], flat: false, owner: -1 };
+    s.objects.push(o);
+    return o;
+  };
+  // Black Market: "three treasure artifacts, three minor artifacts, and one major artifact" (heroes.thelazy.net).
+  for (let i = 0; i < 5; i++) {
+    const tiers = blackMarketStock(s, w, put(7, 0)).map((id) => artifactTier(w.data.artifacts, id)).join("");
+    assert.equal(tiers, "TTTNNNJ");
+  }
+  // University: "a hero cannot learn class-restricted secondary skills (e.g. Barbarians cannot learn Water magic)".
+  const odds = w.data.classSkillOdds!;
+  const cls = odds.findIndex((row) => row.some((n, k) => n === 0 && SKILLS[k] !== "necromancy" && k < 28));
+  const banned = odds[cls].findIndex((n, k) => n === 0 && SKILLS[k] !== "necromancy" && k < 28);
+  h.heroClass = cls;
+  h.skills = [];
+  const uni = put(104, 0);
+  uni.data = { skills: [banned] };
+  assert.match(cannotLearnSkill(s, h, uni, banned, w) ?? "", /class can't learn/);
+  s.players[h.owner].resources[6] = 10000;
+  assert.throws(() => applyAdventureAction(s, w, { type: "learnSkill", hero: h.id, object: uni.id, skill: banned }, h.owner));
+  // Magic Spring: "two drinking points ... once a week, but the two points function independently".
+  const spring = put(48, 0, [0, 0, 0, 0, 0, 0b11000]);
+  const drink = (x: number) => {
+    Object.assign(h, { x, y: spring.y, mana: 0 });
+    visit(s, w, h, spring);
+    return h.mana;
+  };
+  h.spells ??= [];
+  const twice = 2 * maxMana(h);
+  assert.equal(drink(spring.x - 1), twice, "the first point");
+  assert.equal(drink(spring.x - 1), 0, "not twice a week at one point");
+  assert.equal(drink(spring.x), twice, "the other point is still full");
+  assert.equal(drink(spring.x - 2), 0, "both used: the spring is empty");
+  for (let i = 0; i < 7; i++) newDay(s, w);
+  assert.equal(drink(spring.x), twice, "a week later it flows again");
 });

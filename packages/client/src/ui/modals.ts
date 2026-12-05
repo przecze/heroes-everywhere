@@ -1,11 +1,13 @@
 // The pop-up window manager: the stack of windows over the game, their keys, and on touch screens where each goes
 // (ui/modalPlace.ts works it out), the one-handed rail of their buttons and two-finger zoom.
+import { OFF_ALPHA } from "./blocks/standing.ts";
 import { browsersKey } from "../chrome/browserKeys.ts";
 import { type Application, Container, Graphics, Sprite } from "pixi.js";
 import { playSound } from "../audio.ts";
 import { onPinch } from "../touch.ts";
 import { centre, fingerPx, navBarRight, onLayout, oneHand, pageButtons, screenSize, toGame, touchScale } from "./screen.ts";
 import { whileWaiting } from "./loadingNote.ts";
+import { warm, wantsWarming } from "./warm.ts";
 import { fast } from "../speed.ts";
 import { extra } from "../settings.ts";
 import { DefButton, blankButtonNow, preloadBlankButton } from "./kit.ts";
@@ -86,6 +88,59 @@ export class Modals {
     return this.stack.length > 0;
   }
 
+  /** The window on top of every stack, the one that takes the keys (a controller's focus steps between its buttons). */
+  static topWindow(): Container | null {
+    let best: Modals | null = null;
+    for (const m of Modals.all) if (m.open && !m.root.destroyed && (!best || m.root.zIndex > best.root.zIndex)) best = m;
+    // (A screen shown as a window keeps windows of its own inside it, the hero screen's split window: the inner one is on top.)
+    const inside = (c: Container | null, win: Container) => {
+      for (; c; c = c.parent) if (c === win) return true;
+      return false;
+    };
+    for (let guard = 0; best && guard < 8; guard++) {
+      const win = best.stack[best.stack.length - 1].win;
+      const inner = [...Modals.all].find((m) => m !== best && m.open && !m.root.destroyed && inside(m.root, win));
+      if (!inner) break;
+      best = inner;
+    }
+    return best ? best.stack[best.stack.length - 1].win : null;
+  }
+
+  /** A window on its way (its art and texts loading): `opening` holds the screen's taps till it shows. */
+  private preparing = false;
+
+  /**
+   * Opens a window from a tap on the screen: until the window is up (or `task` ends without one), taps on the screen
+   * behind are held, and another tap that would open a window is ignored. Without this, a window slow to load
+   * opened twice from a second tap, the second one stale (2026-11-05: two Dragon Cliffs windows from two
+   * taps, the second's Recruit refused "not that many available").
+   */
+  async opening<T>(task: () => Promise<T>): Promise<T | undefined> {
+    if (this.preparing) return undefined;
+    this.preparing = true;
+    const before = this.stack.length;
+    const hold = new Graphics().rect(-screenSize.ox - 1000, -screenSize.oy - 1000, screenSize.w + 2000, screenSize.h + 2000).fill({ color: 0x000000, alpha: 0.001 });
+    hold.eventMode = "static";
+    hold.label = "window opening";
+    this.root.addChild(hold);
+    const done = () => {
+      if (!this.preparing) return;
+      this.preparing = false;
+      this.changed.delete(shown);
+      clearTimeout(timer);
+      if (!hold.destroyed) hold.destroy();
+    };
+    const shown = () => this.stack.length > before && done();
+    this.changed.add(shown);
+    // (Never longer than this: a window that never comes doesn't leave the screen dead.)
+    const timer = setTimeout(done, 5000);
+    try {
+      return await task();
+    } finally {
+      done();
+    }
+  }
+
   /** The top window's buttons come again in the thumb's third (one-handed: handRail), over what the screen has there. */
   get railed(): boolean {
     return !!this.stack[this.stack.length - 1]?.railed;
@@ -106,6 +161,29 @@ export class Modals {
       }
     }
     for (const fn of [...this.changed]) fn();
+  }
+
+  /**
+   * What `open` opens takes the place of the windows up now: they stay until the new one shows (its pictures in),
+   * then go as Escape takes them down, so the screen behind is never seen between the two (a controller's L1 / R1
+   * paging through a town's buildings). With none up, `open` is all that happened.
+   */
+  swap(open: () => void) {
+    const old = [...this.stack];
+    open();
+    if (!old.length) return;
+    // (Not for long: a new one slow to load, its pictures still coming, and the old go after a second, so the press
+    // is seen to have done something, the owner 2026-11-21: "I pressed 10 seconds ago and it still didn't switch".)
+    const until = performance.now() + 1000;
+    const check = () => {
+      if (this.root.destroyed) return;
+      const fresh = this.stack.find((e) => !old.includes(e));
+      // (A window's own body, after the layer's catch of taps beside it, is hidden while its buttons load: show().)
+      const up = fresh && !fresh.win.destroyed && fresh.win.children.every((c) => c.visible);
+      if (!up && performance.now() < until) return void requestAnimationFrame(check);
+      for (const e of old.reverse()) if (this.stack.includes(e)) e.onKey?.("Escape");
+    };
+    check();
   }
 
   /** Takes every window down without answering it (a replay: the game's own choices come from the clip). */
@@ -134,10 +212,13 @@ export class Modals {
     layer.label = "dialog window";
     layer.addChild(blocker, win);
     // Not shown until its buttons' pictures are in: a window never comes up without its OK.
+    // Nor before its pictures are on the graphics card, sent a few a frame (ui/warm.ts): a window of many came up in
+    // one frame that took most of a second on a slow device, the cursor frozen meanwhile.
     const waiting = buttonsLoading(win);
-    if (waiting.length) {
+    if (waiting.length || wantsWarming(this.app, win)) {
       win.visible = false;
-      void whileWaiting(Promise.race([Promise.all(waiting), new Promise((r) => setTimeout(r, 3000))])).then(() => !win.destroyed && (win.visible = true));
+      const ready = Promise.all(waiting).then(() => (win.destroyed ? undefined : warm(this.app, win)));
+      void whileWaiting(Promise.race([ready, new Promise((r) => setTimeout(r, 3000))])).then(() => !win.destroyed && (win.visible = true));
     }
     const b = win.getLocalBounds();
     const entry: { win: Container; onKey?: (key: string) => boolean; typed?: boolean; railed?: boolean } = { win: layer, onKey: opts.onKey, typed: opts.typed };
@@ -254,7 +335,7 @@ export class Modals {
       pic.position.set(Math.round((grid.w - pic.width) / 2), Math.round((grid.h - pic.height) / 2));
       btn.addChild(pic);
       const off = t instanceof DefButton && t.disabled;
-      if (off) btn.alpha = 0.5;
+      if (off) btn.alpha = OFF_ALPHA;
       btn.label = t instanceof DefButton ? `button: ${t.describe()} (thumb's side)` : `button: ${t.label?.replace(/^\w+: /, "") || "choice"} (thumb's side)`;
       const cell = grid.at(i);
       btn.position.set(cell.x - screenSize.ox, cell.y - screenSize.oy);

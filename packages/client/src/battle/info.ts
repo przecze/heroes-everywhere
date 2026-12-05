@@ -109,8 +109,24 @@ export class BattleInfo {
     this.v.root.addChild(box);
   }
 
+  /**
+   * The pointer over a commanding hero (null: off): the hero's numbers beside it while it stays there, as HotA shows
+   * them (2026-11-17: "hovering the enemy hero should show his statistics"); the held right button's is the same.
+   */
+  overHero(side: Side | null) {
+    if (side === this.heroOver) return;
+    const was = this.heroOver;
+    this.heroOver = side;
+    if (side !== null) void this.showHeroInfo(side).then(() => (this.heroOver === side ? (this.hovered = this.popup) : undefined));
+    else if (was !== null && this.popup && this.popup === this.hovered) this.hideInfo();
+  }
+  private heroOver: Side | null = null;
+  private hovered: Container | null = null;
+  /** When a window on screen was last taken off (a click that closes one doesn't open the next). */
+  closedAt = -1e9;
   hideInfo() {
     this.infoAsked++;
+    if (this.popup) this.closedAt = performance.now();
     this.popup?.destroy({ children: true });
     this.popup = null;
   }

@@ -6,23 +6,23 @@
 import type { H3Map, HotaScripts, MapEvent, MapObject, MapTile, ObjectTemplate } from "@heroes/formats";
 import { SPELL } from "../spells.ts";
 import { TOWNS } from "../townData.ts";
-import { type CaseKind } from "./cases.ts";
-import { type GameData } from "./create.ts";
-import { type TerrainLook } from "./rmg.ts";
+import type { CaseKind } from "./cases.ts";
+import type { GameData } from "./create.ts";
+import { terrainView } from "./terrainTiles.ts";
 import { ARTIFACT_INFO } from "../artifactData.ts";
 import { BANKS } from "../bankData.ts";
 import { SPECIALTIES } from "../specialtyData.ts";
 import { HERO_INFO } from "../heroData.ts";
 import { COMBOS, MACHINE_SLOT, SLOT, SPELLBOOK_ARTIFACT, equipArtifact, initEquipment, lastPartOf } from "./artifacts.ts";
 import { grow, levelUp } from "./starts.ts";
-import { heroStartingSpells, makeHero, startingSkills } from "./create.ts";
+import { heroStartingSpells, makeHero, startingSkills } from "./heroFactory.ts";
 import { dwellingOf } from "./rules.ts";
 import { comesFree, missingBuildings, needsShipyard } from "./town.ts";
 import { maxMana } from "./magic.ts";
 import { maxMovement } from "./movement.ts";
 import { type AdvObject, type AdventureState, type Hero, Obj } from "./types.ts";
 import { Terrain, type World, heroSight, maskTiles, reveal } from "./world.ts";
-import { SPECIAL } from "./townSpecials.ts";
+import { SPECIAL } from "./buildings.ts";
 
 export interface SceneSpec {
   kind: CaseKind;
@@ -353,11 +353,10 @@ const SPELL_TARGET: Record<number, number> = { [SPELL.DESTROY_UNDEAD]: 56, [SPEL
 const SKILL_SCENE: Record<number, string> = { 0: "pathfinding", 2: "map", 3: "map", 4: "diplomacy", 5: "navigation", 7: "wisdom", 8: "map", 13: "map", 18: "map", 24: "map" };
 
 /** The scene's map: grass, the town top left, the thing above the hero, the rival walled in. */
-export function generateScene(data: GameData, c: SceneSpec, look?: TerrainLook): H3Map {
+export function generateScene(data: GameData, c: SceneSpec): H3Map {
   const lay = layoutOf(data, c);
   // (A reveal scene: a bigger map, everything shifted; the layout below is drawn in the plain scene's coordinates.)
   const { size: n, dx: ox, dy: oy } = sceneFrame(c);
-  const idx = (x: number, y: number) => y * n + x;
   const levels = lay.underground ? 2 : 1;
   const tiles: MapTile[] = Array.from({ length: n * n * levels }, (_, i) => {
     const x = (i % n) - ox;
@@ -371,16 +370,9 @@ export function generateScene(data: GameData, c: SceneSpec, look?: TerrainLook):
     const sand = lay.sand && x >= 6 && x <= 11 && y >= 7 && y <= 13;
     return { terrain: rock ? Terrain.ROCK : water ? Terrain.WATER : swamp ? Terrain.SWAMP : sand ? Terrain.SAND : Terrain.GRASS, view: 0, river: 0, riverDir: 0, road: 0, roadDir: 0, flags: 0 };
   });
-  for (let i = 0; i < n * n; i++) {
-    const around: number[] = [];
-    for (let dy = -1; dy <= 1; dy++)
-      for (let dx = -1; dx <= 1; dx++) {
-        if (!dx && !dy) continue;
-        const x = (i % n) + dx;
-        const y = Math.floor(i / n) + dy;
-        around.push(x >= 0 && y >= 0 && x < n && y < n ? tiles[idx(x, y)].terrain : tiles[i].terrain);
-      }
-    const v = look?.view(tiles[i].terrain, around, ((i * 7919) % 100) / 100) ?? { view: 0, flags: 0 };
+  const grid = { size: n, terrain: (i: number) => tiles[i].terrain };
+  for (let i = 0; i < tiles.length; i++) {
+    const v = terrainView(grid, i % n, Math.floor(i / n) % n, Math.floor(i / (n * n)), (lo, hi) => lo + ((i * 7919) % (hi - lo + 1)));
     tiles[i].view = v.view;
     tiles[i].flags = (tiles[i].flags & ~3) | v.flags;
   }

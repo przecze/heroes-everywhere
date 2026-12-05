@@ -8,7 +8,8 @@ import { cut } from "../ui/blocks/windowParts.ts";
 import { creaturePortrait, loadDef } from "../assets.ts";
 import { tr, said, type Text, fmt, fallback } from "../i18n/index.ts";
 import { WHITE, formatMetric } from "../text.ts";
-import { label, loadImagePlayer } from "../ui/kit.ts";
+import { label } from "../ui/kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { gameTexts } from "../ui/highScores.ts";
 
 /** Its size (76 wide; CCRPOP's lower part ends 323 down). */

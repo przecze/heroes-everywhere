@@ -27,7 +27,8 @@ import {
   universityOffer,
 } from "@heroes/core";
 import { hillFortWindow, transformerWindow, universityWindow } from "../ui/markets.ts";
-import { marketWindow, tavernWindow } from "../town/windows.ts";
+import { marketWindow } from "../town/marketWindow.ts";
+import { tavernWindow } from "../town/tavernWindow.ts";
 import { blackMarketWindow, freelancerWindow, junkmanWindow } from "../ui/tradeObjects.ts";
 import { thievesGuildWindow } from "../ui/thievesGuild.ts";
 import { altarWindow } from "../ui/altar.ts";

@@ -2,27 +2,31 @@
 // arrows to the other towns, the creatures to recruit, the two armies with the trade, swap and split buttons, every
 // one of the town's buttons, the resources and Leave by the thumb; upright one column, sideways a column at the
 // thumb's side and a band under the picture.
+import { TRIM } from "../ui/blocks/palette.ts";
+import { OFF_ALPHA, OFF_TINT } from "../ui/blocks/standing.ts";
 import { playSound } from "../audio.ts";
-import { B, MACHINE_CREATURE, TOWNS, dateParts, blacksmithMachine, buildingName, dailyIncome, dwellingId, fortLevel, garrisonHero, hallLevel, levelCount, townFeature, townLevelCreature, townService, upperArmy, visitingHero, weeklyGrowth, type AdvObject, type CreatureStats } from "@heroes/core";
+import { B, MACHINE_CREATURE, TOWNS, dateParts, blacksmithMachine, buildingName, dailyIncome, dwellingId, fortLevel, garrisonHero, hallLevel, swapGarrisonRefusal, levelCount, townFeature, townLevelCreature, townService, upperArmy, visitingHero, weeklyGrowth, type AdvObject, type CreatureStats } from "@heroes/core";
 import { Container, Graphics, Sprite, type Texture, TilingSprite } from "pixi.js";
 import { creaturePortrait, loadDef, loadDefPlayer, loadImage } from "../assets.ts";
-import { en, tr, said, fmt, type Text } from "../i18n/index.ts";
+import { en, tr, said, reason, fmt, type Text } from "../i18n/index.ts";
 import { WHITE, YELLOW } from "../text.ts";
-import { DefButton, label } from "../ui/kit.ts";
+import { DefButton, FingerArea, label } from "../ui/kit.ts";
 import { scrollList } from "../ui/mobilePage.ts";
 import { DAY_CELL_W, GOLD, ResourceBar, compactAmount, treasuryPanel } from "../ui/blocks/resourceBar.ts";
 import { placePopup } from "../ui/blocks/popupPlace.ts";
 import { StackGrid } from "../ui/blocks/stackGrid.ts";
 import { advOrnate, advPlate, advRim } from "../ui/blocks/advFrame.ts";
 import { TOWNSCRN, partTexture, tiledPart, townPanel, townRimOver, townRimParts } from "../ui/blocks/windowParts.ts";
-import { colourWindow, leatherWindow } from "../ui/blocks/phoneWindow.ts";
+import { colourWindow, leatherWindow } from "../ui/blocks/phoneFrames.ts";
 import { creatureHold } from "../ui/stackWindow.ts";
 import { cutoutTop, oneHand, screenSize } from "../ui/screen.ts";
 import { heroSlot } from "./heroSlot.ts";
 import { quickStrip } from "../ui/quickStack.ts";
-import { ARMIES_SIDE_H, ARMIES_SIDE_W, ARMIES_UP_W, UP_ROSTER_H, phoneLayout } from "./phoneLayout.ts";
+import { ARMIES_SIDE_H, ARMIES_SIDE_W, ARMIES_UP_W, UP_LINE, UP_ROSTER_H, phoneLayout } from "./phoneLayout.ts";
 import type { TownScreen } from "./screen.ts";
-import { buildingClicked, buildingInfo, massRecruit, townServices } from "./windows.ts";
+import { buildingClicked, buildingInfo, townServices } from "./windows.ts";
+import { massRecruit } from "./recruiting.ts";
+import { fortPicture } from "./townParts.ts";
 import { townName } from "../i18n/towns.ts";
 
 export class TownFrame {
@@ -98,7 +102,8 @@ export class TownFrame {
     const hall = B.VILLAGE_HALL + Math.max(0, hallLevel(t.built));
     const actions: Action[] = [
       { title: en("Build"), info: hall, on: true, fn: go(hall), wide: true },
-      { title: en("Recruit all"), info: B.FORT + Math.max(0, fort - 1), on: fort > 0, why: needs(B.FORT), fn: () => void massRecruit(town.ctx()), wide: true },
+      // (No Fort: still Recruit all, on the original's no-Fort picture; The owner 2026-11-16, the phone layout of the panel's fort.)
+      { title: en("Recruit all"), info: B.FORT + Math.max(0, fort - 1), on: true, fn: () => void massRecruit(town.ctx()), wide: true },
       { title: en("Mage Guild"), info: B.MAGE_GUILD_1, on: has(B.MAGE_GUILD_1), why: needs(B.MAGE_GUILD_1), fn: go(B.MAGE_GUILD_1) },
       { title: en("Tavern"), info: B.TAVERN, on: has(B.TAVERN), why: needs(B.TAVERN), fn: go(B.TAVERN) },
       { title: en("Market"), id: B.MARKETPLACE, on: has(B.MARKETPLACE), why: needs(B.MARKETPLACE), fn: go(B.MARKETPLACE) },
@@ -158,8 +163,7 @@ export class TownFrame {
     // With the week's day as the bar's own date cell, its seven pips (2026-10-31 06:56: the big day squares were
     // uglier; "old style", as by the map's End turn); a tap on it says the date in words.
     await dock.set(player, res, { show: [GOLD, ...(own >= 0 ? [own] : [])], narrow: true, format: (n, r) => compactAmount(n, r === GOLD), font: "medfont", date: "", dateW: DAY_CELL_W, day: dateParts(s.day)[2] });
-    dock.eventMode = "static";
-    dock.cursor = "pointer";
+    dock.takesTaps();
     dock.on("pointertap", (e) => {
       if (dock.cells.some(([r, x, cw]) => r === -1 && dock.toLocal(e.global).x >= x && dock.toLocal(e.global).x < x + cw)) return this.hint(tr("Month %1, Week %2, Day %3", ...dateParts(s.day)));
       town.phone.toggleTreasury();
@@ -186,14 +190,18 @@ export class TownFrame {
     if (L.upright) {
       // Upright, top to bottom: the town's name between the page's own buttons, the creatures, the armies, the picture
       // in the middle of the screen, the buttons, and at the foot the resources and Leave.
-      title.position.set(Math.round(400 - title.width / 2), Math.round((-screenSize.oy + cutoutTop() + L.top) / 2 - title.height / 2));
+      // (Beside the camera when the band has room, in the band's middle: the owner's note 2026-11-04 19:11.)
+      const by = L.beside;
+      if (by) title.scale.set(Math.min(title.scale.x, (title.scale.x * by.w) / title.width));
+      if (by) title.position.set(Math.round(by.x - screenSize.ox + (by.w - title.width) / 2), Math.round(-screenSize.oy + by.h / 2 - title.height / 2));
+      else title.position.set(Math.round(400 - title.width / 2), Math.round((-screenSize.oy + cutoutTop() + L.top) / 2 - title.height / 2));
       // The band behind the name and the page's own buttons in the owner's colour and the town panel's gold rim (the owner,
       // 2026-10-27 22:07 and 10-29 23:47: no black top; more of the player's colour and ornament, as the desktop's).
       const band = await townPanel(800, L.top + 4 + screenSize.oy, player, "colour");
       if (band) put(Object.assign(band, { x: 0, y: -screenSize.oy }));
       let y = L.top + 4;
       // The creatures: one row across. (With a stack picked, HotA's quick actions on it in their place: halves, evenly,
-      // one each, gather, upgrade all; the creatures back once it is put down. The owner's note 2026-10-30 07:22.)
+      // one each, gather; the creatures back once it is put down. The owner's note 2026-10-30 07:22.)
       const picked = town.army.selected;
       if (picked) {
         roster.destroy({ children: true });
@@ -272,7 +280,14 @@ export class TownFrame {
       roster.scale.set(rq);
       const rosterH = Math.ceil(roster.height);
       const FIL = 22;
-      const g = grid(cols, S, room - rosterH - 2 * G - FIL);
+      // As tall as all the rows fit in their room (never under a finger), so no row is cut under the creatures: a wider
+      // column made the tiles taller and the last row scrolled half-hidden (2026-11-05).
+      const gridRoom = room - rosterH - 2 * G - FIL;
+      const gRows = Math.ceil(actions.reduce((n, a) => n + (a.wide && cols > 2 ? 2 : 1), 0) / cols);
+      // (When not all fit at a finger's height, as many whole rows as fit show, the rest a scroll away.)
+      const shown = Math.max(1, Math.min(gRows, Math.floor((gridRoom + G) / (Math.ceil(44 / css) + G))));
+      const H = Math.floor(Math.max(Math.ceil(44 / css), Math.min(S, (gridRoom - (shown - 1) * G) / shown)));
+      const g = grid(cols, S, gridRoom, H);
       g.position.set(colX + P, colTop);
       put(g);
       await filigree(colX + P, Math.round(daysY - G - rosterH - FIL), inner);
@@ -306,7 +321,7 @@ export class TownFrame {
     const t = o.town!;
     const w = town.world!;
     const player = Math.max(0, o.owner);
-    const [hallDef, castle, guild, tavern, okay, split] = await Promise.all([
+    const [hallDef, , guild, tavern, okay, split] = await Promise.all([
       loadDef("itmtl.def").catch(() => null),
       loadDef("itmcl.def").catch(() => null),
       // (The adventure rail's square spellbook, in the player's colour as there: the owner, 2026-10-26.)
@@ -359,7 +374,9 @@ export class TownFrame {
           case "freelancers":
             return frame("tpmrkbu4.def", 0);
           case "transformer":
-            return creature(w.creatures.findIndex((c) => c?.name === "Skeleton"));
+            // (The Skeleton by its id, 56: its name is the player's language's, so a Polish game found none and the
+            // button stood empty; The owner, 2026-11-05 22:22 "add skeletornia button".)
+            return creature(56);
           case "altar":
             return frame("pskil42.def", 4);
           case "runes":
@@ -374,7 +391,7 @@ export class TownFrame {
           return sprite(hallDef?.get(0)?.[Math.max(0, hallLevel(t.built))]?.texture);
         case "Recruit all":
           // The fort's own picture, its level's (2026-10-26: "castle icon, not a random unit").
-          return sprite(castle?.get(0)?.[Math.max(0, fortLevel(t.built) - 1)]?.texture);
+          return fortPicture(t.built);
         case "Mage Guild":
           return sprite(guild?.get(0)?.[0]?.texture);
         case "Market":
@@ -398,7 +415,7 @@ export class TownFrame {
   }
 
   /** A square (or `w` wide) button round a picture, a recessed box in gold; greyed it says `why` on a tap. `w` 0: the picture's own size. */
-  private actionTile(art: Container, title: string, w: number, h: number, on: boolean, fn: () => void, why?: Text): Container {
+  private actionTile(art: Container, title: string, w: number, h: number, on: boolean, fn: () => void, why?: Text, most = 2.5): Container {
     const c = new Container();
     c.label = `button: ${title}`;
     const b = art.getLocalBounds();
@@ -410,19 +427,19 @@ export class TownFrame {
     const boxed = small ? !!this.slotTex && !this.slotTex.destroyed : !!this.tileBox && !this.tileBox.leather.destroyed;
     if (boxed && small) {
       const box = Object.assign(new Sprite(this.slotTex!), { width: bw, height: bh });
-      if (!on) box.tint = 0x707070;
+      if (!on) box.tint = OFF_TINT;
       c.addChild(box);
     } else if (boxed) {
       const { leather, rim } = this.tileBox!;
       const box = townRimOver(new TilingSprite({ texture: leather, width: bw, height: bh }), rim, bw, bh);
-      if (!on) for (const p of box.children as Sprite[]) p.tint = 0x707070;
+      if (!on) for (const p of box.children as Sprite[]) p.tint = OFF_TINT;
       c.addChild(box);
     } else if (this.plateTex && !this.plateTex.destroyed) {
       const plate = new TilingSprite({ texture: this.plateTex, width: bw, height: bh });
-      if (!on) plate.tint = 0x707070;
+      if (!on) plate.tint = OFF_TINT;
       c.addChild(plate);
     }
-    c.addChild(new Graphics().rect(0, 0, bw, bh).fill({ color: 0, alpha: this.plateTex || boxed ? 0.001 : 0.6 }).stroke(boxed ? { width: 0 } : { color: 0xc9a046, width: 2, alignment: 1 }));
+    c.addChild(new Graphics().rect(0, 0, bw, bh).fill({ color: 0, alpha: this.plateTex || boxed ? 0.001 : 0.6 }).stroke(boxed ? { width: 0 } : { color: TRIM, width: 2, alignment: 1 }));
     // Raised as the rail's buttons: light along the top and left, shade along the bottom and right; pressed, the other way.
     const bevel = new Graphics();
     // (A thin edge, as the rail's: a thick one read as a pink frame on the big tiles.)
@@ -440,15 +457,18 @@ export class TownFrame {
     // (The box has its own bevel; pressed, it gets the drawn one.)
     if (boxed) bevel.alpha = 0;
     c.addChild(bevel);
-    // (Not past 2.5x: a 32-pixel picture blown up any more is a blur; the plate shows round it.)
-    const k = Math.min(2.5, (bw - 6) / Math.max(1, b.width), (bh - 6) / Math.max(1, b.height));
+    // (Not past 2.5x: a 32-pixel picture blown up any more is a blur; the plate shows round it. `most`: less for a
+    // picture drawn for a smaller place still, as the trade's map cursor.)
+    const k = Math.min(most, (bw - 6) / Math.max(1, b.width), (bh - 6) / Math.max(1, b.height));
     art.scale.set(k);
     art.position.set(Math.round((bw - b.width * k) / 2 - b.x * k), Math.round((bh - b.height * k) / 2 - b.y * k));
     art.eventMode = "none";
-    if (!on) art.alpha = 0.3;
+    if (!on) art.alpha = OFF_ALPHA;
     c.addChild(art);
     c.eventMode = "static";
     c.cursor = "pointer";
+    // (A finger's reach, however small the tile is drawn: the armies' trade, swap and split are 27 CSS px on a phone.)
+    c.hitArea = new FingerArea(c, bw, bh);
     const at = { x: art.x, y: art.y };
     const press = (down: boolean) => {
       if (!on) return;
@@ -478,7 +498,7 @@ export class TownFrame {
     const t = label(text, "medfont", WHITE, "center", 360);
     const k = Math.max(1.25, 16 / (16 * screenSize.css));
     t.scale.set(k);
-    box.addChild(new Graphics().roundRect(-10, -6, t.width + 20, t.height + 12, 4).fill({ color: 0, alpha: 0.85 }).stroke({ color: 0xc9a046, width: 2 }), t);
+    box.addChild(new Graphics().roundRect(-10, -6, t.width + 20, t.height + 12, 4).fill({ color: 0, alpha: 0.85 }).stroke({ color: TRIM, width: 2 }), t);
     box.position.set(Math.round(400 - t.width / 2), Math.round(300 - t.height / 2));
     box.eventMode = "none";
     town.root.addChild(box);
@@ -549,7 +569,7 @@ export class TownFrame {
           .rect(IN, IN, bw, bh)
           .stroke({ color: 0x000000, width: 3, alpha: 0.6 })
           .rect(IN, IN, bw, bh)
-          .stroke({ color: here ? 0xc9a046 : 0x6b5a2e, width: 2 }),
+          .stroke({ color: here ? TRIM : 0x6b5a2e, width: 2 }),
       );
       const tex = await creaturePortrait(cr, "small");
       if (tex) cl.addChild(Object.assign(new Sprite(tex), { x: Math.round((RC - 40) / 2), y: IN + 2, width: 40, height: 40, alpha: here ? 1 : 0.35 }));
@@ -566,6 +586,8 @@ export class TownFrame {
       if (here) {
         cl.eventMode = "static";
         cl.cursor = "pointer";
+        // (A finger's reach: a cell is 43 CSS px wide on an upright phone.)
+        cl.hitArea = new FingerArea(cl, RC, RH);
         cl.on("pointertap", (e) => e.button !== 2 && fn());
         // Pressed: the box sinks a little, with the original's click (2026-10-31: "make buttons click").
         const sink = (down: boolean) => cl.pivot.set(down ? -2 : 0, down ? -2 : 0);
@@ -633,14 +655,19 @@ export class TownFrame {
       return a;
     };
     const both = !!keep && !!visitor && !!town.onExchange;
-    const B_ = upright ? 32 : 42;
-    // Trade: the adventure map's cursor for meeting a hero (two arrows); swap: up and down.
-    const trade = this.actionTile(art(cursor), en("Trade"), B_, B_, both, () => keep && visitor && town.onExchange?.(keep.id, visitor.id, town.modals), tr("Both places need a hero."));
-    const wideB = upright ? 56 : B_;
-    const swap = this.actionTile(upDown(upArrow, downArrow), en("Swap"), wideB, B_, !!keep || !!visitor, () => town.send({ type: "swapGarrison", town: o.id }), tr("Both places need a hero."));
-    const split = this.actionTile(art(splitArt), en("Split"), wideB, B_, !!town.army.selected, async () => void ((await town.army.splitSelected()) ? redraw() : this.hint(tr("Pick a stack of two or more first."))), tr("Pick a stack of two or more first."));
+    // A thumb's target each (44 CSS pixels and more; 2026-11-05, they were 27): upright as tall as a hero's line,
+    // sideways a stack's place.
+    const [B_, BH] = upright ? [UP_LINE, UP_LINE] : [60, 64];
+    // Trade: the adventure map's cursor for meeting a hero (two arrows), at 1.5x: at 2.5x the cursor's few pixels were
+    // blocks (2026-11-11 21:31: "can be smaller, it's pixelish at this scale"); swap: up and down.
+    const trade = this.actionTile(art(cursor), en("Trade"), B_, BH, both, () => keep && visitor && town.onExchange?.(keep.id, visitor.id, town.modals), tr("Both places need a hero."), 1.5);
+    const wideB = upright ? 76 : B_;
+    // (Greyed with its reason where the rules would refuse: the garrison's troops not fitting in the hero's army.)
+    const noSwap = (keep || visitor) && town.state && town.world ? swapGarrisonRefusal(town.state, town.world, o) : undefined;
+    const swap = this.actionTile(upDown(upArrow, downArrow), en("Swap"), wideB, BH, (!!keep || !!visitor) && !noSwap, () => town.send({ type: "swapGarrison", town: o.id }), noSwap ? (reason(noSwap) ?? said(noSwap)) : tr("Both places need a hero."));
+    const split = this.actionTile(art(splitArt), en("Split"), wideB, BH, !!town.army.selected, async () => void ((await town.army.splitSelected()) ? redraw() : this.hint(tr("Pick a stack of two or more first."))), tr("Pick a stack of two or more first."));
     split.label = "button: Split";
-    const gold = 0xc9a046;
+    const gold = TRIM;
     if (upright) {
       const thumbLeft = oneHand() === "left";
       /** Buttons side by side, 8 apart, against the left edge or the right one (at `w`). */
@@ -657,17 +684,18 @@ export class TownFrame {
       const RW = 7 * 62 - 4;
       const names = [garrisonHero(s, o)?.name, visitor?.name];
       const line = (slot: Container, y: number, i: number) => {
-        slot.position.set(thumbLeft ? RW - 48 : 0, y);
+        const pw = slot.width;
+        slot.position.set(thumbLeft ? RW - pw : 0, y);
         c.addChild(slot);
         const n = names[i];
         if (n) {
           const t = label(said(n) ?? tr("Hero"), "medfont", YELLOW);
           t.label = `hero name: ${n}`;
-          t.position.set(thumbLeft ? RW - 48 - 8 - t.width : 56, y + Math.round((32 - t.height) / 2));
+          t.position.set(thumbLeft ? RW - pw - 8 - t.width : pw + 8, y + Math.round((UP_LINE - t.height) / 2));
           c.addChild(t);
         }
       };
-      const y1 = 32 + 6;
+      const y1 = UP_LINE + 6;
       const y2 = y1 + 64 + 6;
       const y3 = y2 + 64 + 6;
       grids[0].position.set(0, y1);
@@ -682,14 +710,16 @@ export class TownFrame {
       rowAt([split], RW, y3, thumbLeft);
       c.addChild(...top, split);
     } else {
-      // Each hero at the head of its row; between the heroes and the stacks trade, swap and split, one over another.
+      // Each hero at the head of its row; between the heroes and the stacks trade (by the garrison's row) and swap (by
+      // the visitor's), a place's size each; split at the rows' end, between them, as the original's right of its armies.
+      const gx = 58 + 2 + 60 + 2;
       up.position.set(0, 0);
       down.position.set(0, 64 + 6);
-      trade.position.set(58 + 4, 0);
-      swap.position.set(58 + 4, B_ + 4);
-      split.position.set(58 + 4, 2 * (B_ + 4));
-      grids[0].position.set(58 + 4 + 44 + 4, 0);
-      grids[1].position.set(58 + 4 + 44 + 4, 64 + 6);
+      trade.position.set(58 + 2, 0);
+      swap.position.set(58 + 2, 64 + 6);
+      split.position.set(gx + 7 * 62 - 2, Math.round((2 * 64 + 6 - BH) / 2));
+      grids[0].position.set(gx, 0);
+      grids[1].position.set(gx, 64 + 6);
       c.addChild(...grids, up, down, trade, swap, split);
     }
     // (On the panel's colour, the places leather in gold: the desktop's town panel; The owner, 2026-11-01.)

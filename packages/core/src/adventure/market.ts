@@ -1,6 +1,6 @@
 // Marketplace trading, with the rates from heroes.thelazy.net/index.php/Marketplace.
 import { extraMarkets } from "./townSpecials.ts";
-import { B } from "./town.ts";
+import { B } from "./buildings.ts";
 import type { AdventureState } from "./types.ts";
 import { Refusal } from "../refusal.ts";
 

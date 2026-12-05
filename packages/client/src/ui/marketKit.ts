@@ -1,6 +1,7 @@
 // The pieces the original market windows share (VCMI's client/widgets/markets: TradePanels, CMarketBase,
 // CMarketSlider; client/widgets/Slider.cpp): the 3 x 3 panels of trade slots, the showcase slot under
 // a panel, and texts centred on a point as VCMI's CLabel / CTextBox place them.
+import { PICKED } from "./blocks/palette.ts";
 import { Container, Graphics, Sprite } from "pixi.js";
 import type { FrameTexture } from "../assets.ts";
 import type { FontName, GameText } from "../text.ts";
@@ -33,7 +34,7 @@ export const resourceSlot = (r: number): [number, number] => RESOURCE_SLOTS[r ==
 
 /** The yellow frame round a picked slot (VCMI's SelectableSlot, 2 px). */
 export function selectionFrame(w: number, h: number): Graphics {
-  return new Graphics().rect(1, 1, w - 2, h - 2).stroke({ color: 0xffff00, width: 2 });
+  return new Graphics().rect(1, 1, w - 2, h - 2).stroke({ color: PICKED, width: 2 });
 }
 
 export interface ResourcePanelOptions {

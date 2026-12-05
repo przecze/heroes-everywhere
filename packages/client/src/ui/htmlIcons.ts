@@ -28,7 +28,7 @@ const ART: Record<string, string> = {
   wiki: "iam007.def", // the spellbook (the adventure map's Cast Spell): the book of everything in the game
 };
 /** Standing in without the art, and the whole face of the symbols the original has no button for (a plain gold glyph on its brown). */
-const GLYPH: Record<string, string> = { ok: "✓", begin: "▶", cancel: "✕", prev: "‹", next: "›", sleft: "‹", sright: "›", swap: "⟳", give: "🤝", up: "▲", down: "▼", never: "✕",  pin: "📌", copy: "📋", mic: "🎤", play: "▶", pause: "❚❚", bell: "🔔", eye: "👁", save: "💾", undo: "↶", pencil: "✎", mail: "✉", sysopt: "⚙", layout: "⟲", sound: "♪", full: "⛶", chat: "💬", notes: "📜", help: "?", about: "ℹ", gear: "⚙", review: "✉", admin: "⚑", lang: "EN", catalog: "▦", wiki: "📖", home: "⌂", map: "🗺", battle: "⚔", campaign: "📜", branch: "⎇", ledger: "$", dev: "⚒", turn: "⟳", device: "📱" };
+const GLYPH: Record<string, string> = { ok: "✓", begin: "▶", cancel: "✕", prev: "‹", next: "›", sleft: "‹", sright: "›", swap: "⟳", give: "🤝", up: "▲", down: "▼", never: "✕",  pin: "📌", copy: "📋", mic: "🎤", play: "▶", pause: "❚❚", bell: "🔔", eye: "👁", save: "💾", undo: "↶", pencil: "✎", mail: "✉", sysopt: "⚙", layout: "⟲", sound: "♪", full: "⛶", chat: "💬", notes: "📜", help: "?", about: "ℹ", gear: "⚙", review: "✉", admin: "⚑", lang: "EN", catalog: "▦", wiki: "📖", home: "⌂", map: "🗺", battle: "⚔", campaign: "📜", branch: "⎇", ledger: "$", dev: "⚒", turn: "⟳", device: "📱", pad: "🎮" };
 
 /** A button DEF's faces, as the original orders them: up, pressed, greyed, highlighted (hover); the last two only where the DEF has them. */
 const faces = new Map<string, Promise<{ up: string; down: string; off?: string; hover?: string; w: number; h: number } | null>>();

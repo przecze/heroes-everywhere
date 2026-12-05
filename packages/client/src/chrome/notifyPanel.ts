@@ -69,11 +69,14 @@ async function emailSection(box: HTMLElement) {
   const show = (st: EmailState | null, note = "") => {
     if (!panel?.box.contains(box)) return;
     box.querySelector("[data-email]")?.remove();
+    // Not offered at all until the server can really send mail (2026-11-04: "don't advertise email notifs until
+    // we figure them out"): a player typed an address and nothing ever came.
+    if (!st?.configured) return;
     const sec = document.createElement("div");
     sec.dataset.email = "";
     const line = !st ? tr("The server can't be reached.") : !st.configured ? tr("Email isn't set up on the server yet.") : st.address ? (st.confirmed ? tr("Digests go to this address (at most one every 15 minutes). Chat is never mailed.") : tr("Open the link we mailed to confirm this address.")) : tr("Push can be unreliable on Android: add an email address to get the same news as a digest.");
     sec.innerHTML = `<div class="row"><span>${tr("Email")}</span></div>
-      <div class="row"><input type="email" data-addr inputmode="email" autocomplete="email" placeholder="you@example.com" value="${(st?.address ?? "").replace(/[&<>"]/g, "")}" style="flex:1;min-width:0;font:inherit;font-size:16px;padding:8px"></div>
+      <div class="row"><input type="email" data-addr inputmode="email" autocomplete="email" placeholder="you@example.com" value="${(st?.address ?? "").replace(/[&<>"]/g, "")}" class="notifyAddr"></div>
       <div class="row buttons"><button data-save data-ico="ok">${tr("Save")}</button>${st?.confirmed ? `<button data-mailtest data-ico="mail">${tr("Send test")}</button>` : ""}${st?.address ? `<button data-remove data-ico="remove">${tr("Remove email")}</button>` : ""}</div>
       <div class="row hint" data-emailnote>${note || line}</div>`;
     box.appendChild(sec);

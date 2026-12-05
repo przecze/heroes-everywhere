@@ -3,6 +3,7 @@
 // pile, a mine, a rival hero, a town and going home. Each was set against the others and tuned in the
 // simulations (sim/duel.ts, the strategic bench); change one, and run both. The fuller story of each
 // is in the comment where it is used.
+import type { AdvObject } from "./types.ts";
 
 /** @wiki player/normal Rough gold value of each resource (wood, mercury, ore, sulfur, crystal, gems, gold). */
 export const RESOURCE_VALUE = [250, 500, 250, 500, 500, 500, 1];
@@ -37,6 +38,9 @@ export const WORTH = {
   /** A boat when the island is explored and emptied. */
   boatWhenStuck: 3000,
 };
+/** What the Grail is worth digging up (its town building: 5000 gold a day, faster growth). */
+export const GRAIL_WORTH = WORTH.grail;
+
 
 /** A point of experience against troops (aiValue). */
 export const XP_VALUE = Number((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.AI_XP ?? 3);
@@ -47,3 +51,9 @@ export const UNBEATABLE = -1e9;
 
 /** A/B switches for the AI benches (sim/raceBench.ts, growth.ts): AI_HALLS=0, AI_SCOUT=0, AI_LOSS=, AI_MARGIN=, AI_SAVEDAYS=, AI_SAVEUP=1 play a rule the old way. */
 export const aiEnv = (k: string): string | undefined => (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[k];
+
+/**
+ * A creature bank as this player knows it: how it stands (its level and guards rolled, cleared or not) only once a hero
+ * of theirs has been there (o.scouted, the map's "(Visited)" mark); a bank another player emptied looks untouched.
+ */
+export const bankKnown = (o: AdvObject, player: number) => (o.scouted?.includes(player) ? o.bank : undefined);

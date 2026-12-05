@@ -1,6 +1,8 @@
 // The adventure map's page: builds the session (session.ts) and its parts, and wires them to the page:
 // the page bar, the HUD, the lobby, the town screen, feedback notes, the agent API and dev handles,
 // the layout switch. What each part does is in its own file (see session.ts).
+import { universityWindow } from "../ui/markets.ts";
+import type { UniversityOptions } from "../ui/universityModel.ts";
 import { creditsHost } from "../ui/about.ts";
 import { TOWNS, activeUnit, isSceneFile } from "@heroes/core";
 import type { ClientMessage } from "@heroes/server";
@@ -17,7 +19,8 @@ import { loadAdventureCursors } from "../cursors.ts";
 import { onBackAtBottom } from "../chrome/layers.ts";
 import { setGameOptions } from "../chrome/pageMenu.ts";
 import { PLAYED_AT, cloudLoad } from "../cloudSaves.ts";
-import { PENDING } from "../campaign/page.ts";
+import { onNetChange } from "../netState.ts";
+import { PENDING } from "../campaign/session.ts";
 import { loadingScreen, removeSplash } from "../ui/loadingScreen.ts";
 import { track as step } from "../ui/loadSteps.ts";
 import { setFeedbackMeta } from "../feedback/index.ts";
@@ -114,10 +117,15 @@ export async function startMapPage(app: Application, toolbar: HTMLElement, statu
         },
         town: () => s.town,
         state: () => s.state,
+        // (The game as the server has it, ahead of the drawn state while a window holds the map's updates.)
+        latest: () => s.inbox.latestState(),
         map: () => s.map,
         selected: () => s.selected,
         selectHero: (id: number) => s.selectHero(s.state?.heroes[id]),
         planned: () => s.walk.planned,
+        // (Probes of how others' walks are shown.)
+        walk: s.walk,
+        me: () => s.me(),
         battle: () => s.battle?.shownState ?? null,
         battleView: () => s.battle,
         app,
@@ -125,11 +133,15 @@ export async function startMapPage(app: Application, toolbar: HTMLElement, statu
         send: (m: ClientMessage) => s.send(m),
         market: s.panel.showMarket,
         modals,
+        // (tools/probes/university.ts: the window with skills in every standing.)
+        university: (o: UniversityOptions) => universityWindow(modals, s.me(), o),
         thingsAt: s.input.thingsAt,
         screenToTile: s.input.screenToTile,
         centerOn: s.centerOn,
         world: () => s.world,
         tileClicks: () => s.input.tileClicks,
+        // (Probes: the spell target picker without the book, as a cast from it would start it.)
+        aim: (a: typeof s.aiming) => (s.aiming = a),
       },
       __camera: camera,
     });
@@ -185,6 +197,7 @@ export async function startMapPage(app: Application, toolbar: HTMLElement, statu
         const answer = await dialog(modals, fmt`${text ? fmt`${said(text)}\n\n` : said("")}${tr("Watch what the others did on the map?")}`, s.color(), { buttons: YES_NO });
         if (answer === "yes") await s.replays.watchAway();
       }),
+    ask: async (text) => (await dialog(s.battle?.modals ?? modals, said(text), s.color(), { buttons: YES_NO })) === "yes",
     look: (seat, look) => {
       follow.look(seat, look);
       if (s.allies.followNow()) void s.allies.followLook();
@@ -238,7 +251,7 @@ export async function startMapPage(app: Application, toolbar: HTMLElement, statu
     const next: Hud = screenSize.touch ? new MobileHud(app) : new AdventureHud(app);
     // Its layers where the old one's were (under a town or battle drawn over the map).
     app.stage.children.slice(before).forEach((c, i) => app.stage.addChildAt(c, at + i));
-    for (const k of ["creatures", "moraleLuck", "army", "onButton", "onHero", "onTown", "onListInfo", "explainMoraleLuck", "offTurn", "income", "onInfoHero", "onMinimap", "onResize", "onFollow"] as const) (next as unknown as Record<string, unknown>)[k] = old[k];
+    for (const k of ["creatures", "moraleLuck", "wandering", "army", "onButton", "onHero", "onTown", "onListInfo", "explainMoraleLuck", "offTurn", "income", "onInfoHero", "onMinimap", "onResize", "onFollow"] as const) (next as unknown as Record<string, unknown>)[k] = old[k];
     next.mapLayer.addChild(view.root);
     next.visible = view.root.visible;
     old.dispose();
@@ -284,6 +297,7 @@ export async function startMapPage(app: Application, toolbar: HTMLElement, statu
   local.onMessage((msg, to, full) => {
     if (s.lobby.link) return;
     if (full) s.fullState = full;
+    inbox.note(msg, to);
     inbox.then(() => inbox.fromLocal(msg, to));
   });
 
@@ -316,17 +330,17 @@ export async function startMapPage(app: Application, toolbar: HTMLElement, statu
     mapsInfo: async () => (s.mapsInfo ??= await (s.mapsInfoLoad ??= fetchMapsInfo())),
     infoFor: s.infoFor,
     gameLine: s.gameLine,
-    open: (file, st) => s.start.open(file, st),
+    open: (file, st, playedAt) => s.start.open(file, st, undefined, undefined, playedAt),
     playedAt: (at) => (at === undefined ? Number(storage(PLAYED_AT) ?? 0) : (storage(PLAYED_AT, String(at)), at)),
     loaded: () => s.loaded(),
     // (The game link a turn notification opens: the page comes again with that room.)
     openRoom: (id) => (location.hash = `#map?room=${id}`),
     loadMap,
+    free: () => location.hash.startsWith("#map") && !s.battle && !modals.open && !s.town.open,
   });
-  // Back to this tab after playing elsewhere: the newer game is offered.
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && location.hash.startsWith("#map") && !s.battle && !modals.open && !s.town.open) void s.savedGames.offerElsewhere();
-  });
+  // Back to this tab after playing elsewhere (or its connection back): the newer game is offered, once the screen is free.
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && s.savedGames.lookAgain());
+  onNetChange((off) => !off && document.visibilityState === "visible" && s.savedGames.lookAgain());
 
   onBackAtBottom(s.panel.askLeave);
   // The page menu's "System Options" opens the game's own window, in front (in a battle, the combat options).

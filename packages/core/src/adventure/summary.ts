@@ -24,8 +24,18 @@ export interface GameSummary {
 }
 
 const TOWN = 98;
-const BATTLE = /victorious|defeated|lays siege|surrenders|flee|wins the game|out of the game/;
-const CLAIM = /claims|brings the Grail/;
+// The lines worth telling of a game (2026-11-20: "don't put mine claims here"; the load screen tells only fights
+// and town captures): a fight (won, lost, a siege, a surrender, a retreat), a town taken or the Grail brought, the game's
+// end. A mine flagged and a stack that ran away (no fight) are not; one rule for "Your games", the timeline's points and
+// their cards (client timeline/model.ts), also for summaries kept before it (filtered again when shown).
+const FIGHT = /is victorious|has been defeated|lays siege|surrenders|retreats/;
+const TOWN_TAKEN = /^(?!.* mine\.$).* claims |brings the Grail/;
+const END = /wins the game|is out of the game/;
+
+/** What kind of happening a log line of the rules tells, or null when it's not worth telling. */
+export function happening(line: string): "battle" | "town" | "end" | null {
+  return END.test(line) ? "end" : FIGHT.test(line) ? "battle" : TOWN_TAKEN.test(line) ? "town" : null;
+}
 /** How many lines of the log to look through, and how many events to keep. */
 const LOOK = 60;
 const KEEP = 4;
@@ -46,8 +56,8 @@ export function summarize(s: AdventureState, as = myColor(s)): GameSummary {
   const best = [...mine].sort((a, b) => b.level - a.level || b.experience - a.experience)[0];
   const events: GameEvent[] = [];
   for (const line of s.log.slice(-LOOK)) {
-    const kind = BATTLE.test(line) ? "battle" : CLAIM.test(line) ? "town" : null;
-    if (kind) events.push({ kind, text: line });
+    const kind = happening(line);
+    if (kind) events.push({ kind: kind === "town" ? "town" : "battle", text: line });
   }
   return {
     color,

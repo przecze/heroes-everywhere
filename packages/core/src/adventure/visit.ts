@@ -6,510 +6,416 @@ import { SPELL } from "../spells.ts";
 import { visitTownSpecials } from "./townSpecials.ts";
 import { type RewardCtx, grantReward, presetOf, visitRewardable } from "./rewardable.ts";
 import { randInt } from "../rng.ts";
-import { boatIfAtSea, customizeHero, heroArmy, heroesInUse, makeHero, randomHeroOf, startingKit, rollAggression } from "./create.ts";
+import { boatIfAtSea, customizeHero, heroArmy, heroesInUse, makeHero, randomHeroOf, startingKit, rollAggression } from "./heroFactory.ts";
 import { experienceForLevel } from "./experience.ts";
-import { boxReward, mapData, mapGarrisonArmy, randomArtifact, sawEmpty, visitObject } from "./objects.ts";
-import { type Quest, activeQuest, questComponents, questDone, questRewardComponents, questExpired, questPay, questRef, questReward, questStepDone, questText, seerName } from "./quests.ts";
-import { effectivePrimary, giveArtifact, giveScroll, hasBonus, randomArtifactPool, takeArtifact, wornArtifacts } from "./artifacts.ts";
+import { boxReward, mapData, mapGarrisonArmy, randomArtifact, visitObject } from "./objects.ts";
+import { effectivePrimary, giveArtifact, giveScroll, randomArtifactPool, takeArtifact, wornArtifacts } from "./artifacts.ts";
 import { learnFromGuild, maxMana, stockGuild } from "./magic.ts";
 import { SKILL_NAMES, skillLevel } from "../skills.ts";
 import { maxMovement } from "./movement.ts";
 import { type AdventureState, type AdvObject, type ArmySlot, type Component, type Hero, Obj, RESOURCE_NAMES, type TextRef } from "./types.ts";
-import { Terrain, heroSight, MONOLITH_ONE_WAY_ENTRANCE, MONOLITH_ONE_WAY_EXIT, MONOLITH_TWO_WAY, SUBTERRANEAN_GATE, type World, isRevealed, reveal, revealOwned, teleportExits, visitTile } from "./world.ts";
-import { catchUpLevels, fight, gainExperience, siege, startFight } from "./combat.ts";
-import { B, townInfo, garrisonHero } from "./town.ts";
-import { type AdventureEvent, ART_TIER, GRAIL_ARTIFACT, MAX_HEROES, PRIMARY_NAMES, PRIMARY_SHRINES, REFUGEE_CAMP, SHRINE_NAMES, SPECIAL_DWELLING, UPGRADE_OF, abandonedMine, addToArmy, allied, bankOf, dwellingGuards, dwellingOf, mapHeroesOf, rollRefugees, week } from "./rules.ts";
+import { Terrain, heroSight, MONOLITH_ONE_WAY_ENTRANCE, MONOLITH_ONE_WAY_EXIT, MONOLITH_TWO_WAY, SUBTERRANEAN_GATE, type World, isRevealed, reveal, revealFrom, revealOwned, teleportExits, visitTile } from "./world.ts";
+import { catchUpLevels, fight, gainExperience, gainSkill, siege, startFight } from "./combat.ts";
+import { garrisonHero } from "./town.ts";
+import { B, SPECIAL, hasSpecial, townInfo } from "./buildings.ts";
+import { offerCreatures } from "./offer.ts";
+import { type AdventureEvent, ART_TIER, GRAIL_ARTIFACT, MAX_HEROES, PRIMARY_NAMES, REFUGEE_CAMP, SPECIAL_DWELLING, UPGRADE_OF, abandonedMine, allied, bankOf, dwellingGuards, dwellingOf, fillEmptyPortals, mapHeroesOf, rollPortal, rollRefugees } from "./rules.ts";
 import { Refusal } from "../refusal.ts";
-import { blackMarketStock, universityOffer } from "./trades.ts";
-import { resumeScript, runScript, scriptedQuest } from "./scripts.ts";
+import { universityOffer } from "./trades.ts";
+import { resumeScript, runScript } from "./scripts.ts";
 import { lineText } from "../gameLines.ts";
+
+import { visitBlackMarket, visitBorderGuard, visitGrave, visitHutOfMagi, visitKeymaster, visitLearningStone, visitLighthouse, visitMarket, visitMarketOfTime, visitObelisk, visitPrimaryShrine, visitQuest, visitService, visitTeleport, visitTeleportExit, visitTraining, visitUniversity, visitWeekly, visitWhirlpool } from "./visitPlaces.ts";
 
 /** Objects players flag as theirs: towns, mines, dwellings, shipyards, garrisons, lighthouses... */
 const FLAGGED = new Set([Obj.TOWN, Obj.MINE, Obj.ABANDONED_MINE, 17, 20, 33, 42, 87, 219]);
+
+/** A hero at an object: the arguments every visit gets (`p` the hero's player). */
+export interface Visit {
+  s: AdventureState;
+  w: World;
+  h: Hero;
+  o: AdvObject;
+  p: AdventureState["players"][number];
+}
 
 export function visit(s: AdventureState, w: World, h: Hero, o: AdvObject): AdventureEvent[] {
   const p = s.players[h.owner];
   // An ally's town, mine, dwelling, shipyard or garrison: neither fought for nor taken.
   // (Nothing is said, as in the original: VCMI's CGMine / CGDwelling / CGLighthouse return at once.)
-  if (o.owner >= 0 && allied(s, o.owner, h.owner) && FLAGGED.has(o.type)) return [];
-  switch (o.type) {
-    case Obj.RESOURCE: {
-      const amount = o.amount ?? 0;
-      p.resources[o.subid] += amount;
-      o.removed = true;
-      s.log.push(`${h.name} picks up ${amount} ${RESOURCE_NAMES[o.subid]}.`);
-      // A pile with its own text from the map is a window with that text (VCMI's CGResource: INFO
-      // without a text, AUTO with one); without one it only shows in the info box.
-      const said = mapData(w, o).message;
-      if (typeof said === "string" && said)
-        return [{ e: "pickup", hero: h.id, object: o.id, resource: o.subid, amount, own: true }, { e: "visit", hero: h.id, object: o.id, message: said, components: [{ kind: "resource", id: o.subid, amount }] }];
-      return [{ e: "pickup", hero: h.id, object: o.id, resource: o.subid, amount }];
-    }
-    case Obj.TREASURE_CHEST: {
-      // 1000 gold or 500 experience (32%), 1500 or 1000 (32%), 2000 or 1500 (31%), else a treasure artifact.
-      // (What the map chose: one of the three amounts, or the artifact, its own if it named one.)
-      const pre = presetOf(w, o);
-      const roll = pre ? [0, 40, 80, 99][pre.content] ?? 0 : randInt(s, 0, 99);
-      if (roll >= 95) {
-        o.removed = true;
-        const id = pre?.artifact ?? randomArtifact(s, w, "T");
-        if (id >= 0) giveArtifact(h, w.data.artifacts, id);
-        const name = w.data.artifacts[id]?.name ?? "an artifact";
-        s.log.push(`${h.name} opens a treasure chest: ${name}.`);
-        return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 145, args: [name] }), text: { file: "advevent", id: 145, args: [name] }, components: id >= 0 ? [{ kind: "artifact", id }] : [] }];
-      }
-      const tier = roll < 32 ? 0 : roll < 64 ? 1 : 2;
-      const [gold, xp] = [[1000, 500], [1500, 1000], [2000, 1500]][tier];
-      // The AI takes the gold (the fresh engine's main hero the experience: Hero.aiChestXp); A player chooses.
-      if (s.players[h.owner]?.controller !== "human") return openChest(s, w, h, o, tier, h.aiChestXp ? 1 : 0);
-      h.offer = { object: o.id, kind: "chest", cost: tier };
-      return [{ e: "offer", hero: h.id, object: o.id, kind: "chest", cost: tier, text: lineText({ file: "advevent", id: 146 }), textRef: { file: "advevent", id: 146 }, components: [{ kind: "resource", id: 6, amount: gold }, { kind: "experience", amount: withLearning(h, xp) }] }];
-    }
-    case Obj.CAMPFIRE: {
-      // (What the map chose: its resource and amount, and its gold.)
-      const pre = presetOf(w, o);
-      // (The map keeps two resources and amounts; one of them the gold.)
-      const chosen = pre ? [[pre.res, pre.amount], [pre.resB, pre.amountB]].filter(([r, n]) => r !== undefined && r >= 0 && n !== undefined) as [number, number][] : [];
-      // Otherwise 4, 5 or 6 of a resource with as many hundred gold (VCMI's campfire: 4 + 400, 5 + 500, 6 + 600).
-      const [res, amount] = chosen.find(([r]) => r !== 6) ?? [randInt(s, 0, 5), randInt(s, 4, 6)];
-      const gold = chosen.find(([r]) => r === 6)?.[1] ?? amount * 100;
-      p.resources[6] += gold;
-      p.resources[res] += amount;
-      o.removed = true;
-      s.log.push(`${h.name} finds a campfire: ${gold} gold and ${amount} ${RESOURCE_NAMES[res]}.`);
-      return [
-        { e: "pickup", hero: h.id, object: o.id, resource: res, amount },
-        { e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 23 }), text: { file: "advevent", id: 23 }, components: [{ kind: "resource", id: res, amount }, { kind: "resource", id: 6, amount: gold }] },
-      ];
-    }
-    case 220:
-    case Obj.MINE:
-    case Obj.TOWN: {
-      const lost = abandonedMine(s, w, o);
-      // Troops a player left in a mine defend it (VCMI's CGMine: its garrison).
-      const mineGuards = o.type !== Obj.TOWN && o.owner !== h.owner ? (o.army ?? []).filter((a): a is ArmySlot => !!a) : [];
-      if ((lost && !lost.cleared) || mineGuards.length) {
-        // A player is asked first: ADVEVENT 84 (the abandoned mine's Troglodytes), 187 (the owner's guards).
-        const asked = h.offer?.kind === "attack" && h.offer.object === o.id;
-        if (asked) delete h.offer;
-        if (s.players[h.owner]?.controller === "human" && !asked) {
-          h.offer = { object: o.id, kind: "attack", cost: 0 };
-          const textRef: TextRef = { file: "advevent", id: lost && !lost.cleared ? 84 : 187 };
-          return [{ e: "offer", hero: h.id, object: o.id, kind: "attack", cost: 0, text: lineText(textRef), textRef }];
-        }
-        if (lost && !lost.cleared) return startFight(s, w, h, o, lost.guards, "Abandoned Mine's guards");
-        return fight(s, w, h, { name: "Mine's guards", stacks: mineGuards.map((g) => ({ ...g })), owner: o.owner >= 0 ? o.owner : undefined }, o.id);
-      }
-      if (o.owner === h.owner) {
-        if (o.type === Obj.TOWN) {
-          learnFromGuild(s, w, h, o);
-          const grail = placeGrailBuilding(s, w, h, o);
-          const gifts = visitTownSpecials(s, o, h, { maxMana, gainExperience: (x, xp) => gainExperience(s, w, x, xp) });
-          for (const g of gifts) s.log.push(g.message.replace(/[{}]/g, "").replace(/\n+/g, " "));
-          h.maxMovement = maxMovement(w, h);
-          return [...grail, ...gifts.map((g) => ({ e: "visit" as const, hero: h.id, object: o.id, ...g })), { e: "town", hero: h.id, object: o.id }];
-        }
-        // One's own mine: the garrison window, to leave troops there or take them back (the original's).
-        mapGarrisonArmy(w, o);
-        return [{ e: "garrison", hero: h.id, object: o.id }];
-      }
-      if (o.town?.garrison.some((x) => x) || (o.town && garrisonHero(s, o))) return siege(s, w, h, o);
-      return captureObject(s, w, h, o);
-    }
-    case Obj.MONSTER:
-      return meetMonster(s, w, h, o);
-    case Obj.ARTIFACT: {
-      o.removed = true;
-      giveArtifact(h, w.data.artifacts, o.subid);
-      const name = w.data.artifacts[o.subid]?.name ?? "an artifact";
-      s.log.push(`${h.name} picks up ${name}.`);
-      // The artifact's own line (ARTEVENT), with its picture.
-      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "artevent", id: o.subid }), text: { file: "artevent", id: o.subid }, components: [{ kind: "artifact", id: o.subid }] }];
-    }
-    case 93: {
-      // Spell Scroll: the hero can cast its spell while carrying it. A random one is never Town Portal or Water Walk (HotA).
-      const spell = Number(mapData(w, o).spell ?? -1);
-      // (A random map's scroll may name its spell's level, as the original's generator values them.)
-      const level = Number(mapData(w, o).level ?? 0);
-      const pool = (w.data.spells ?? []).filter((x) => x.id < 70 && x.level > 0 && (level ? x.level === level : x.level <= 3) && x.id !== SPELL.TOWN_PORTAL && x.id !== SPELL.WATER_WALK && spellAllowed(s, x.id));
-      const sp = w.data.spells?.find((x) => x.id === spell) ?? (pool.length ? pool[randInt(s, 0, pool.length - 1)] : undefined);
-      o.removed = true;
-      w.refresh(s);
-      if (sp) giveScroll(h, w.data.artifacts, sp.id);
-      s.log.push(`${h.name} picks up a scroll of ${sp?.name ?? "magic"}.`);
-      return [{ e: "visit", hero: h.id, object: o.id, message: `${h.name} found a Spell Scroll: {${sp?.name ?? "a spell"}}.`, ...(sp ? { text: { file: "advevent" as const, id: 135, args: [sp.name] }, components: [{ kind: "spell" as const, id: sp.id }] } : {}) }];
-    }
-    case 55: // Mystical Garden: 5 gems or 500 gold, weekly
-    case 112: // Windmill: 3-6 of a rare resource, weekly
-    case 109: {
-      // Water Wheel: 500 gold in the first week, then 1000, weekly
-      const name = o.type === 55 ? "Mystical Garden" : o.type === 112 ? "Windmill" : "Water Wheel";
-      // The original's lines: [given, nothing this week].
-      const [given, empty] = o.type === 55 ? [92, 93] : o.type === 112 ? [170, 169] : [164, 165];
-      if (o.visitedWeek === week(s)) {
-        sawEmpty(o, h.owner);
-        return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: empty }), text: { file: "advevent", id: empty } }];
-      }
-      o.visitedWeek = week(s);
-      o.weekVisitor = h.owner;
-      o.weekSeen = undefined;
-      let res = 6;
-      let amount = s.day > 7 ? 1000 : 500;
-      if (o.type === 55) [res, amount] = randInt(s, 0, 1) ? [5, 5] : [6, 500];
-      if (o.type === 112) [res, amount] = [[1, 2, 3, 4, 5][randInt(s, 0, 4)], randInt(s, 3, 6)];
-      p.resources[res] += amount;
-      s.log.push(`${h.name} visits the ${name}: ${amount} ${RESOURCE_NAMES[res]}.`);
-      return [
-        { e: "pickup", hero: h.id, object: o.id, resource: res, amount },
-        { e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: given }), text: { file: "advevent", id: given }, components: [{ kind: "resource", id: res, amount }] },
-      ];
-    }
-    case 32:
-    case 51:
-    case 23:
-    case 61: {
-      const [skill, n] = PRIMARY_SHRINES[o.type];
-      const name = SHRINE_NAMES[o.type];
-      // The original's lines: Garden of Revelation, Mercenary Camp, Marletto Tower, Star Axis.
-      const [given, seen] = ({ 32: [59, 60], 51: [80, 81], 23: [39, 40], 61: [100, 101] } as Record<number, [number, number]>)[o.type];
-      if (o.visitors?.includes(h.id)) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: seen }), text: { file: "advevent", id: seen } }];
-      (o.visitors ??= []).push(h.id);
-      h.primary[skill] += n;
-      s.log.push(`${h.name} visits the ${name}: +${n} ${PRIMARY_NAMES[skill]}.`);
-      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: given }), text: { file: "advevent", id: given }, components: [{ kind: "primary", id: skill, amount: n }] }];
-    }
-    case 100: {
-      // Learning Stone: +1000 experience once per hero
-      if (o.visitors?.includes(h.id)) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 144 }), text: { file: "advevent", id: 144 } }];
-      (o.visitors ??= []).push(h.id);
-      const before = h.experience;
-      const notes = gainExperience(s, w, h, 1000);
-      return [{ e: "visit", hero: h.id, object: o.id, message: [`Learning Stone: ${h.name} gains 1000 experience.`, ...notes].join(" "), text: { file: "advevent", id: 143 }, components: [{ kind: "experience", amount: h.experience - before }] }];
-    }
-    case 4:
-    case 47:
-    case 107: {
-      // Arena: +2 Attack or Defense, free. Schools of Magic / War: 1000 gold for +1 Power/Knowledge or Attack/Defense.
-      // The hero takes the weaker of the two skills (choosing comes with the original dialog).
-      const { skills: [a, b], cost } = training(o);
-      // The original's lines (ADVEVENT): the offer, already trained here, no gold for the fee.
-      const [offerLine, doneLine, poorLine] = o.type === 4 ? [0, 1, 1] : o.type === 47 ? [71, 72, 73] : [158, 159, 160];
-      if (o.visitors?.includes(h.id)) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: doneLine }), text: { file: "advevent", id: doneLine } }];
-      if (p.resources[6] < cost) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: poorLine }), text: { file: "advevent", id: poorLine } }];
-      // A human picks with the original two-icon dialog; the AI takes the weaker skill.
-      if (s.players[h.owner]?.controller === "human") {
-        h.offer = { object: o.id, kind: "primary", cost };
-        return [{ e: "offer", hero: h.id, object: o.id, kind: "primary", cost, text: lineText({ file: "advevent", id: offerLine }), textRef: { file: "advevent", id: offerLine }, options: [a, b] }];
-      }
-      return trainAt(s, h, o, h.primary[b] < h.primary[a] ? b : a);
-    }
-    case SUBTERRANEAN_GATE:
-    case MONOLITH_ONE_WAY_ENTRANCE:
-    case MONOLITH_TWO_WAY: {
-      const exits = teleportExits(s, o);
-      if (!exits.length) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 70 }), text: { file: "advevent", id: 70 } }];
-      const turn = portalTurn(s, w, h.owner, o, exits);
-      const dest = turn ? turn.exit : exits[randInt(s, 0, exits.length - 1)];
-      const to = visitTile(w, dest);
-      // Every exit taken: nothing happens (VCMI's CGMonolith says nothing either).
-      if (to < 0 || w.heroAt[to]) return [];
-      if (turn) (s.players[h.owner].portalLast ??= {})[turn.key] = turn.at;
-      [h.x, h.y, h.z] = [to % w.size, Math.floor(to / w.size) % w.size, Math.floor(to / (w.size * w.size))];
-      reveal(s, w, h.owner, h.x, h.y, h.z, heroSight(h));
-      w.refresh(s);
-      return [{ e: "teleport", hero: h.id, object: o.id, to }];
-    }
-    case MONOLITH_ONE_WAY_EXIT:
-      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 70 }), text: { file: "advevent", id: 70 } }];
-    case Obj.WHIRLPOOL: {
-      // Another whirlpool at random (heroes.thelazy.net Whirlpool); the sea takes half, rounded up,
-      // of the stack with the least fight value, unless that's the army's one creature (not with a
-      // Sea Captain's Hat). The map's only whirlpool takes its toll and leads nowhere.
-      // Only a boat sails into one: a hero on foot (Water Walk, Dimension Door) isn't carried off.
-      if (h.boat === undefined) return [];
-      const exits = s.objects.filter((x) => !x.removed && x.type === Obj.WHIRLPOOL && x !== o);
-      const dest = exits.length ? exits[randInt(s, 0, exits.length - 1)] : undefined;
-      const to = dest ? visitTile(w, dest) : -1;
-      if (dest && (to < 0 || w.heroAt[to])) return [];
-      let message = "Your boat is caught in a whirlpool!";
-      let lostStack: Component | undefined;
-      const slots = h.army.map((a, i) => ({ a: a!, i })).filter((x) => x.a);
-      if (!hasBonus(h, "WHIRLPOOL_PROTECTION") && (slots.length > 1 || slots[0]?.a.count > 1)) {
-        const power = (a: ArmySlot) => a.count * (w.creatures[a.creature]?.fightValue ?? 1);
-        const weakest = slots.reduce((x, y) => (power(y.a) < power(x.a) ? y : x));
-        const lost = Math.ceil(weakest.a.count / 2);
-        weakest.a.count -= lost;
-        if (!weakest.a.count) h.army[weakest.i] = null;
-        message += ` ${lost} ${w.creatures[weakest.a.creature]?.plural ?? "creatures"} are lost.`;
-        lostStack = { kind: "creature", id: weakest.a.creature, amount: lost };
-      }
-      // (Nothing lost, nothing said: VCMI's CGWhirlpool shows ADVEVENT 168 only with the loss.)
-      const said: AdventureEvent[] = lostStack ? [{ e: "visit", hero: h.id, object: o.id, message, text: { file: "advevent" as const, id: 168 }, components: [lostStack] }] : [];
-      if (!dest) return said;
-      [h.x, h.y, h.z] = [to % w.size, Math.floor(to / w.size) % w.size, Math.floor(to / (w.size * w.size))];
-      [s.objects[h.boat].x, s.objects[h.boat].y, s.objects[h.boat].z] = [h.x, h.y, h.z];
-      reveal(s, w, h.owner, h.x, h.y, h.z, heroSight(h));
-      w.refresh(s);
-      return [{ e: "teleport", hero: h.id, object: o.id, to }, ...said];
-    }
-    case 42: {
-      // Lighthouse: the owner's ships sail 500 further each day.
-      // (One's own: nothing to say, as VCMI's CGLighthouse.)
-      if (o.owner === h.owner) return [];
-      o.owner = h.owner;
-      w.refresh(s);
-      s.log.push(`${h.name} flags a lighthouse.`);
-      return [{ e: "flag", object: o.id, owner: h.owner }, { e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 69 }), text: { file: "advevent", id: 69 } }];
-    }
-    case 99:
-    case 221:
-      return [{ e: "market", hero: h.id, object: o.id }];
-    case 104:
-      universityOffer(s, o);
-      return [{ e: "market", hero: h.id, object: o.id }];
-    case 106:
-    case 35:
-    case 213:
-    case 2:
-    case 95:
-    // Den of Thieves: the full Thieves' Guild report.
-    case 97:
-      return [{ e: "market", hero: h.id, object: o.id }];
-    case 7:
-      blackMarketStock(s, w, o);
-      return [{ e: "market", hero: h.id, object: o.id }];
-    case REFUGEE_CAMP:
-      if (!o.dwelling) rollRefugees(s, w, o);
-      return [{ e: "dwelling", hero: h.id, object: o.id }];
-    case 37: {
-      // Hut of the Magi: a look through every Eye of the Magi.
-      for (const eye of s.objects) if (eye.type === 27 && !eye.removed) reveal(s, w, h.owner, eye.x, eye.y, eye.z, 5);
-      if (!o.visitors?.includes(h.id)) (o.visitors ??= []).push(h.id);
-      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 61 }), text: { file: "advevent", id: 61 } }];
-    }
-    case Obj.SHIPYARD:
-      if (o.owner !== h.owner) {
-        o.owner = h.owner;
-        s.log.push(`${h.name} flags a shipyard.`);
-      }
-      return [{ e: "flag", object: o.id, owner: h.owner }, { e: "shipyard", hero: h.id, object: o.id }];
-    case SPECIAL_DWELLING:
-    case 17: {
-      if (!dwellingOf(w, o)) return [{ e: "visit", hero: h.id, object: o.id, message: "This dwelling isn't implemented yet." }];
-      const guards = dwellingGuards(s, w, o, h);
-      if (!guards.length) return claimDwelling(s, w, h, o);
-      // The original asks first (VCMI's CGDwelling::onHeroVisit, GENRLTXT 421); the computer just fights.
-      const asked = h.offer?.kind === "attack";
-      if (asked) delete h.offer;
-      if (s.players[h.owner]?.controller !== "human" || asked) return startFight(s, w, h, o, guards, `${w.creatures[guards[0].creature]?.plural ?? "Dwelling"} guarding the dwelling`);
-      const n = guards[0].count;
-      const q = Math.max(0, [1, 5, 10, 20, 50, 100, 250, 500, 1000].findLastIndex((b) => n >= b));
-      const plural = w.creatures[guards[0].creature]?.plural ?? "creatures";
-      const textRef: TextRef = { file: "genrltxt", id: 421, args: [{ file: o.type === SPECIAL_DWELLING ? "crgen4" : "crgen1", id: o.subid }, { file: "arraytxt", id: 176 + 3 * q }, plural] };
+  if (o.owner >= 0 && allied(s, o.owner, h.owner) && FLAGGED.has(o.type)) {
+    // An ally's town is entered as a guest: the guild teaches, the town's buildings give a visitor what they give, and
+    // the town screen opens (heroes.thelazy.net Allies: "heroes can visit ally's town"; VCMI's CGTownInstance::onHeroVisit
+    // calls heroVisitCastle for anyone who isn't an enemy). What the guest may do there: actions.ts, armies.ts `gives`.
+    if (o.type === Obj.TOWN) return [...enterTown(s, w, h, o), { e: "town", hero: h.id, object: o.id }];
+    // An ally's shipyard builds for them too (heroes.thelazy.net Shipyard: "can be used by the owner or an ally").
+    if (o.type === Obj.SHIPYARD) return [{ e: "shipyard", hero: h.id, object: o.id }];
+    // An ally's garrison lets the hero in and opens its window, to leave troops there (VCMI's CGGarrison::onHeroVisit:
+    // a fight and a new owner only for enemies, showGarrisonDialog for everyone else; what moves is armies.ts `gives`).
+    if (o.type === Obj.GARRISON || o.type === Obj.GARRISON2) return [...stepOnto(s, w, h, o), { e: "garrison", hero: h.id, object: o.id }];
+    return [];
+  }
+  return (VISITS()[o.type] ?? visitOther)({ s, w, h, o, p });
+}
+
+/**
+ * Each kind of object's visit, by object type. (Made on the first visit: rules.ts, which names some of the kinds,
+ * imports this file, so its constants aren't there yet while this one loads.)
+ */
+let visits: Record<number, (v: Visit) => AdventureEvent[]> | undefined;
+const VISITS = (): Record<number, (v: Visit) => AdventureEvent[]> =>
+  (visits ??= {
+    [Obj.RESOURCE]: visitResource,
+    [Obj.TREASURE_CHEST]: visitChest,
+    [Obj.CAMPFIRE]: visitCampfire,
+    [220]: visitMineOrTown,
+    [Obj.MINE]: visitMineOrTown,
+    [Obj.TOWN]: visitMineOrTown,
+    [Obj.MONSTER]: visitMonster,
+    [Obj.ARTIFACT]: visitArtifact,
+    [93]: visitScroll,
+    [55]: visitWeekly,
+    [112]: visitWeekly,
+    [109]: visitWeekly,
+    [32]: visitPrimaryShrine,
+    [51]: visitPrimaryShrine,
+    [23]: visitPrimaryShrine,
+    [61]: visitPrimaryShrine,
+    [100]: visitLearningStone,
+    [4]: visitTraining,
+    [47]: visitTraining,
+    [107]: visitTraining,
+    [SUBTERRANEAN_GATE]: visitTeleport,
+    [MONOLITH_ONE_WAY_ENTRANCE]: visitTeleport,
+    [MONOLITH_TWO_WAY]: visitTeleport,
+    [MONOLITH_ONE_WAY_EXIT]: visitTeleportExit,
+    [Obj.WHIRLPOOL]: visitWhirlpool,
+    [42]: visitLighthouse,
+    [99]: visitMarket,
+    [221]: visitMarket,
+    [104]: visitUniversity,
+    [106]: visitService,
+    [35]: visitService,
+    [213]: visitService,
+    [2]: visitService,
+    [95]: visitService,
+    [97]: visitService,
+    [7]: visitBlackMarket,
+    [REFUGEE_CAMP]: visitRefugeeCamp,
+    [37]: visitHutOfMagi,
+    [Obj.SHIPYARD]: visitShipyard,
+    [SPECIAL_DWELLING]: visitDwelling,
+    [17]: visitDwelling,
+    [57]: visitObelisk,
+    [10]: visitKeymaster,
+    [9]: visitBorderGuard,
+    [212]: visitGrave,
+    [50]: visitMarketOfTime,
+    [33]: visitGarrison,
+    [219]: visitGarrison,
+    [83]: visitQuest,
+    [215]: visitQuest,
+    [Obj.PANDORAS_BOX]: visitBoxOrEvent,
+    [Obj.EVENT]: visitBoxOrEvent,
+    [Obj.PRISON]: visitPrison,
+  });
+
+/** Obj.RESOURCE */
+function visitResource({ s, w, h, o, p }: Visit): AdventureEvent[] {
+  const amount = o.amount ?? 0;
+  p.resources[o.subid] += amount;
+  o.removed = true;
+  s.log.push(`${h.name} picks up ${amount} ${RESOURCE_NAMES[o.subid]}.`);
+  // A pile with its own text from the map is a window with that text (VCMI's CGResource: INFO
+  // without a text, AUTO with one); without one it only shows in the info box.
+  const said = mapData(w, o).message;
+  if (typeof said === "string" && said)
+    return [{ e: "pickup", hero: h.id, object: o.id, resource: o.subid, amount, own: true }, { e: "visit", hero: h.id, object: o.id, message: said, components: [{ kind: "resource", id: o.subid, amount }] }];
+  return [{ e: "pickup", hero: h.id, object: o.id, resource: o.subid, amount }];
+}
+
+/** Obj.TREASURE_CHEST */
+function visitChest({ s, w, h, o }: Visit): AdventureEvent[] {
+  // 1000 gold or 500 experience (32%), 1500 or 1000 (32%), 2000 or 1500 (31%), else a treasure artifact.
+  // (What the map chose: one of the three amounts, or the artifact, its own if it named one.)
+  const pre = presetOf(w, o);
+  const roll = pre ? [0, 40, 80, 99][pre.content] ?? 0 : randInt(s, 0, 99);
+  if (roll >= 95) {
+    o.removed = true;
+    const id = pre?.artifact ?? randomArtifact(s, w, "T");
+    if (id >= 0) giveArtifact(h, w.data.artifacts, id);
+    const name = w.data.artifacts[id]?.name ?? "an artifact";
+    s.log.push(`${h.name} opens a treasure chest: ${name}.`);
+    return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 145, args: [name] }), text: { file: "advevent", id: 145, args: [name] }, components: id >= 0 ? [{ kind: "artifact", id }] : [] }];
+  }
+  const tier = roll < 32 ? 0 : roll < 64 ? 1 : 2;
+  const [gold, xp] = [[1000, 500], [1500, 1000], [2000, 1500]][tier];
+  // The AI takes the gold (the fresh engine's main hero the experience: Hero.aiChestXp); A player chooses.
+  if (s.players[h.owner]?.controller !== "human") return openChest(s, w, h, o, tier, h.aiChestXp ? 1 : 0);
+  h.offer = { object: o.id, kind: "chest", cost: tier };
+  return [{ e: "offer", hero: h.id, object: o.id, kind: "chest", cost: tier, text: lineText({ file: "advevent", id: 146 }), textRef: { file: "advevent", id: 146 }, components: [{ kind: "resource", id: 6, amount: gold }, { kind: "experience", amount: withLearning(h, xp) }] }];
+}
+
+/** Obj.CAMPFIRE */
+function visitCampfire({ s, w, h, o, p }: Visit): AdventureEvent[] {
+  // (What the map chose: its resource and amount, and its gold.)
+  const pre = presetOf(w, o);
+  // (The map keeps two resources and amounts; one of them the gold.)
+  const chosen = pre ? [[pre.res, pre.amount], [pre.resB, pre.amountB]].filter(([r, n]) => r !== undefined && r >= 0 && n !== undefined) as [number, number][] : [];
+  // Otherwise 4, 5 or 6 of a resource with as many hundred gold (VCMI's campfire: 4 + 400, 5 + 500, 6 + 600).
+  const [res, amount] = chosen.find(([r]) => r !== 6) ?? [randInt(s, 0, 5), randInt(s, 4, 6)];
+  const gold = chosen.find(([r]) => r === 6)?.[1] ?? amount * 100;
+  p.resources[6] += gold;
+  p.resources[res] += amount;
+  o.removed = true;
+  s.log.push(`${h.name} finds a campfire: ${gold} gold and ${amount} ${RESOURCE_NAMES[res]}.`);
+  return [
+    { e: "pickup", hero: h.id, object: o.id, resource: res, amount },
+    { e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 23 }), text: { file: "advevent", id: 23 }, components: [{ kind: "resource", id: res, amount }, { kind: "resource", id: 6, amount: gold }] },
+  ];
+}
+
+/** 220, Obj.MINE, Obj.TOWN */
+function visitMineOrTown({ s, w, h, o }: Visit): AdventureEvent[] {
+  const lost = abandonedMine(s, w, o);
+  // Troops a player left in a mine defend it (VCMI's CGMine: its garrison).
+  const mineGuards = o.type !== Obj.TOWN && o.owner !== h.owner ? (o.army ?? []).filter((a): a is ArmySlot => !!a) : [];
+  if ((lost && !lost.cleared) || mineGuards.length) {
+    // A player is asked first: ADVEVENT 84 (the abandoned mine's Troglodytes), 187 (the owner's guards).
+    const asked = h.offer?.kind === "attack" && h.offer.object === o.id;
+    if (asked) delete h.offer;
+    if (s.players[h.owner]?.controller === "human" && !asked) {
       h.offer = { object: o.id, kind: "attack", cost: 0 };
+      const textRef: TextRef = { file: "advevent", id: lost && !lost.cleared ? 84 : 187 };
       return [{ e: "offer", hero: h.id, object: o.id, kind: "attack", cost: 0, text: lineText(textRef), textRef }];
     }
-    case 57: {
-      // Obelisk: another piece of the puzzle map.
-      const seen = (p.obelisks ??= []);
-      if (seen.includes(o.id)) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 97 }), text: { file: "advevent", id: 97 } }];
-      seen.push(o.id);
-      return [{ e: "obelisk", hero: h.id, object: o.id }];
-    }
-    case 10: {
-      // Keymaster's Tent: the key of its colour.
-      const keys = (p.keys ??= []);
-      const had = keys.includes(o.subid);
-      if (!had) keys.push(o.subid);
-      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: had ? 20 : 19 }), text: { file: "advevent", id: had ? 20 : 19 } }];
-    }
-    case 9: {
-      // Border Guard: leaves for good once you have the key.
-      if (!p.keys?.includes(o.subid)) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 18 }), text: { file: "advevent", id: 18 } }];
-      // With the key, a player is asked first (ADVEVENT 17).
-      if (s.players[h.owner]?.controller === "human" && h.offer?.kind !== "quest") {
-        h.offer = { object: o.id, kind: "quest", cost: 0 };
-        return [{ e: "offer", hero: h.id, object: o.id, kind: "quest", cost: 0, text: lineText({ file: "advevent", id: 17 }), textRef: { file: "advevent", id: 17 } }];
-      }
-      h.offer = undefined;
-      o.removed = true;
-      w.refresh(s);
-      s.log.push(`The border guard lets ${h.name} pass.`);
-      return [];
-    }
-    case 212: {
-      // HotA's Grave (subid 1001): dug up like any configurable object.
-      if (o.subid === 1001) return visitRewardable(s, w, rewardCtx(s, w), h, o) ?? [];
-      // Border Gate (a key) or HotA Quest Gate (subid 1000): step through when allowed.
-      const data = mapData(w, o);
-      // HotA 1.8: a gate whose quest is a script's opens when the script says so.
-      if (o.subid === 1000 && !o.data?.opened && scriptedQuest(w, o)) return runScript(s, w, "quest", scriptedQuest(w, o)!.script.id, h.owner, { hero: h, object: o });
-      const ok = o.subid === 1000 ? !!o.data?.opened || questDone(s, w, h, data as unknown as Quest) && !questExpired(s, data as unknown as Quest) : !!p.keys?.includes(o.subid);
-      if (!ok && o.subid === 1000) {
-        const q = data as unknown as Quest;
-        return [{ e: "visit", hero: h.id, object: o.id, message: q.firstVisit || questText(w, q), ...(q.firstVisit ? {} : { text: questRef(s, w, o, q, 0) }) }];
-      }
-      if (!ok) return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 18 }), text: { file: "advevent", id: 18 } }];
-      return stepOnto(s, w, h, o);
-    }
-    case 50:
-      // The Market of Time: in the original it does nothing at all (heroes.thelazy.net: "functionally useless").
-      return [];
-    case 33:
-    case 219: {
-      // Garrison: an enemy's or neutral one fights; your own lets you through.
-      const guards = mapGarrisonArmy(w, o).filter((a): a is ArmySlot => !!a);
-      if (o.owner !== h.owner && guards.length) return fight(s, w, h, { name: "Garrison", stacks: guards.map((g) => ({ ...g })), owner: o.owner >= 0 ? o.owner : undefined }, o.id);
-      // In it: the garrison window, to leave guards or take them along.
-      const window: AdventureEvent = { e: "garrison", hero: h.id, object: o.id };
-      if (o.owner !== h.owner) {
-        o.owner = h.owner;
-        s.log.push(`${h.name} takes over the garrison.`);
-        return [{ e: "flag", object: o.id, owner: h.owner }, ...stepOnto(s, w, h, o), window];
-      }
-      return [...stepOnto(s, w, h, o), window];
-    }
-    case 83:
-    case 215: {
-      // Seer's Hut / Quest Guard.
-      const q = activeQuest(w, o, s, h);
-      // Done, a hut without a quest, or its time run out: deserted (the original's "this should be the home of %s").
-      if (o.data?.done || !q.mission || (o.type === 83 && questExpired(s, q)))
-        return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "seerhut", id: 1, col: 1 + (o.id % 3), args: [seerName(o)] }), text: { file: "seerhut", id: 1, col: 1 + (o.id % 3), args: [seerName(o)] } }];
-      // The player has been told the quest: it's in their quest log from now on (also when it's
-      // done on the spot, so the log lists it, done, once it's handed in).
-      const first = !o.visitors?.includes(h.owner);
-      if (first) (o.visitors ??= []).push(h.owner);
-      // HotA 1.8: a quest of the map's scripts, which say what's asked, given and when it's done.
-      const scripted = scriptedQuest(w, o, s, h);
-      if (scripted) return runScript(s, w, "quest", scripted.script.id, h.owner, { hero: h, object: o });
-      // (A guard past its time stays: it says what it asked, and never lets anyone by.)
-      if (!questDone(s, w, h, q) || questExpired(s, q)) {
-        const custom = first ? q.firstVisit : q.nextVisit;
-        return [{ e: "visit", hero: h.id, object: o.id, message: custom || questText(w, q), ...(custom ? {} : { text: questRef(s, w, o, q, first ? 0 : 1) }), components: questComponents(q) }];
-      }
-      // Done: a player is asked first ("... Do you accept?").
-      if (s.players[h.owner]?.controller === "human" && h.offer?.kind !== "quest") {
-        h.offer = { object: o.id, kind: "quest", cost: 0 };
-        // (A Seer's Hut shows what it gives, as the original's question does: it was what it takes, so a big reward came
-        // without a word of it: the owner, 2026-10-29, five levels at once. A Quest Guard or Gate gives only the way on.)
-        return [{ e: "offer", hero: h.id, object: o.id, kind: "quest", cost: 0, text: q.completed || "Do you accept?", ...(q.completed ? {} : { textRef: questRef(s, w, o, q, 2) }), components: o.type === 83 ? questRewardComponents(q) : questComponents(q) }];
-      }
-      h.offer = undefined;
-      questPay(s, h, q);
-      if (o.type === 215) {
-        o.removed = true;
-        w.refresh(s);
-        // (The question said it all: the guard just steps aside.)
-        return [];
-      }
-      questStepDone(w, o, q);
-      // (The question showed the reward: it's given without another window, as in the original.)
-      questReward(s, w, h, q, (xp) => gainExperience(s, w, h, xp), (c, n) => addToArmy(h, c, n));
-      return [];
-    }
-    case Obj.PANDORAS_BOX:
-    case Obj.EVENT: {
-      const data = mapData(w, o);
-      if (o.type === Obj.EVENT) {
-        // Events fire for the players they're set for (bit mask), humans and maybe computers.
-        const mask = typeof data.players === "number" ? data.players : 0xff;
-        const human = s.players[h.owner].controller === "human";
-        if (!(mask & (1 << h.owner)) || (!human && data.computer === false) || (human && data.human === false)) return [];
-      }
-      // A player is asked before opening a Pandora's Box (the original's line 14).
-      if (o.type === Obj.PANDORAS_BOX && s.players[h.owner]?.controller === "human") {
-        h.offer = { object: o.id, kind: "pandora", cost: 0 };
-        return [{ e: "offer", hero: h.id, object: o.id, kind: "pandora", cost: 0, text: lineText({ file: "advevent", id: 14 }), textRef: { file: "advevent", id: 14 } }];
-      }
-      return openPandora(s, w, h, o, data);
-    }
-    case Obj.PRISON: {
-      if (mapHeroesOf(s, h.owner).length >= MAX_HEROES) return [{ e: "visit", hero: h.id, object: o.id, message: `You already have ${MAX_HEROES} heroes; the prisoner stays.` , text: { file: "advevent", id: 103 } }];
-      const data = mapData(w, o);
-      const type = typeof data.hero === "number" && data.hero >= 0 ? data.hero : randomHeroOf(s, undefined, heroesInUse(s));
-      o.removed = true;
-      w.refresh(s);
-      const gate = visitTile(w, o);
-      const g = { x: gate % w.size, y: Math.floor(gate / w.size) % w.size };
-      const freed = makeHero(s, w.data, type, h.owner, g.x, g.y, o.z, heroArmy(s, type), typeof data.name === "string" ? data.name : undefined);
-      // The map's settings for the hero, then the prisoner's own: experience, skills, artifacts...
-      customizeHero(freed, w.data, w.map.heroCustom?.[type], data);
-      if (Array.isArray(data.army) && (data.army as { creature: number }[]).some((a) => a.creature >= 0))
-        freed.army = Array.from({ length: 7 }, (_, slot) => {
-          const a = (data.army as { slot: number; creature: number; count: number }[]).find((x) => x.slot === slot);
-          return a && a.creature >= 0 ? { creature: a.creature, count: a.count } : null;
-        });
-      s.heroes.push(freed);
-      startingKit(freed);
-      catchUpLevels(s, w, freed);
-      boatIfAtSea(s, w.data, w.map, freed);
-      freed.mana = maxMana(freed);
-      w.refresh(s);
-      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 102 }), text: { file: "advevent", id: 102 } }];
-    }
-    default: {
-      // HotA traders and services with their own windows: Skeleton Transformer, Junkman,
-      // Warlock's Lab, Seafaring Academy, Altar of Mana, Town Gate.
-      if ((o.type === 144 && [1, 7, 9].includes(o.subid)) || (o.type === 146 && [0, 2, 3].includes(o.subid))) {
-        if (o.type === 146 && o.subid === 0) universityOffer(s, o, true);
-        return [{ e: "market", hero: h.id, object: o.id }];
-      }
-      const configured = visitRewardable(s, w, rewardCtx(s, w), h, o);
-      if (configured) return configured;
-      const handled = visitObject(s, w, objectCtx(s, w), h, o);
-      if (handled) return handled;
-      const found = bankOf(s, o);
-      if (found) {
-        const def = found.def;
-        if (found.bank.cleared) {
-          // Searching the dead's places again (VCMI's CBank, heroes.thelazy.net): nothing, and morale -1 until the next battle.
-          if (def.revisitMorale) {
-            h.temp ??= { morale: 0, luck: 0, from: [] };
-            if (!h.temp.from.includes(o.type)) {
-              h.temp.from.push(o.type);
-              h.temp.morale -= 1;
-            }
-            const id: Record<number, number> = { 84: 120, 85: 123, 24: 42 };
-            const message = def.empty ?? `The ${def.name} has already been plundered. Your army's morale drops.`;
-            return [{ e: "visit", hero: h.id, object: o.id, message, ...(id[o.type] ? { text: { file: "advevent" as const, id: id[o.type] } } : {}), components: [{ kind: "morale", amount: -1 }] }];
-          }
-          // The empty Pyramid: luck -2 until the next battle (VCMI's pyramid.json), once.
-          if (def.revisitLuck) {
-            h.temp ??= { morale: 0, luck: 0, from: [] };
-            const first = !h.temp.from.includes(o.type);
-            if (first) {
-              h.temp.from.push(o.type);
-              h.temp.luck += def.revisitLuck;
-            }
-            return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 107, args: [def.name] }), text: { file: "advevent", id: 107, args: [def.name] }, ...(first ? { components: [{ kind: "luck" as const, amount: def.revisitLuck }] } : {}) }];
-          }
-          // The Ruins' tower still shows the land around (heroes.thelazy.net: the shroud goes without a fight).
-          const sight = def.levels[0].reveal;
-          if (sight) reveal(s, w, h.owner, o.x, o.y, o.z, sight);
-          if (def.empty) return [{ e: "visit", hero: h.id, object: o.id, message: def.empty }];
-          return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: o.type === 63 ? 107 : 33, args: [def.name] }), text: { file: "advevent", id: o.type === 63 ? 107 : 33, args: [def.name] } }];
-        }
-        // A player is asked first, with the bank's own line (Shipwreck, Derelict Ship, Crypt, Dragon Utopia, Pyramid, HotA's).
-        if (s.players[h.owner]?.controller === "human") {
-          const own: Record<number, number> = { 85: 122, 24: 41, 84: 119, 25: 47, 63: 105 };
-          h.offer = { object: o.id, kind: "attack", cost: 0 };
-          const text = def.ask ?? `${def.name}: attack the guards?`;
-          return [{ e: "offer", hero: h.id, object: o.id, kind: "attack", cost: 0, text, ...(def.ask ? {} : { textRef: { file: "advevent" as const, id: own[o.type] ?? 32, args: [def.name] } }) }];
-        }
-        return startFight(s, w, h, o, found.bank.guards, `${def.name} guards`);
-      }
-      return [{ e: "visit", hero: h.id, object: o.id, message: "Nothing happens… yet. This location isn't implemented." }];
-    }
+    if (lost && !lost.cleared) return startFight(s, w, h, o, lost.guards, "Abandoned Mine's guards");
+    return fight(s, w, h, { name: "Mine's guards", stacks: mineGuards.map((g) => ({ ...g })), owner: o.owner >= 0 ? o.owner : undefined }, o.id);
   }
+  if (o.owner === h.owner) {
+    if (o.type === Obj.TOWN) {
+      const grail = placeGrailBuilding(s, w, h, o);
+      return [...grail, ...enterTown(s, w, h, o), { e: "town", hero: h.id, object: o.id }];
+    }
+    // One's own mine: the garrison window, to leave troops there or take them back (the original's).
+    mapGarrisonArmy(w, o);
+    return [{ e: "garrison", hero: h.id, object: o.id }];
+  }
+  if (o.town?.garrison.some((x) => x) || (o.town && garrisonHero(s, o))) return siege(s, w, h, o);
+  return captureObject(s, w, h, o);
+}
+
+/** Obj.MONSTER */
+function visitMonster({ s, w, h, o }: Visit): AdventureEvent[] {
+  return meetMonster(s, w, h, o);
+}
+
+/** Obj.ARTIFACT */
+function visitArtifact({ s, w, h, o }: Visit): AdventureEvent[] {
+  o.removed = true;
+  giveArtifact(h, w.data.artifacts, o.subid);
+  const name = w.data.artifacts[o.subid]?.name ?? "an artifact";
+  s.log.push(`${h.name} picks up ${name}.`);
+  // The artifact's own line (ARTEVENT), with its picture.
+  return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "artevent", id: o.subid }), text: { file: "artevent", id: o.subid }, components: [{ kind: "artifact", id: o.subid }] }];
+}
+
+/** 93 */
+function visitScroll({ s, w, h, o }: Visit): AdventureEvent[] {
+  // Spell Scroll: the hero can cast its spell while carrying it. A random one is never Town Portal or Water Walk (HotA).
+  const spell = Number(mapData(w, o).spell ?? -1);
+  // (A random map's scroll may name its spell's level, as the original's generator values them.)
+  const level = Number(mapData(w, o).level ?? 0);
+  const pool = (w.data.spells ?? []).filter((x) => x.id < 70 && x.level > 0 && (level ? x.level === level : x.level <= 3) && x.id !== SPELL.TOWN_PORTAL && x.id !== SPELL.WATER_WALK && spellAllowed(s, x.id));
+  const sp = w.data.spells?.find((x) => x.id === spell) ?? (pool.length ? pool[randInt(s, 0, pool.length - 1)] : undefined);
+  o.removed = true;
+  w.refresh(s);
+  if (sp) giveScroll(h, w.data.artifacts, sp.id);
+  s.log.push(`${h.name} picks up a scroll of ${sp?.name ?? "magic"}.`);
+  return [{ e: "visit", hero: h.id, object: o.id, message: `${h.name} found a Spell Scroll: {${sp?.name ?? "a spell"}}.`, ...(sp ? { text: { file: "advevent" as const, id: 135, args: [sp.name] }, components: [{ kind: "spell" as const, id: sp.id }] } : {}) }];
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+/** REFUGEE_CAMP */
+function visitRefugeeCamp({ s, w, h, o }: Visit): AdventureEvent[] {
+  if (!o.dwelling) rollRefugees(s, w, o);
+  return [{ e: "dwelling", hero: h.id, object: o.id }];
+}
+
+
+/** Obj.SHIPYARD */
+function visitShipyard({ s, w, h, o }: Visit): AdventureEvent[] {
+  if (o.owner !== h.owner) {
+    o.owner = h.owner;
+    revealFrom(s, w, o);
+    s.log.push(`${h.name} flags a shipyard.`);
+  }
+  return [{ e: "flag", object: o.id, owner: h.owner }, { e: "shipyard", hero: h.id, object: o.id }];
+}
+
+/** SPECIAL_DWELLING, 17 */
+function visitDwelling({ s, w, h, o }: Visit): AdventureEvent[] {
+  if (!dwellingOf(w, o)) return [{ e: "visit", hero: h.id, object: o.id, message: "This dwelling isn't implemented yet." }];
+  const guards = dwellingGuards(s, w, o, h);
+  if (!guards.length) return claimDwelling(s, w, h, o);
+  // The original asks first (VCMI's CGDwelling::onHeroVisit, GENRLTXT 421); the computer just fights.
+  const asked = h.offer?.kind === "attack";
+  if (asked) delete h.offer;
+  if (s.players[h.owner]?.controller !== "human" || asked) return startFight(s, w, h, o, guards, `${w.creatures[guards[0].creature]?.plural ?? "Dwelling"} guarding the dwelling`);
+  const n = guards[0].count;
+  const q = Math.max(0, [1, 5, 10, 20, 50, 100, 250, 500, 1000].findLastIndex((b) => n >= b));
+  const plural = w.creatures[guards[0].creature]?.plural ?? "creatures";
+  const textRef: TextRef = { file: "genrltxt", id: 421, args: [{ file: o.type === SPECIAL_DWELLING ? "crgen4" : "crgen1", id: o.subid }, { file: "arraytxt", id: 176 + 3 * q }, plural] };
+  h.offer = { object: o.id, kind: "attack", cost: 0 };
+  return [{ e: "offer", hero: h.id, object: o.id, kind: "attack", cost: 0, text: lineText(textRef), textRef }];
+}
+
+
+
+
+
+
+/** 33, 219 */
+function visitGarrison({ s, w, h, o }: Visit): AdventureEvent[] {
+  // Garrison: an enemy's or neutral one fights; your own lets you through.
+  const guards = mapGarrisonArmy(w, o).filter((a): a is ArmySlot => !!a);
+  if (o.owner !== h.owner && guards.length) return fight(s, w, h, { name: "Garrison", stacks: guards.map((g) => ({ ...g })), owner: o.owner >= 0 ? o.owner : undefined }, o.id);
+  // In it: the garrison window, to leave guards or take them along.
+  const window: AdventureEvent = { e: "garrison", hero: h.id, object: o.id };
+  if (o.owner !== h.owner) {
+    o.owner = h.owner;
+    revealFrom(s, w, o);
+    s.log.push(`${h.name} takes over the garrison.`);
+    return [{ e: "flag", object: o.id, owner: h.owner }, ...stepOnto(s, w, h, o), window];
+  }
+  return [...stepOnto(s, w, h, o), window];
+}
+
+
+/** Obj.PANDORAS_BOX, Obj.EVENT */
+function visitBoxOrEvent({ s, w, h, o }: Visit): AdventureEvent[] {
+  const data = mapData(w, o);
+  if (o.type === Obj.EVENT) {
+    // Events fire for the players they're set for (bit mask), humans and maybe computers.
+    const mask = typeof data.players === "number" ? data.players : 0xff;
+    const human = s.players[h.owner].controller === "human";
+    if (!(mask & (1 << h.owner)) || (!human && data.computer === false) || (human && data.human === false)) return [];
+  }
+  // A player is asked before opening a Pandora's Box (the original's line 14).
+  if (o.type === Obj.PANDORAS_BOX && s.players[h.owner]?.controller === "human") {
+    h.offer = { object: o.id, kind: "pandora", cost: 0 };
+    return [{ e: "offer", hero: h.id, object: o.id, kind: "pandora", cost: 0, text: lineText({ file: "advevent", id: 14 }), textRef: { file: "advevent", id: 14 } }];
+  }
+  return openPandora(s, w, h, o, data);
+}
+
+/** Obj.PRISON */
+function visitPrison({ s, w, h, o }: Visit): AdventureEvent[] {
+  if (mapHeroesOf(s, h.owner).length >= MAX_HEROES) return [{ e: "visit", hero: h.id, object: o.id, message: `You already have ${MAX_HEROES} heroes; the prisoner stays.` , text: { file: "advevent", id: 103 } }];
+  const data = mapData(w, o);
+  const type = typeof data.hero === "number" && data.hero >= 0 ? data.hero : randomHeroOf(s, undefined, heroesInUse(s));
+  o.removed = true;
+  w.refresh(s);
+  const gate = visitTile(w, o);
+  const g = { x: gate % w.size, y: Math.floor(gate / w.size) % w.size };
+  const freed = makeHero(s, w.data, type, h.owner, g.x, g.y, o.z, heroArmy(s, type), typeof data.name === "string" ? data.name : undefined);
+  // The map's settings for the hero, then the prisoner's own: experience, skills, artifacts...
+  customizeHero(freed, w.data, w.map.heroCustom?.[type], data);
+  if (Array.isArray(data.army) && (data.army as { creature: number }[]).some((a) => a.creature >= 0))
+    freed.army = Array.from({ length: 7 }, (_, slot) => {
+      const a = (data.army as { slot: number; creature: number; count: number }[]).find((x) => x.slot === slot);
+      return a && a.creature >= 0 ? { creature: a.creature, count: a.count } : null;
+    });
+  s.heroes.push(freed);
+  startingKit(freed);
+  catchUpLevels(s, w, freed);
+  boatIfAtSea(s, w.data, w.map, freed);
+  freed.mana = maxMana(freed);
+  w.refresh(s);
+  return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 102 }), text: { file: "advevent", id: 102 } }];
+}
+
+/** Everything else: the configurable objects, HotA's traders and services, scenery. */
+function visitOther({ s, w, h, o }: Visit): AdventureEvent[] {
+  // HotA traders and services with their own windows: Skeleton Transformer, Junkman,
+  // Warlock's Lab, Seafaring Academy, Altar of Mana, Town Gate.
+  if ((o.type === 144 && [1, 7, 9].includes(o.subid)) || (o.type === 146 && [0, 2, 3].includes(o.subid))) {
+    if (o.type === 146 && o.subid === 0) universityOffer(s, o, true);
+    return [{ e: "market", hero: h.id, object: o.id }];
+  }
+  const configured = visitRewardable(s, w, rewardCtx(s, w), h, o);
+  if (configured) return configured;
+  const handled = visitObject(s, w, objectCtx(s, w), h, o);
+  if (handled) return handled;
+  const found = bankOf(s, o);
+  if (found) {
+    const def = found.def;
+    // (The hero's player has been here now and knows how the bank stands: its "(Visited)" mark is for them.)
+    const first = !o.scouted?.includes(h.owner);
+    if (first) (o.scouted ??= []).push(h.owner);
+    if (found.bank.cleared) {
+      // Searching the dead's places again (VCMI's CBank, heroes.thelazy.net): nothing, and morale -1 until the next battle.
+      if (def.revisitMorale) {
+        h.temp ??= { morale: 0, luck: 0, from: [] };
+        if (!h.temp.from.includes(o.type)) {
+          h.temp.from.push(o.type);
+          h.temp.morale -= 1;
+        }
+        const id: Record<number, number> = { 84: 120, 85: 123, 24: 42 };
+        const message = def.empty ?? `The ${def.name} has already been plundered. Your army's morale drops.`;
+        return [{ e: "visit", hero: h.id, object: o.id, message, ...(id[o.type] ? { text: { file: "advevent" as const, id: id[o.type] } } : {}), components: [{ kind: "morale", amount: -1 }] }];
+      }
+      // The empty Pyramid: luck -2 until the next battle (VCMI's pyramid.json), once.
+      if (def.revisitLuck) {
+        h.temp ??= { morale: 0, luck: 0, from: [] };
+        const first = !h.temp.from.includes(o.type);
+        if (first) {
+          h.temp.from.push(o.type);
+          h.temp.luck += def.revisitLuck;
+        }
+        return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: 107, args: [def.name] }), text: { file: "advevent", id: 107, args: [def.name] }, ...(first ? { components: [{ kind: "luck" as const, amount: def.revisitLuck }] } : {}) }];
+      }
+      // The Ruins' tower still shows the land around (heroes.thelazy.net: the shroud goes without a fight).
+      const sight = def.levels[0].reveal;
+      if (sight) reveal(s, w, h.owner, o.x, o.y, o.z, sight);
+      if (def.empty) return [{ e: "visit", hero: h.id, object: o.id, message: def.empty }];
+      return [{ e: "visit", hero: h.id, object: o.id, message: lineText({ file: "advevent", id: o.type === 63 ? 107 : 33, args: [def.name] }), text: { file: "advevent", id: o.type === 63 ? 107 : 33, args: [def.name] } }];
+    }
+    // A player is asked first, with the bank's own line (Shipwreck, Derelict Ship, Crypt, Dragon Utopia, Pyramid, HotA's).
+    // (A computer too where it stands before the bank for the first time: once visited and not attacked, a bank tells
+    // its guards (heroes.thelazy.net, Pirate Cavern: "the overall amount of creatures can be checked in the status bar by
+    // hovering over an object already visited (not attacked) by a hero"), so a player looks and leaves; the computer
+    // may as well (aiAct.ts asked). A bank it has been to it only comes back to for the fight.)
+    if (s.players[h.owner]?.controller === "human" || first) {
+      const own: Record<number, number> = { 85: 122, 24: 41, 84: 119, 25: 47, 63: 105 };
+      h.offer = { object: o.id, kind: "attack", cost: 0 };
+      const text = def.ask ?? `${def.name}: attack the guards?`;
+      return [{ e: "offer", hero: h.id, object: o.id, kind: "attack", cost: 0, text, ...(def.ask ? {} : { textRef: { file: "advevent" as const, id: own[o.type] ?? 32, args: [def.name] } }) }];
+    }
+    return startFight(s, w, h, o, found.bank.guards, `${def.name} guards`);
+  }
+  return [{ e: "visit", hero: h.id, object: o.id, message: "Nothing happens… yet. This location isn't implemented." }];
 }
 
 export function claimDwelling(s: AdventureState, w: World, h: Hero, o: AdvObject): AdventureEvent[] {
   const events: AdventureEvent[] = [];
   if (o.owner !== h.owner) {
     o.owner = h.owner;
+    revealFrom(s, w, o);
     s.log.push(`${h.name} flags a dwelling.`);
     events.push({ e: "flag", object: o.id, owner: h.owner });
+    fillEmptyPortals(s, w, h.owner);
   }
   events.push({ e: "dwelling", hero: h.id, object: o.id });
   return events;
@@ -546,7 +452,7 @@ function placeGrailBuilding(s: AdventureState, w: World, h: Hero, o: AdvObject):
 }
 
 /** Moves the hero onto an object's tile (gates and garrisons you may pass). */
-function stepOnto(s: AdventureState, w: World, h: Hero, o: AdvObject): AdventureEvent[] {
+export function stepOnto(s: AdventureState, w: World, h: Hero, o: AdvObject): AdventureEvent[] {
   const gate = visitTile(w, o);
   if (gate < 0 || w.heroAt[gate]) return [];
   const from = w.index(h.x, h.y, h.z);
@@ -558,9 +464,9 @@ function stepOnto(s: AdventureState, w: World, h: Hero, o: AdvObject): Adventure
 }
 
 /** Lends the objects module the rules it needs. */
-function rewardCtx(s: AdventureState, w: World): RewardCtx {
+export function rewardCtx(s: AdventureState, w: World): RewardCtx {
   return {
-    addToArmy,
+    offerCreatures: (h, c, n) => offerCreatures(s, w, h, c, n),
     randomArtifact: (cls) => {
       // "TREASURE|MINOR": any of those classes.
       const tier = cls.split("|").map((c) => ART_TIER[c] ?? "").join("") || "T";
@@ -572,6 +478,7 @@ function rewardCtx(s: AdventureState, w: World): RewardCtx {
       return w.data.artifacts[id]?.name ?? "an artifact";
     },
     gainExperience: (h, xp) => gainExperience(s, w, h, xp),
+    gainSkill: (h, id, level) => gainSkill(s, w, h, id, level),
     skillName: (id) => SKILL_NAMES[id] ?? "skill",
   };
 }
@@ -579,8 +486,9 @@ function rewardCtx(s: AdventureState, w: World): RewardCtx {
 function objectCtx(s: AdventureState, w: World) {
   return {
     gainExperience: (h: Hero, xp: number) => gainExperience(s, w, h, xp),
+    gainSkill: (h: Hero, id: number, level: number) => gainSkill(s, w, h, id, level),
     fightGuards: (h: Hero, o: AdvObject, guards: { creature: number; count: number }[], name: string) => startFight(s, w, h, o, guards, name),
-    addToArmy,
+    offerCreatures: (h: Hero, c: number, n: number) => offerCreatures(s, w, h, c, n),
   };
 }
 
@@ -715,21 +623,22 @@ function reactionTo(s: AdventureState, w: World, h: Hero, o: AdvObject, characte
   let total = 0;
   for (const x of h.army) if (x) (kin.has(x.creature) && (same += x.count), (total += x.count));
   const sympathy = (same ? 1 : 0) + (same * 2 > total ? 1 : 0);
-  // Diplomacy counts 1 (none) to 4 (expert); the easiest difficulty adds one, up to 4
-  // (heroes.thelazy.net Wandering creature: "Join, Negotiate or Flee").
-  const diplomacy = Math.min(4, skillLevel(h.skills, "diplomacy") + 1 + (s.difficulty === 0 ? 1 : 0));
+  // Diplomacy counts its level, 0 (none) to 3 (expert); the easiest difficulty adds one, up to 3 (VCMI's
+  // CGCreature::takenAction, the original's code). The wiki's simplified table (heroes.thelazy.net Wandering creature:
+  // Diplomacy 1-4, gold at D+S+2) was used 11-04 to 11-20 and made monsters join, and ask gold of heroes without the
+  // skill, more than in HotA: two players' notes (2026-11-04 "the hero uses Diplomacy he hasn't got", 2026-11-18 "they
+  // join more often than in HotA"); The owner 2026-11-20: "fix to the vcmi rule". docs/vcmi-rules-audit.md has the row.
+  const diplomacy = Math.min(3, skillLevel(h.skills, "diplomacy") + (s.difficulty === 0 ? 1 : 0));
   const charisma = power + diplomacy + sympathy;
   if (charisma < character) return { kind: "fight", cost: 0 };
-  // Peaceful: they join when diplomacy and sympathy reach their mood, ask gold one or two short of
-  // it, and run off further short. HotA: a share of them may join (0: none), or only for gold.
-  const friendly = diplomacy + sympathy;
-  const willing = friendly + 2 >= character;
-  if (!willing) return data.neverFlees ? { kind: "fight", cost: 0 } : { kind: "flee", cost: 0 };
+  // Won over: they join for free when diplomacy and sympathy reach their mood, for gold when twice
+  // the diplomacy does (so without Diplomacy only kin or easy-going stacks come, never for gold). HotA: a share of
+  // them may join (0: none), or only for gold.
   if (allowJoin && !data.noJoin && Number(data.joiningPercentage ?? 100) > 0) {
-    if (!data.joinOnlyForMoney && friendly >= character) return { kind: "join", cost: 0 };
-    return { kind: "pay", cost: c.cost[6] * (o.amount ?? 1) };
+    if (!data.joinOnlyForMoney && diplomacy + sympathy + 1 >= character) return { kind: "join", cost: 0 };
+    if (diplomacy * 2 + sympathy + 1 >= character) return { kind: "pay", cost: c.cost[6] * (o.amount ?? 1) };
   }
-  // Turned down (or not allowed to join), they try to run, but fight when only just won over (C = M).
+  // Not joining (or turned down), they run when clearly outmatched, else fight (C = M fights).
   if (charisma > character && !data.neverFlees) return { kind: "flee", cost: 0 };
   return { kind: "fight", cost: 0 };
 }
@@ -798,7 +707,7 @@ export function training(o: AdvObject): { name: string; skills: [number, number]
 }
 
 /** Arena / School of Magic / School of War: the chosen primary skill (0-3). */
-function trainAt(s: AdventureState, h: Hero, o: AdvObject, skill: number): AdventureEvent[] {
+export function trainAt(s: AdventureState, h: Hero, o: AdvObject, skill: number): AdventureEvent[] {
   const { name, skills, amount: n, cost } = training(o);
   if (!skills.includes(skill)) throw new Refusal("not taught here");
   const p = s.players[h.owner];
@@ -830,8 +739,17 @@ export function resolveOffer(s: AdventureState, w: World, h: Hero, o: AdvObject,
   }
   // Treasure chest: option 0 the gold, 1 the experience (cancelling leaves the chest).
   if (offer.kind === "chest") return accept ? openChest(s, w, h, o, offer.cost, option === 1 ? 1 : 0) : [];
-  // An object that asks first (Witch Hut, Scholar, Cartographer): yes means the visit itself.
-  if (offer.kind === "confirm") return accept ? ((visitObject(s, w, objectCtx(s, w), h, o, true) ?? []) as AdventureEvent[]) : [];
+  // An object that asks first (Witch Hut, Scholar, Cartographer): yes means the visit itself. A Scholar turned down
+  // goes all the same (heroes.thelazy.net Scholar (Adventure Map): "Rejecting a skill still causes the Scholar to
+  // disappear").
+  if (offer.kind === "confirm") {
+    if (accept) return (visitObject(s, w, objectCtx(s, w), h, o, true) ?? []) as AdventureEvent[];
+    if (o.type === 81) {
+      o.removed = true;
+      w.refresh(s);
+    }
+    return [];
+  }
   // A finished quest (or a Border Guard with its key): yes goes ahead with the visit.
   if (offer.kind === "quest") {
     if (!accept) return [];
@@ -842,6 +760,7 @@ export function resolveOffer(s: AdventureState, w: World, h: Hero, o: AdvObject,
   if (offer.kind === "flee") {
     if (accept) return startFight(s, w, h, o);
     o.removed = true;
+    o.beatenBy = h.owner;
     w.refresh(s);
     s.log.push(`The ${c?.plural ?? "monsters"} flee.`);
     // (Let go, they just leave: VCMI's CGCreature::fleeDecision says nothing.)
@@ -859,17 +778,53 @@ export function resolveOffer(s: AdventureState, w: World, h: Hero, o: AdvObject,
   // HotA: only the map's share of them joins (the price is for all).
   const joining = joiningCount(w, o);
   // No room: they wait in the original's garrison window for the player to make some.
-  const full = !addToArmy(h, o.subid, joining);
-  if (full && s.players[h.owner]?.controller !== "human") throw new Refusal("There's no room in the army for them.");
-  if (full) h.joiners = [{ creature: o.subid, count: joining }, null, null, null, null, null, null];
+  if (s.players[h.owner]?.controller !== "human" && !h.army.some((x) => !x || x.creature === o.subid)) throw new Refusal("There's no room in the army for them.");
   gold[6] -= offer.cost;
+  const full = !offerCreatures(s, w, h, o.subid, joining);
   o.removed = true;
+  o.beatenBy = h.owner;
   h.maxMovement = maxMovement(w, h);
   w.refresh(s);
-  if (full) return [{ e: "joiners", hero: h.id }, ...monsterReward(s, w, h, o)];
+  if (full) return monsterReward(s, w, h, o);
   s.log.push(`${joining} ${c?.plural ?? "creatures"} join ${h.name}.`);
   // (They just join: VCMI's CGCreature::joinDecision says nothing more.)
   return monsterReward(s, w, h, o);
+}
+
+/**
+ * Is this another player's town with someone to fight in it (troops in the garrison or a hero up there)? Such a town is
+ * attacked from the tile before its gate: the step is paid for, the hero stays outside, and after a won siege the town
+ * is the attacker's but the hero still has to walk in (the original's rule; VCMI's CGTownInstance blocks the visit
+ * while passableFor is false, and its tracker notes that in H3 "our hero does not even need to enter the town" to
+ * flag it; A player, 2026-11-19). An empty town is walked into and taken, as before.
+ */
+export function heldAgainst(s: AdventureState, h: Hero, o: AdvObject): boolean {
+  if (!o.town || o.owner === h.owner || (o.owner >= 0 && allied(s, o.owner, h.owner))) return false;
+  return o.town.garrison.some((x) => x) || !!garrisonHero(s, o);
+}
+
+/**
+ * The visit a watching monster interrupted (Hero.thenVisit), once that monster is dealt with and the hero still
+ * stands: the mine is flagged, the windmill visited. Nothing while the fight or the monster's question is still on;
+ * another monster watching the same spot comes first.
+ */
+export function visitBehindGuard(s: AdventureState, w: World, h: Hero): AdventureEvent[] {
+  if (h.thenVisit === undefined) return [];
+  if (h.offer || Object.values(s.battles).some((pb) => pb.hero === h.id)) return [];
+  const o = s.objects[h.thenVisit];
+  delete h.thenVisit;
+  if (h.removed || !o || o.removed) return [];
+  w.refresh(s);
+  const at = w.index(h.x, h.y, h.z);
+  // (Where the hero stands, or the entrance it faces from the tile before.)
+  const tile = w.visitBy[at] === o.id + 1 ? at : visitTile(w, o);
+  if (tile < 0 || Math.abs((tile % w.size) - h.x) > 1 || Math.abs((Math.floor(tile / w.size) % w.size) - h.y) > 1) return [];
+  const guard = w.guardedBy[tile] ? s.objects[w.guardedBy[tile] - 1] : undefined;
+  if (guard && guard !== o) {
+    h.thenVisit = o.id;
+    return [...meetMonster(s, w, h, guard), ...visitBehindGuard(s, w, h)];
+  }
+  return visit(s, w, h, o);
 }
 
 /** A town or mine changes hands. */
@@ -895,10 +850,29 @@ export function captureObject(s: AdventureState, w: World, h: Hero, o: AdvObject
       if (!t.built.includes(B.CITY_HALL)) t.built.push(B.CITY_HALL);
       s.log.push(`${o.name ?? "The town"}'s Capitol falls: one Capitol to a kingdom.`);
     }
-    learnFromGuild(s, w, h, o);
-    out.push({ e: "town", hero: h.id, object: o.id });
+    // A Portal of Summoning draws on its new owner's dwellings now (VCMI's setPortalDwelling on capture).
+    if (hasSpecial(o, "dungeon", SPECIAL.s3)) rollPortal(s, w, o);
+    // The hero that walked into an empty town is in it: the guild's spells learnt, the town screen opened. One that
+    // took it in a siege stands before the gate still (heldAgainst) and has yet to walk in; the town is told as taken
+    // (the screen may open for a look, EXTRAS openTakenTown, with nobody visiting).
+    if (w.visitBy[w.index(h.x, h.y, h.z)] === o.id + 1) out.push(...enterTown(s, w, h, o), { e: "town", hero: h.id, object: o.id });
+    else out.push({ e: "townTaken", hero: h.id, object: o.id });
   }
   return out;
+}
+
+/**
+ * A hero comes into its own town, however it got there (walked in, was hired there, took the town, came by Castle Gate
+ * or Town Portal): the guild's spells are learnt and the town's buildings give what they give a visitor (Wall of
+ * Knowledge and its kin once per hero, the Stables, the Mystic Pond...), each with its message. VCMI's
+ * visitCastleObjects, called from every one of these; a 2026-11-13 note: "Wall of wisdom doesn't trigger on new hero".
+ */
+export function enterTown(s: AdventureState, w: World, h: Hero, o: AdvObject): AdventureEvent[] {
+  learnFromGuild(s, w, h, o);
+  const gifts = visitTownSpecials(s, o, h, { maxMana, gainExperience: (x, xp) => gainExperience(s, w, x, xp) });
+  for (const g of gifts) s.log.push(g.message.replace(/[{}]/g, "").replace(/\n+/g, " "));
+  h.maxMovement = maxMovement(w, h);
+  return gifts.map((g) => ({ e: "visit" as const, hero: h.id, object: o.id, ...g }));
 }
 
 export { experienceForLevel };

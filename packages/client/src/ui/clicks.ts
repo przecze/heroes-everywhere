@@ -29,7 +29,9 @@ export function clickEveryButton(app: Application): void {
     "pointerdown",
     (e) => {
       startPress();
-      if (e.button !== 0 || e.target !== events.domElement) return;
+      // (A press before the first frame was drawn: Pixi has no stage to test yet, and its hitTest threw, a player's
+      // [auto] report 2026-11-10.)
+      if (e.button !== 0 || e.target !== events.domElement || !events.rootBoundary.rootTarget) return;
       events.mapPositionToPoint(at, e.clientX, e.clientY);
       if (pressedButton(events.rootBoundary.hitTest(at.x, at.y))) void playSound("button");
     },

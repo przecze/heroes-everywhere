@@ -44,6 +44,12 @@ export const Obj = {
   ABANDONED_MINE: 220,
 } as const;
 
+/**
+ * A random object the map's start resolves into a real one (artifact, hero, monster, resource, town, dwelling): left as
+ * it is, the map shows the editor's placeholder picture (2026-11-07).
+ */
+export const isRandomPlaceholder = (type: number) => (type >= Obj.RANDOM_ART && type <= Obj.RANDOM_TOWN) || (type >= Obj.RANDOM_MONSTER_L5 && type <= Obj.RANDOM_MONSTER_L7) || (type >= 216 && type <= 218);
+
 export const RESOURCE_NAMES = ["Wood", "Mercury", "Ore", "Sulfur", "Crystal", "Gems", "Gold"];
 
 export interface ArmySlot {
@@ -83,6 +89,8 @@ export interface AdvObject extends Pos {
   link?: number;
   /** The map's identifier for quests that target this object. */
   ident?: number;
+  /** The player whose hero beat this wandering stack (won over, scared off or bribed too): only they finish a quest to defeat it. */
+  beatenBy?: number;
   /** Per-object state rolled on first use (a Witch Hut's skill, a shrine's spell...). */
   data?: Record<string, unknown>;
   /** Week number of the last visit, for objects that refill weekly. */
@@ -93,7 +101,7 @@ export interface AdvObject extends Pos {
   weekSeen?: number[];
   /** Heroes that have used this once-per-hero object. */
   visitors?: number[];
-  /** Players who have visited it and so know what it holds (a Witch Hut's skill, a shrine's spell). */
+  /** Players who have visited it and so know what it holds (a Witch Hut's skill, a shrine's spell, whether a creature bank was plundered). */
   scouted?: number[];
 }
 
@@ -106,6 +114,11 @@ export interface Hero extends Pos {
   female?: boolean;
   owner: number;
   heroClass: number;
+  /**
+   * The map editor's patrol (a hero placed on the map): while the computer plays it, the hero keeps within `r` tiles
+   * (Manhattan) of where it was placed, and with 0 stands still (VCMI's CPathfinderHelper patrol states).
+   */
+  patrol?: { x: number; y: number; z: number; r: number };
   /** AI (fresh engine): the hero takes a treasure chest's experience, not its gold. */
   aiChestXp?: boolean;
   movement: number;
@@ -145,9 +158,17 @@ export interface Hero extends Pos {
   /** An offer to answer; "ask": a configurable object's reward number `cost`. */
 /** Creatures that joined with no room for them, waiting in the garrison window's upper row. */
   joiners?: (ArmySlot | null)[];
+  /** Joiners not told yet: the next `joinerEvents` opens their window. */
+  joinersNew?: boolean;
   /** Joiners bought at a map dwelling: those not taken go back to it, their price refunded (`price`: one creature's). */
   joinersFrom?: { object: number; slot: number; creature: number; price: number[] };
     offer?: { object: number; kind: "join" | "pay" | "flee" | "ask" | "primary" | "confirm" | "chest" | "attack" | "pandora" | "quest" | "script"; cost: number };
+  /**
+   * What the hero was walking to when a monster watching the way stopped it (an object's id): visited once that
+   * monster is beaten, has fled or has joined, as the original goes on with the visit after the fight (VCMI's
+   * visitDestAfterVictory). The owner, 2026-11-14: the Sawmill behind the Leprechauns wasn't taken after the fight.
+   */
+  thenVisit?: number;
   /** A map script waiting for this hero's player to answer its question (scripts.ts). */
   script?: PausedScript;
   /** The class the hero is called by instead of its own (a GENRLTXT line: Gem the Sorceress in her campaigns). */
@@ -192,6 +213,8 @@ export interface Hero extends Pos {
   garrison?: number;
   /** The map's identifier for quests that target this hero. */
   ident?: number;
+  /** The player who last beat this hero in battle: only they finish a quest to defeat it (heroes.thelazy.net Quest Guard). */
+  beatenBy?: number;
   /** Morale / luck from visited objects until the next battle, and which object types gave them. */
   temp?: { morale: number; luck: number; from: number[] };
   /** The boat (object id) the hero is sailing in. */
@@ -207,11 +230,15 @@ export interface Hero extends Pos {
   removed?: boolean;
   /** In a player's view (playerView.ts): a rival's hero out of sight, nothing of it known but who it is. */
   unseen?: true;
+  /** In a computer player's view: days since this rival hero, out of sight, was last seen where it stands (aiView.ts). */
+  aiAgo?: number;
 }
 
 export interface Player {
   color: number;
   controller: "human" | "ai" | "none";
+  /** A computer seat that a check plays as a person would (the growth check's raider): rivals price its moves as a person's (plan/race.ts). */
+  asPerson?: boolean;
   resources: number[];
   alive: boolean;
   faction?: string;
@@ -223,6 +250,8 @@ export interface Player {
   team?: number;
   /** Day the player lost its last town; with no town for 7 days the player is out. */
   townlessSince?: number;
+  /** Holds no town now (on the clock or not): what the computer's hunger for a town reads. */
+  noTown?: boolean;
   /** Out of the game by the map's special loss condition (its type), or -1 for the standard one. */
   lostBy?: number;
   /** Used a cheat code (the score screen says so). */
@@ -234,7 +263,7 @@ export interface Player {
   /** AI: the last day its heroes had nowhere to go on their island (it then builds shipyards and boats). */
   aiStuck?: number;
   /** AI: which engine plays this computer player (aiSearch.ts engineOf); unset: the game's default, "fix" (AI_ENGINE overrides; "base" is the classic AI before 2026-11-02). */
-  aiEngine?: "base" | "search" | "tuned" | "fix" | "roles" | "fresh";
+  aiEngine?: "base" | "search" | "tuned" | "fix" | "roles" | "fresh" | "plan";
   /** AI (fix / roles engines): the day a guard was left in each town of ours (aiRoles.ts guarded). */
   aiGuards?: Record<number, number>;
   /** AI (roles engine): its main hero (aiRoles.ts keptMain). */
@@ -245,6 +274,11 @@ export interface Player {
   aiDiary?: { day: number; lines: string[] }[];
   /** AI on a player's view (aiView.ts): rivals' heroes as last seen (where, the army, the day), kept a few days after they went out of sight. */
   aiSeen?: Record<number, { x: number; y: number; z: number; day: number; army: (ArmySlot | null)[]; primary: number[]; maxMovement: number }>;
+  /** AI: by rival hero, its army as last seen without Disguise (aiView.ts remember). */
+  aiHonest?: Record<number, { day: number; army: (ArmySlot | null)[] }>;
+  /** The computer's memory of the map: garrisons, towns and monsters it saw on ground hidden since (a Necropolis's Cover
+   * of Darkness takes the land around its town out of the view every morning), as last seen (aiView.ts remember). */
+  aiPlaces?: Record<number, AdvObject>;
   /** AI: its personality (aiPersonality.ts), from the map's AI tactic or the setup; none: the standard AI. */
   personality?: Personality;
   /** Keys from Keymaster's Tents (colours 0..7). */
@@ -382,7 +416,8 @@ export type Component =
   | { kind: "mana"; amount: number }
   | { kind: "skill"; id: number; level: number }
   | { kind: "creature"; id: number; amount?: number }
-  | { kind: "artifact"; id: number }
+  /** `spell`: the spell of a Spell Scroll. */
+  | { kind: "artifact"; id: number; spell?: number }
   | { kind: "spell"; id: number }
   | { kind: "luck"; amount: number }
   | { kind: "morale"; amount: number };

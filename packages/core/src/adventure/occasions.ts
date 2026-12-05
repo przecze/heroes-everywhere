@@ -5,11 +5,10 @@
 import type { H3Map } from "@heroes/formats";
 import { SPELL } from "../spells.ts";
 import type { BattleState } from "../battle/state.ts";
-import { asCreature, castSpell } from "../battle/magic.ts";
-import { type GameData } from "./create.ts";
-import { type TerrainLook } from "./rmg.ts";
+import { castSpell } from "../battle/magic.ts";
+import type { GameData } from "./create.ts";
 import { type SceneSpec, generateScene, parseSceneName, sceneName } from "./scenes.ts";
-import { B } from "./town.ts";
+import { B } from "./buildings.ts";
 import { type AdventureState, type Hero, Obj } from "./types.ts";
 import { Terrain, type World, maskTiles } from "./world.ts";
 
@@ -87,7 +86,7 @@ const SPELL_STAGE: Record<number, { battle: (b: BattleState, data: GameData) => 
       if (!first) return;
       const curse = data.spells?.[SPELL.CURSE];
       if (curse) (b.spells ??= {})[SPELL.CURSE] = curse;
-      asCreature({ name: "the dark", mastery: 1, power: 1, duration: 5 }, () => castSpell(b, 1, SPELL.CURSE, first.pos, []));
+      castSpell(b, 1, SPELL.CURSE, first.pos, [], undefined, { name: "the dark", mastery: 1, power: 1, duration: 5 });
     },
     why: "a stack of ours cursed",
   },
@@ -240,8 +239,8 @@ export function parseOccasionName(file: string): SceneSpec | null {
 export const occasionName = (c: SceneSpec) => `occasion:${sceneName(c).slice(6)}`;
 
 /** The occasion's map: the scene's, changed. */
-export function generateOccasion(data: GameData, c: SceneSpec, look?: TerrainLook): H3Map {
-  const m = generateScene(data, c, look);
+export function generateOccasion(data: GameData, c: SceneSpec): H3Map {
+  const m = generateScene(data, c);
   sceneOccasion(c)?.map?.(m, data);
   return m;
 }

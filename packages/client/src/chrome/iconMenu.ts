@@ -17,12 +17,13 @@ import { langSources } from "../i18n/langSources.ts";
 import { previewSlug } from "../previewBuild.ts";
 import { openCreditsHere } from "../ui/about.ts";
 import { goTo } from "./views.ts";
-import { closeMenuViews } from "./layers.ts";
+import { closeMenuViews } from "./menuViews.ts";
 import { offlineProgress, onOfflineProgress } from "../offline.ts";
 import { pageWindow, type PageWindow } from "./look.ts";
 import { applyIcons } from "../ui/htmlIcons.ts";
 import { track } from "../usage.ts";
 import { isOffline, onNetChange } from "../netState.ts";
+import { padSeen, setShowcase, showcaseOn } from "../pad/showcase.ts";
 
 interface Tile {
   key: string;
@@ -161,6 +162,8 @@ const PLAY: Tile[] = [
   { key: "rotate", ico: "turn", name: () => tr("Rotate"), act: () => void turnScreen(), shown: () => touchNow(), help: () => tr("Turn the game between upright and sideways") },
   { key: "thumbs", ico: "layout", name: () => tr("One-handed"), act: () => toggleThumbs(), shown: () => false && touchNow() && !heldUpright() && !screenSize.portrait && !screenSize.sideways, help: () => tr("Held sideways: both hands, or one thumb, left or right") },
   { key: "layout", ico: "layout", name: () => tr("Layouts"), act: () => toggleLayouts(), shown: () => !touchNow(), help: () => tr("Switch the layout: desktop, phone, upright, one-handed") },
+  // A see-through controller over the page, its buttons lit as they are pressed, for recording how it plays (2026-11-17).
+  { key: "padShow", ico: "pad", name: () => (showcaseOn() ? tr("Controller shown") : tr("Show controller")), act: () => setShowcase(!showcaseOn()), keep: true, shown: padSeen, help: () => tr("A see-through controller at the left side of the screen, its buttons lit as you press them, for recording") },
   { key: "sound", ico: "sound", name: () => (isMuted() ? tr("Sound: off") : tr("Sound: on")), act: () => setMuted(!isMuted()), keep: true, help: () => tr("Mute or unmute the game's music and sounds") },
   { key: "full", ico: "full", name: () => tr("Full screen"), act: press("menuFull"), shown: there("menuFull"), help: () => tr("The game fills the whole screen; press again to leave") },
   { key: "chat", net: true, ico: "chat", name: () => $("chatOpen")?.textContent?.trim() || tr("Chat"), act: press("chatOpen"), shown: there("chatOpen"), badge: () => /\((\d+\+?)\)/.exec($("chatOpen")?.textContent ?? "")?.[1] ?? "", help: helpOf("chatOpen") },

@@ -9,36 +9,31 @@
 // dragging on it moves an aiming ring over the field (the stack's move or attack shows as a hover
 // would) with a magnifier of that spot over the thumb (loupe.ts), and lifting the thumb acts there
 // (without the magnifier, settings.ts battleLoupe, a tap on the pad confirms). The message and the queue take the other side.
+// Its parts: each layout's numbers in touchGeometry.ts (tested), the Menu's window and pictures in touchMenu.ts, the
+// upright band over the field in touchUpright.ts, the touchpad's teaching in touchPad.ts.
 import type { CreatureStats } from "@heroes/core";
-import { Container, Graphics, Sprite, type Texture, TilingSprite } from "pixi.js";
-import { creaturePortrait } from "../assets.ts";
-import { type GameText, WHITE, YELLOW, placeByText } from "../text.ts";
-import { DefButton, FingerArea, blankButton, helpRow, label, textButton, windowFrame } from "../ui/kit.ts";
+import { Container, Graphics, type Texture } from "pixi.js";
+import { WHITE } from "../text.ts";
+import { DefButton, FingerArea, helpRow, label, textButton } from "../ui/kit.ts";
 import { type Modals } from "../ui/modals.ts";
-import { canvasBox, cutoutTop, fingerPx, navBarRight, oneHand, pageButtons, phoneSized, screenSize } from "../ui/screen.ts";
+import { canvasBox, fingerPx, navBarRight, oneHand, pageButtons, phoneSized, screenSize } from "../ui/screen.ts";
 import { BAR_Y, SCREEN_H, SCREEN_W } from "./layout.ts";
 import { extra } from "../settings.ts";
-import { CPRESULT, RIM, consoleBox } from "../ui/blocks/windowParts.ts";
-import { phoneFrame } from "../ui/blocks/phoneWindow.ts";
-import { GOLD as GOLD_TRIM } from "../ui/blocks/menuBlocks.ts";
+import { consoleBox } from "../ui/blocks/windowParts.ts";
 import { queueCell } from "./queueCell.ts";
 import { PLAYER_RGB } from "../map/minimap.ts";
 import { tr, said, fmt, join, type Text, NONE } from "../i18n/index.ts";
 import { holdTip } from "../ui/holdTip.ts";
 import { playSound } from "../audio.ts";
-import { PadTips, stored } from "./touchPad.ts";
+import { type PadHandlers, PadTips, padPanel } from "./touchPad.ts";
+import { Reading } from "./touchReading.ts";
+import { FAR_ROOM, type SideScreen, compactGrid, fieldScale, fieldTop, fieldX, isCompact, thumbRow, uprightRows } from "./touchGeometry.ts";
+import { type MenuItem, iconChoice, menuPicture } from "./touchMenu.ts";
+import { UPRIGHT_TOP, fillUprightBand, uprightFieldTop } from "./touchUpright.ts";
+import { told } from "../once.ts";
 
 /** Below the page's Feedback button, which sits in the top right corner on touch screens. */
 const HINT_Y = 64;
-/** The field's last hexes end here (x 58-741): past it there's only the enemy hero, which may lie under the navigation bar. */
-const HEX_RIGHT = 745;
-/** One-handed: the least room on the far side for the message and the queue (else the message goes over the field's top, and no queue). */
-const FAR_ROOM = 160;
-/** Upright: the band over the field for the heroes and who moves next (canvas pixels; the screen is 800 across). */
-export const UPRIGHT_TOP = 126;
-/** Upright: where the field starts on the canvas: the band under a camera's (the punch hole sat over the middle of who
- * moves next: the owner, 2026-11-03). */
-export const uprightFieldTop = () => UPRIGHT_TOP + cutoutTop();
 
 /** The stack whose turn it is, as the card under the message shows it. */
 export interface TurnCard {
@@ -88,28 +83,8 @@ export class BattleTouch {
   /** A finger on a queue row (or the mouse over it) points at that stack on the field; null when it lifts. */
   onQueuePoint: (unit: number | null) => void = () => {};
   private hintBox: Container | null = null;
-  /**
-   * The message's pictures kept from one draw to the next (2026-11-03: each pad move redrew the whole
-   * reading room, every log line and the leather made again as new pictures, 0.2-0.7 s a move and the heap filling up
-   * till the browser stopped to clear it). A label is drawn once for its words, colour and width; the rest is reused.
-   */
-  private kept = new Map<string, Container>();
-  private keptNow = new Map<string, number>();
-  private keep<T extends Container>(key: string, make: () => T): T {
-    // (The same words twice in one draw, a stack waiting two turns running: each its own.)
-    const n = this.keptNow.get(key) ?? 0;
-    this.keptNow.set(key, n + 1);
-    const k = `${key}\u0002${n}`;
-    let c = this.kept.get(k) as T | undefined;
-    if (!c || c.destroyed) this.kept.set(k, (c = make()));
-    this.usedNow.add(k);
-    return c;
-  }
-  private usedNow = new Set<string>();
-  /** A label of the message, kept (keep()). */
-  private keptLabel(t: Text, color: readonly [number, number, number], width: number): GameText {
-    return this.keep(`${String(t)}\u0001${color.join()}\u0001${width}`, () => label(t, "medfont", color, "left", width));
-  }
+  /** The message, the log and the reading room, as pictures (touchReading.ts). */
+  private readonly reading = new Reading((w, h) => this.backing(w, h));
   private hint: Text = NONE;
   private card: TurnCard | null = null;
   /** Auto combat on: a line under the message says how to take over (the blows replace the turn's line). */
@@ -124,10 +99,10 @@ export class BattleTouch {
   fieldK = 1;
   /** One-handed: the touchpad and what it tells the view. */
   private pad: Container | null = null;
-  private padHandlers: { start: () => void; drag: (dx: number, dy: number, at?: { x: number; y: number }) => void; release: (moved: boolean) => void; tap: () => void } | null = null;
+  private padHandlers: PadHandlers | null = null;
 
   /** One-handed play: what dragging and tapping the touchpad do (view.ts). */
-  setPad(h: BattleTouch["padHandlers"]) {
+  setPad(h: PadHandlers | null) {
     this.padHandlers = h;
   }
 
@@ -154,52 +129,30 @@ export class BattleTouch {
     return Math.ceil(58 / screenSize.css);
   }
 
-  /**
-   * A sideways phone whose room right of the field, less the navigation bar, can't take a column of
-   * finger-sized buttons (732 CSS pixels wide and less): the field moves right, as far as keeps its
-   * hexes clear of the bar, and everything to press goes in the left-hand column, under the message.
-   */
+  /** The screen as the layouts' geometry sees it (touchGeometry.ts). */
+  private get screen(): SideScreen {
+    const { w, ox, touch, portrait } = screenSize;
+    return { w, ox, touch, portrait, phone: phoneSized(), hand: this.hand, finger: this.finger, navBar: navBarRight(), page: pageButtons() };
+  }
+
+  /** A narrow sideways phone: everything to press in the left-hand column (touchGeometry.ts isCompact). */
   get compact() {
-    if (!screenSize.touch || !phoneSized() || screenSize.portrait || this.hand) return false;
-    return screenSize.ox - navBarRight() < (48 * this.finger) / 36 + 16;
+    return isCompact(this.screen);
   }
 
-  /** Where the field's left edge goes on the canvas (landscape): the middle, or right of a wide left-hand column (compact). */
+  /** Where the field's left edge goes on the canvas (landscape; touchGeometry.ts). */
   fieldX() {
-    const { ox, w } = screenSize;
-    // One-handed on the right: the field moves left until a finger-sized column fits beside the bar.
-    if (this.hand === "right") {
-      // (Room on the left too narrow for the message and the queue: none, the field at the edge.)
-      const x = Math.max(0, Math.min(ox, w - SCREEN_W * this.fieldScale() - navBarRight() - (48 * this.finger) / 36 - 16));
-      return x < FAR_ROOM ? 0 : x;
-    }
-    if (!this.compact) return ox;
-    const k = this.fieldScale();
-    return k < 1 ? w - navBarRight() - SCREEN_W * k : Math.max(ox, Math.min(2 * ox, w - navBarRight() - HEX_RIGHT));
+    return fieldX(this.screen);
   }
 
-  /**
-   * Sideways phones: how big the field is drawn (view.ts). Compact, all of it, the heroes too, sits
-   * between the left-hand column (clear of the page's buttons: menu, full screen, Feedback) and the
-   * navigation bar; one-handed, under the page's buttons; 1 when it fits as it is.
-   */
+  /** Sideways phones: how big the field is drawn (view.ts; touchGeometry.ts). */
   fieldScale() {
-    // One-handed the page's buttons share the top with the message (they covered a hero): the field
-    // starts under them, drawn smaller (the thumb plays it with the touchpad).
-    // (Phones show the field down to the bar's top only.)
-    if (this.hand) return Math.min(1, (SCREEN_H - this.fieldTop()) / BAR_Y);
-    if (!this.compact) return 1;
-    const { ox, w } = screenSize;
-    const p = pageButtons();
-    const left = Math.max(Math.min(2 * ox, w - navBarRight() - HEX_RIGHT), p ? p.left + 6 : 0);
-    return Math.min(1, (w - navBarRight() - left) / SCREEN_W);
+    return fieldScale(this.screen);
   }
 
   /** One-handed: how far down the canvas the field starts (under the page's buttons); else 0. */
   fieldTop() {
-    if (!this.hand) return 0;
-    const p = pageButtons();
-    return p ? p.bottom + 4 : 0;
+    return fieldTop(this.screen);
   }
 
   /** The field's width on the canvas (landscape; drawn smaller on a compact phone). */
@@ -239,7 +192,7 @@ export class BattleTouch {
   reset() {
     this.layer.removeChildren().forEach((c) => c.destroy({ children: true }));
     this.hintBox = null;
-    this.kept.clear();
+    this.reading.forget();
     this.buttons = [];
     this.menu = null;
     this.queue = new Container();
@@ -362,17 +315,11 @@ export class BattleTouch {
     const row = padHand ? shown(1) : [];
     if (row.length) {
       // As few rows as keep them finger-sized: a narrow room (the navigation bar's side) stacks them.
-      const avail = (padHand === "right" ? right - this.navBar : left) - 16;
-      const fit = (cols: number) => Math.min(2, (avail - (cols - 1) * 8) / (cols * 48));
-      let cols = row.length;
-      while (cols > 1 && fit(cols) < 1.2 && Math.ceil(row.length / (cols - 1)) * (36 * fit(cols - 1) + 8) <= BAR_Y * 0.45) cols--;
-      const kr = fit(cols);
-      const rows = Math.ceil(row.length / cols);
-      const rowW = cols * 48 * kr + (cols - 1) * 8;
+      const g = thumbRow(row.length, (padHand === "right" ? right - this.navBar : left) - 16);
       row.forEach(({ sprite }, i) => {
-        sprite.scale.set(kr);
-        const r = Math.floor(i / cols);
-        sprite.position.set(Math.round(this.roomX(padHand!) - rowW / 2 + (i % cols) * (48 * kr + 8)), Math.round(BAR_Y - (rows - r) * (36 * kr + 8)));
+        sprite.scale.set(g.k);
+        const p = g.at(i, this.roomX(padHand!));
+        sprite.position.set(Math.round(p.x), Math.round(p.y));
       });
     }
     for (const side of [0, 1] as const) {
@@ -416,16 +363,11 @@ export class BattleTouch {
     }
     if (!this.tactics) items.push(...this.buttons.filter((t) => t.sprite.visible && t.side === 1).map((t) => t.sprite));
     const GAP = 8;
-    const cols = items.length > 1 ? 2 : 1;
-    const k = Math.min(2.4, (w - 16 - (cols - 1) * GAP) / cols / 48);
-    const rows = Math.ceil(items.length / cols);
-    const cellW = 48 * k;
-    const cellH = 36 * k;
-    const top = SCREEN_H - 8 - rows * cellH - (rows - 1) * GAP;
-    const gridW = cols * cellW + (cols - 1) * GAP;
+    const { k, top, at } = compactGrid(items.length, w);
     items.forEach((c, i) => {
       c.scale.set(k);
-      c.position.set(Math.round(x0 + (w - gridW) / 2 + (i % cols) * (cellW + GAP)), Math.round(top + Math.floor(i / cols) * (cellH + GAP)));
+      const p = at(i, x0);
+      c.position.set(Math.round(p.x), Math.round(p.y));
     });
     this.gridTop = top;
     if (this.tactics) {
@@ -466,8 +408,6 @@ export class BattleTouch {
     };
     const natural = items.reduce((w, c) => w + face(c).w, 0) + (items.length - 1) * 12;
     const tallest = Math.max(1, ...items.map((c) => c.height));
-    const k = Math.min(Math.max(2, this.finger / tallest), (SCREEN_W - 16) / Math.max(1, natural));
-    const rowH = tallest * k;
     // Down to the page's foot (the page stops above a real inset itself); this layer starts at the field's top.
     let foot = screenSize.h - uprightFieldTop() - Math.ceil(6 / screenSize.css);
     // The page's Menu and Feedback (the same buttons as on every screen) sit at the foot here (style.css ownButtons):
@@ -476,16 +416,10 @@ export class BattleTouch {
     // reading it as the top put the buttons, the pad and the message above the field, out of sight.)
     const fb = canvasBox(document.getElementById("fbToggle"));
     if (fb) foot = Math.min(foot, Math.floor(fb.y) - uprightFieldTop() - 8);
-    const fieldBottom = Math.round(BAR_Y * this.fieldK);
-    // From the foot up (2026-10-27: the buttons at the bottom are good; the magnifier above the pad, below the
-    // field): the buttons, the touchpad over them (the thumb's sweep), and between the pad and the field the reading
-    // room: the last blows or the stack picked, where the magnifier comes up while aiming, right under what it shows.
-    const rowY = Math.round(foot - rowH);
-    const room = rowY - fieldBottom - 3 * 12;
-    // The pad a thumb's sweep; the reading room keeps at least the magnifier's size.
-    const padH = Math.round(Math.max(110, Math.min(190, room - Math.max(190, room * 0.45))));
-    const padY = rowY - 12 - padH;
-    let x = Math.round((SCREEN_W - natural * k) / 2);
+    // From the foot up: the buttons, the touchpad over them, and between the pad and the field the reading room (the
+    // last blows or the stack picked, where the magnifier comes up while aiming, right under what it shows).
+    const { k, rowY, rowX, pad, readTop, readBottom } = uprightRows({ natural, tallest, finger: this.finger, foot, fieldBottom: Math.round(BAR_Y * this.fieldK) });
+    let x = rowX;
     for (const c of items) {
       const f = face(c);
       c.scale.set(k);
@@ -493,9 +427,9 @@ export class BattleTouch {
       x += (f.w + 12) * k;
     }
     this.gridTop = rowY;
-    this.readTop = fieldBottom + 10;
-    this.readBottom = padY - 10;
-    this.drawPad({ x: 12, y: padY, w: SCREEN_W - 24, h: padH });
+    this.readTop = readTop;
+    this.readBottom = readBottom;
+    this.drawPad(pad);
     this.drawTop();
     this.drawHint();
   }
@@ -601,73 +535,16 @@ export class BattleTouch {
     t.visible = true;
     if (!t.parent) this.layer.addChild(t);
     t.position.set(0, -UPRIGHT_TOP + 6);
-    // (In t: the band from -6 to UPRIGHT_TOP - 6.)
-    const y0 = -6;
-    // (Under a camera's band the ground goes on up to the screen's top: the band's own pieces start under it.)
-    const cut = cutoutTop();
-    t.addChild(this.ground ? Object.assign(new TilingSprite({ texture: this.ground, width: SCREEN_W, height: UPRIGHT_TOP + cut }), { y: y0 - cut }) : new Graphics().rect(0, y0 - cut, SCREEN_W, UPRIGHT_TOP + cut).fill(0x3a2814));
-    void phoneFrame(SCREEN_W, UPRIGHT_TOP, this.player).then((rim) => {
-      if (gen !== this.topDraws || t.destroyed) return rim.destroy({ children: true });
-      rim.y = y0;
-      t.addChildAt(rim, 1);
-    });
-    // Inside the rim, a few pixels clear of it.
-    const inX = RIM + 6;
-    const inY = y0 + RIM + 4;
-    const H = UPRIGHT_TOP - 2 * RIM - 8;
-    const box = CPRESULT.parts.portrait;
-    const kb = this.portraitBox ? H / box.h : 0;
-    const faceW = this.portraitBox ? Math.round(58 * kb) : Math.round((H * 58) / 64);
-    const faceH = this.portraitBox ? Math.round(64 * kb) : H;
-    const outer = this.portraitBox ? Math.round(box.w * kb) : faceW + 4;
-    let x0 = inX;
-    let x1 = SCREEN_W - inX;
-    for (const side of [0, 1] as const) {
-      const f = this.heroFaces[side];
-      if (!f) continue;
-      const bx = side === 0 ? inX : SCREEN_W - inX - outer;
-      const x = this.portraitBox ? bx + Math.round(6 * kb) : bx + 2;
-      const y = inY + (this.portraitBox ? Math.round(6 * kb) : 0);
-      if (this.portraitBox) t.addChild(Object.assign(new Sprite(this.portraitBox), { x: bx, y: inY, width: outer, height: H, label: "part: portrait" }));
-      else t.addChild(new Graphics().rect(x - 2, inY - 2, faceW + 4, H + 4).fill(this.sideFlags[side]));
-      const pic = Object.assign(new Sprite(f.tex), { x, y, width: faceW, height: faceH });
-      pic.eventMode = "static";
-      pic.cursor = "pointer";
-      pic.label = `button: ${side === 0 ? "left" : "right"} hero`;
-      pic.on("pointertap", f.onTap);
-      // Held, the same (a hold is "rightdown", touch.ts; The owner's note 2026-10-30: in the tactics phase it did nothing).
-      pic.on("rightdown", f.onTap);
-      t.addChild(pic);
-      // The thin gold line between the portrait and the queue (the windows' trim between parts).
-      const lx = side === 0 ? bx + outer + 8 : bx - 10;
-      t.addChild(new Graphics().rect(lx, inY + 2, 2, H - 4).fill(GOLD_TRIM));
-      if (side === 0) x0 = lx + 10;
-      else x1 = lx - 8;
-    }
-    // Who moves next, left to right, as many as fit between the heroes: small cells (the owner: smaller, more of them),
-    // the first (whose turn it is) a size up in a gold frame.
-    const cell = 50;
-    const big = Math.min(76, H);
-    const gap = 3;
-    const room = x1 - x0;
-    const n = Math.max(0, 1 + Math.floor((room - big - gap) / (cell + gap)));
-    const shownRows = this.queueRows.slice(0, n);
-    const used = shownRows.length ? big + (shownRows.length - 1) * (cell + gap) + (shownRows.length > 1 ? gap : 0) : 0;
-    let x = x0 + Math.round((room - used) / 2);
-    const H0 = inY;
-    shownRows.forEach((r, i) => {
-      const current = i === 0 && !r.nextRound && extra("battleCues");
-      const size = current ? big : cell;
-      const c = new Container();
-      c.position.set(x, H0 + Math.round((H - size) / 2));
-      x += size + gap + (current ? gap : 0);
-      // The queue's own cell (queueCell.ts), as on every layout: the stack to move gold-framed, the one picked white.
-      c.addChild(queueCell({ portrait: r.portrait, count: r.count, flag: r.flag, size, current, picked: this.picked?.unit === r.unit, nextRound: r.nextRound }));
-      c.eventMode = "static";
-      c.cursor = "pointer";
-      c.label = `button: ${r.count} ${r.count === 1 ? r.creature.name : r.creature.plural}`;
-      c.on("pointertap", () => this.onStackTap(r.unit));
-      t.addChild(c);
+    fillUprightBand(t, {
+      alive: () => gen === this.topDraws && !t.destroyed,
+      player: this.player,
+      ground: this.ground,
+      portraitBox: this.portraitBox,
+      heroFaces: this.heroFaces,
+      sideFlags: this.sideFlags,
+      queueRows: this.queueRows,
+      picked: this.picked?.unit,
+      onStackTap: (unit) => this.onStackTap(unit),
     });
     this.drawClip();
   }
@@ -698,63 +575,22 @@ export class BattleTouch {
     }
     if (bottom - top < 80) return;
     this.padSize = { w, h: bottom - top };
-    const pad = new Container();
-    pad.label = "panel: battle touchpad";
-    pad.position.set(x0, top);
-    // The original's brown button face, as big as the room (drawn once its art is in).
-    void blankButton(w, bottom - top).then((face) => {
-      if (pad.destroyed) return face.destroy({ children: true });
-      pad.addChildAt(face, 0);
+    const pad = padPanel({
+      w,
+      h: bottom - top,
+      handlers: () => this.padHandlers,
+      fieldPx: () => this.layer.worldTransform.a,
+      used: () => this.tips.used(),
       // (The clip opened the pad's room as big as its label was: the whole face now; tactics showed a strip.)
-      this.drawClip();
+      faced: () => this.drawClip(),
     });
-    // What it does in two lines (the owner: clearer words): where to put the thumb, then what letting go does.
-    const hk = screenSize.portrait ? 1.75 : 1.25;
-    const help = new Container();
-    const l1 = label(tr("Slide here to aim"), "medfont", YELLOW, "center", Math.floor(w / hk));
-    const l2 = label(extra("battleLoupe") ? tr("let go to act") : tr("tap to act"), "medfont", WHITE, "center", Math.floor(w / hk));
-    l1.scale.set(hk);
-    l2.scale.set(hk);
-    help.addChild(l1, l2);
-    placeByText(() => {
-      if (help.destroyed) return;
-      l2.y = l1.height + 2;
-      help.position.set(0, Math.round((bottom - top) / 2 - help.height / 2));
-    });
-    pad.addChild(help);
-    pad.eventMode = "static";
-    let last: { x: number; y: number } | null = null;
-    let travel = 0;
-    pad.on("pointerdown", (e) => {
-      this.tips.used();
-      last = { x: e.global.x, y: e.global.y };
-      travel = 0;
-      this.padHandlers?.start();
-    });
-    pad.on("globalpointermove", (e) => {
-      if (!last) return;
-      // Screen pixels to the field's: the layer's own scale.
-      const k = this.layer.worldTransform.a || 1;
-      const dx = (e.global.x - last.x) / k;
-      const dy = (e.global.y - last.y) / k;
-      last = { x: e.global.x, y: e.global.y };
-      travel += Math.abs(dx) + Math.abs(dy);
-      this.padHandlers?.drag(dx, dy, { x: e.global.x, y: e.global.y });
-    });
-    const up = () => {
-      if (!last) return;
-      last = null;
-      if (travel > 6) this.padHandlers?.release(true);
-      else this.padHandlers?.tap();
-    };
-    pad.on("pointerup", up);
-    pad.on("pointerupoutside", up);
+    pad.position.set(x0, top);
     this.layer.addChild(pad);
     this.pad = pad;
     if (extra("padTips")) {
       this.tips.tutorialOnce();
       // Until the pad has been used on this device, the finger glides over it at each battle's start.
-      if (!stored("heroes.padUsed")) this.tips.showGhost(10000);
+      if (!told("padUsed")) this.tips.showGhost(10000);
     }
   }
 
@@ -833,153 +669,36 @@ export class BattleTouch {
     this.drawHint();
   }
 
+  /** What is read (touchReading.ts), drawn anew and put in its place: under the field upright, else beside or over it. */
   private drawHint() {
-    // The kept pictures come out of the old box before it goes; the ones this draw doesn't use go after it.
-    for (const c of this.kept.values()) if (!c.destroyed) c.parent?.removeChild(c);
-    this.hintBox?.destroy({ children: true });
-    this.hintBox = null;
-    this.keptNow.clear();
-    this.usedNow.clear();
-    try {
-      if (screenSize.portrait) this.drawReading();
-      else this.drawSideHint();
-    } finally {
-      for (const [k, c] of this.kept) {
-        if (this.usedNow.has(k)) continue;
-        this.kept.delete(k);
-        if (!c.destroyed) c.destroy({ children: true });
-      }
-    }
+    this.hintBox = this.reading.draw(this.hintBox, () => (screenSize.portrait ? this.readingBox() : this.sideBox()));
+    if (this.hintBox) this.layer.addChild(this.hintBox);
+    this.placeQueue();
   }
 
-  private drawSideHint() {
+  private sideBox(): Container | null {
     const band = this.topBand;
     const room = band?.w ?? this.panelW;
-    if (!this.layer.visible || !this.hint || room < 120) return this.placeQueue();
+    if (!this.layer.visible || !this.hint || room < 120) return null;
     // The buttons' size on phones too (2026-10-27: "there's room"; 1.3 read small held sideways).
-    // (Upright the screen is 800 across: a third bigger, to read as it does turned.)
     // (One-handed the far column is narrow: a little smaller there, so a line holds a few words.)
-    const k = screenSize.portrait ? 1.75 : phoneSized() && this.hand ? 1.3 : 1.5;
-    const width = Math.floor((room - 16) / k);
-    const t = this.keptLabel(this.hint, WHITE, width);
-    t.scale.set(k);
-    t.position.set(8, 10);
-    const box = new Container();
-    let h = t.height + 18;
-    // The lines before it, dimmer (EXTRAS battleLog: words, more than one; a tap opens the whole log).
-    if (phoneSized() && this.onOpenLog) {
-      const shown = String(this.hint);
-      for (const l of this.log.filter((x) => !shown.includes(String(x).split("\n")[0])).slice(0, 2)) {
-        const o = this.keptLabel(l, OLDER, width);
-        o.scale.set(k);
-        o.position.set(8, h - 6);
-        box.addChild(o);
-        h += o.height + 2;
-      }
-      const open = this.onOpenLog;
-      const tap = new Graphics().rect(0, 0, room, h).fill({ color: 0, alpha: 0.001 });
-      tap.label = "button: Battle log";
-      tap.eventMode = "static";
-      tap.on("pointertap", () => open());
-      box.addChild(tap);
-    }
-    if (this.autoOn) {
-      const a = this.keptLabel(tr("Auto combat: tap the field to stop."), YELLOW, width);
-      a.scale.set(k);
-      a.position.set(8, h - 4);
-      box.addChild(a);
-      h = a.y + a.height + 10;
-    }
-    // Whose turn it is, readable: the portrait with the count and name beside it, the stack's
-    // numbers in this battle under them across the whole width.
-    // (Under auto combat the AI moves them: no card, room for the line on how to take over.)
-    const c = band || this.autoOn ? null : this.card;
-    if (c) {
-      const card = new Container();
-      card.position.set(8, h);
-      const head = label(fmt`${c.count} ${c.count === 1 ? said(c.creature.name) : said(c.creature.plural)}`, "medfont", YELLOW, "left", Math.floor((room - 72) / k));
-      head.scale.set(k);
-      head.position.set(54, Math.max(0, Math.round((48 - head.height) / 2)));
-      const nums = label(said(c.numbers.replace("\n", "   ")), "medfont", WHITE, "left", width);
-      nums.scale.set(k);
-      nums.position.set(0, Math.max(50, head.height + 4));
-      card.addChild(head, nums);
-      void creaturePortrait(c.creature, "small").then((tex) => tex && !card.destroyed && card.addChild(Object.assign(new Sprite(tex), { width: 48, height: 48 })));
-      h += nums.y + nums.height + 10;
-      box.addChild(card);
-    }
-    box.addChildAt(this.keep(`backing ${room}x${Math.round(h)}`, () => this.backing(room, h)), 0);
-    box.addChild(t);
+    const k = phoneSized() && this.hand ? 1.3 : 1.5;
+    // (Over the field's top there is no room for the turn's stack.)
+    const box = this.reading.side({ hint: this.hint, log: this.log, autoOn: this.autoOn, onOpenLog: this.onOpenLog, card: band ? null : this.card, room, k });
     box.position.set(...this.hintAt());
-    this.layer.addChild(box);
-    this.hintBox = box;
-    this.placeQueue();
+    return box;
   }
 
-  /**
-   * Upright: the reading room between the field and the touchpad: the turn's line, then the stack picked from a
-   * portrait (its card and what a second tap does) or the last blows, newest first.
-   */
-  private drawReading() {
-    if (!this.layer.visible || this.readBottom - this.readTop < 60) return this.placeQueue();
-    // While the magnifier is up its square on the right is kept clear (loupeRoom).
-    const W = SCREEN_W - (this.loupeUp ? this.readBottom - this.readTop : 0);
-    const k = 1.5;
-    const box = new Container();
-    box.position.set(0, this.readTop);
+  /** Upright: the reading room between the field and the touchpad. */
+  private readingBox(): Container | null {
     const h = this.readBottom - this.readTop;
-    box.addChild(this.keep(`backing ${SCREEN_W}x${h}`, () => this.backing(SCREEN_W, h)));
-    let y = 6;
-    const line = (t: Text, color: readonly [number, number, number]) => {
-      const l = this.keptLabel(t, color, Math.floor((W - 24) / k));
-      l.scale.set(k);
-      l.position.set(12, y);
-      box.addChild(l);
-      y += l.height + 6;
-    };
-    const p = this.picked;
-    if (p) {
-      const c = p.card;
-      const head = label(fmt`${c.count} ${c.count === 1 ? said(c.creature.name) : said(c.creature.plural)}`, "medfont", YELLOW, "left", Math.floor((W - 100) / k));
-      head.scale.set(1.75);
-      head.position.set(84, y + Math.max(0, Math.round((64 - head.height) / 2)));
-      const pic = new Container();
-      pic.position.set(12, y);
-      void creaturePortrait(c.creature, "small").then((tex) => tex && !pic.destroyed && pic.addChild(Object.assign(new Sprite(tex), { width: 64, height: 64 })));
-      box.addChild(pic, head);
-      y += 72;
-      line(said(c.numbers.replace("\n", "   ")), WHITE);
-      if (p.note) line(p.note, YELLOW);
-    } else {
-      if (this.hint && !this.log.length) line(this.hint, WHITE);
-      else if (this.hint) line(said(this.hint.split("\n")[0]), WHITE);
-      if (this.autoOn) line(tr("Auto combat: tap the field to stop."), YELLOW);
-      // The blows at the foot, near the thumb, the newest lowest (the owner); older ones above as they fit.
-      let bottom = h - 6;
-      // (Up to the first that doesn't fit: the lines above it are older still.)
-      for (const [i, e] of this.log.entries()) {
-        const r = this.keptLabel(e, i ? OLDER : WHITE, Math.floor((W - 24) / k));
-        r.scale.set(k);
-        if (bottom - r.height < y) break;
-        bottom -= r.height;
-        r.position.set(12, bottom);
-        bottom -= 8;
-        box.addChild(r);
-      }
-      // A tap on the lines: the whole battle's log (EXTRAS battleLog).
-      const open = this.onOpenLog;
-      if (open) {
-        const tap = new Graphics().rect(0, 0, W, h).fill({ color: 0, alpha: 0.001 });
-        tap.label = "button: Battle log";
-        tap.eventMode = "static";
-        tap.on("pointertap", () => open());
-        box.addChild(tap);
-      }
-    }
-    this.layer.addChild(box);
-    this.hintBox = box;
-    this.placeQueue();
+    if (!this.layer.visible || h < 60) return null;
+    // While the magnifier is up its square on the right is kept clear (loupeRoom).
+    const box = this.reading.upright({ hint: this.hint, log: this.log, autoOn: this.autoOn, onOpenLog: this.onOpenLog, picked: this.picked, W: SCREEN_W - (this.loupeUp ? h : 0), h });
+    box.position.set(0, this.readTop);
+    return box;
   }
+
 
   /** Phones: who moves next, readable (side colour, portrait, count and name), under the turn card. */
   setQueue(rows: QueueRow[]) {
@@ -1063,95 +782,4 @@ export class BattleTouch {
     }
     if (this.hintBox) rect(...this.hintAt(), this.hintBox.width, this.hintBox.height);
   }
-}
-
-/** The log's older lines: dimmer than the newest. */
-const OLDER = [205, 190, 160] as const;
-
-/** A row of the original's buttons in a window, each named under it; resolves with the one pressed (-1: Cancel). */
-/** A choice of the phone's battle Menu: the original button's DEF, or ours (`def` ""; Undo's arrow); `live`: greyed when false; `shown`: left out when false. */
-export type MenuItem = { name: Text; def: string; fn: () => void; live?: () => boolean; shown?: () => boolean; picture?: () => Promise<Container> };
-
-/** The battle Menu's picture: the brown button with nine gold tiles (the game has none: "more buttons behind this"). */
-export async function menuPicture(): Promise<Container> {
-  const c = new Container();
-  c.addChild(await blankButton(48, 36));
-  const g = new Graphics();
-  for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) g.rect(13 + k * 8, 7 + r * 8, 6, 6);
-  c.addChild(g.fill(0xe8c860));
-  return c;
-}
-
-/** Undo's picture (EXTRAS battleUndo): the brown button with a gold arrow bending back (the game has no picture for it). */
-export async function undoPicture(): Promise<Container> {
-  const c = new Container();
-  c.addChild(await blankButton(48, 36));
-  c.addChild(new Graphics().arc(26, 18, 9, -Math.PI, Math.PI * 0.3).stroke({ color: 0xe8c860, width: 3 }).poly([12, 17, 22, 17, 17, 26]).fill(0xe8c860));
-  return c;
-}
-
-async function iconChoice(modals: Modals, items: MenuItem[]): Promise<number> {
-  // Upright: three to a row, as big as the width allows (2026-10-27: "this can be bigger"); sideways one row at
-  // the bar's buttons x1.5. The names at a size a phone reads (they were dashes upright: 2026-11-02).
-  const cols = screenSize.portrait ? Math.min(3, items.length) : items.length;
-  const K = screenSize.portrait ? 2.8 : 1.5;
-  const T = screenSize.portrait ? 1.9 : 1.25;
-  const cell = Math.round(48 * K + (screenSize.portrait ? 24 : 36));
-  const rowH = Math.round(36 * K + 8 + 2 * 16 * T + 12);
-  const rows = Math.ceil(items.length / cols);
-  const width = cols * cell + 40;
-  const height = 34 + rows * rowH + 70;
-  const win = await windowFrame(width, height, 0);
-  return new Promise((resolve) => {
-    let close = () => {};
-    const done = (v: number) => (close(), resolve(v));
-    const name = (n: Text, cx: number, y: number) => {
-      // (A word longer than the cell, "automatyczna": the name smaller, so the word fits whole rather than cut.)
-      const widest = Math.max(...String(n).split(/\s+/).map((w) => {
-        const m = label(said(w), "medfont");
-        const v = m.width;
-        m.destroy();
-        return v;
-      }));
-      const k = Math.min(T, (cell - 4) / Math.max(1, widest));
-      const t = label(n, "medfont", WHITE, "center", Math.floor((cell - 4) / k));
-      t.scale.set(k);
-      t.position.set(cx - t.width / 2, y);
-      return t;
-    };
-    items.forEach(({ name: n, def, live, picture }, i) => {
-      const cx = 20 + (i % cols) * cell + cell / 2;
-      const x = Math.round(cx - 24 * K);
-      const y = 34 + Math.floor(i / cols) * rowH;
-      const on = !live || live();
-      const t = name(n, cx, y + 36 * K + 8);
-      // The whole cell (picture and name) takes the tap.
-      const hit = new Graphics().rect(cx - cell / 2, y - 4, cell, rowH).fill({ color: 0, alpha: 0.001 });
-      hit.label = `button: ${n}`;
-      hit.eventMode = "static";
-      if (!def) {
-        // Ours (Undo): its own picture, greyed with nothing to take back.
-        void (picture ?? undoPicture)().then((p) => {
-          p.position.set(x, y);
-          p.scale.set(K);
-          p.alpha = on ? 1 : 0.45;
-          if (!win.destroyed) win.addChild(p);
-        });
-        t.alpha = on ? 1 : 0.45;
-        hit.on("pointertap", () => on && done(i));
-        win.addChild(hit, t);
-        return;
-      }
-      const b = new DefButton(def, x, y);
-      b.scale.set(K);
-      b.hint = n;
-      b.onClick = () => done(i);
-      hit.on("pointertap", () => done(i));
-      win.addChild(hit, b, t);
-    });
-    const cancel = new DefButton("icancel.def", Math.round(width / 2 - 33), height - 58);
-    cancel.onClick = () => done(-1);
-    win.addChild(cancel);
-    close = modals.show(win, { onKey: (k) => (k === "Escape" ? (done(-1), true) : true) });
-  });
 }

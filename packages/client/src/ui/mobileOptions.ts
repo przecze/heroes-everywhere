@@ -6,15 +6,16 @@ import { resolveText } from "./gameText.ts";
 import { DefButton, setEnabled, textButton } from "./kit.ts";
 import { type Modals } from "./modals.ts";
 import { type GameText, WHITE, YELLOW } from "../text.ts";
-import { FRAME_PAD, leatherWindow, phoneRoom } from "./blocks/phoneWindow.ts";
+import { phoneRoom } from "./blocks/phoneWindow.ts";
+import { FRAME_PAD, leatherWindow } from "./blocks/phoneFrames.ts";
 import { screenSize } from "./screen.ts";
 import { COMOPBCK, SYSOPBCK, type WindowPicture, part } from "./blocks/windowParts.ts";
 import { type ColumnButton, bigText, btnH, contentArea, openPage, pageColumn, pageSize, scrollList } from "./mobilePage.ts";
 
 /** The options windows' own word buttons, by the column's words. */
 const WORD_BUTTONS: Record<string, string> = { "Load Game": "soload.def", "Save Game": "sosave.def", "Main Menu": "somain.def", Return: "soretrn.def", Default: "codefaul.def" }; // i18n-ok
-import { type SystemActions, buildSystemOptions } from "./systemOptions.ts";
-import { type UndoOffer, buildBattleOptions } from "../battle/options.ts";
+import { type SystemActions, buildSystemOptions } from "./systemOptionsParts.ts";
+import { type UndoOffer, buildBattleOptions } from "../battle/optionsParts.ts";
 import { said, tr, type Text } from "../i18n/index.ts";
 
 /** A part of the window: its rectangle in the window's own pixels. */
@@ -190,17 +191,47 @@ async function optionsPage(
       p.position.set(fit.pos[i].x, fit.pos[i].y);
       holder.addChild(p);
     });
+    // The word buttons (Load, Save, Main Menu, Return...) down the side, as wide as the column they stand in and at
+    // its foot, Return lowest, by the thumb (2026-11-06 19:42: "put them on the side and make them bigger,
+    // especially the go back button"): in the room under the last column (Restart and Quit), or a column of their
+    // own beside the settings; the row under the window only when neither has room.
+    let fitW = fit.w;
+    let side = false;
+    if (!fit.scroll) {
+      const sized = parts.map(([, , w, h], i) => ({ x: fit.pos[i].x, y: fit.pos[i].y, w: w * fit.k, h: h * fit.k }));
+      const allH = Math.max(...sized.map((r) => r.y + r.h));
+      const lastX = Math.max(...sized.map((r) => r.x));
+      const last = sized.filter((r) => r.x === lastX);
+      const stackH = (w: number) => made.reduce((n, b) => n + b.height * (w / b.width) + GAP, 0) - GAP;
+      const spots = [
+        lastX > 0 ? { x: lastX, w: Math.max(...last.map((r) => r.w)), top: Math.max(...last.map((r) => r.y + r.h)) + 3 * GAP } : null,
+        IW - fit.w - COL_GAP >= 90 ? { x: fit.w + COL_GAP, w: Math.min(IW - fit.w - COL_GAP, 2.4 * Math.max(...made.map((b) => b.width / bk))), top: 0 } : null,
+      ];
+      const spot = spots.find((sp) => sp && sp.top + stackH(sp.w) <= allH);
+      if (spot) {
+        side = true;
+        let by = allH;
+        for (const b of [...made].reverse()) {
+          b.scale.set(spot.w / (b.width / b.scale.x));
+          by -= b.height;
+          b.position.set(spot.x, by);
+          by -= GAP;
+          holder.addChild(b);
+        }
+        fitW = Math.max(fitW, spot.x + spot.w);
+      }
+    }
     const hb = holder.getLocalBounds();
     const settingsH = fit.scroll ? Math.max(100, room) : hb.height;
     let y = P;
     head.position.set(P, y);
     y += head.height + 2 * GAP;
-    const settingsAt = { x: P + Math.max(0, Math.round((IW - fit.w) / 2)), y };
+    const settingsAt = { x: P + Math.max(0, Math.round((IW - fitW) / 2)), y };
     y += settingsH + 2 * GAP;
     const hintAt = y;
     y += 2 * hintText.height;
     row.position.set(P + Math.round((IW - row.width) / 2), y);
-    y += row.height + P;
+    y += (side ? 0 : row.height) + P;
     const dw = IW + 2 * P;
     const root = new Container();
     root.addChild(await leatherWindow(dw, y, player), head);

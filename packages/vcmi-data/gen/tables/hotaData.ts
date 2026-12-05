@@ -18,6 +18,7 @@ export default {
     // The creatures as their own files have them; the gameBalance submod's changes are HOTA_BALANCE's kind.
     const { entries } = loadConfig(up, "creatures", { skip: /\/gameBalance\// });
     const creatures: O[] = [];
+    const original = vcmiIndex(up, "vcmi/config/creatures");
     for (const [key, id] of hotaMapIds(up, "creatures").list as [string, number][]) {
       const c = entries.get(key) as O | undefined;
       if (!c) continue;
@@ -35,9 +36,21 @@ export default {
       if (g.iconLarge) out.iconLarge = png(g.iconLarge);
       creatures.push(out);
     }
+    // The gameBalance submod's numbers for HotA's own creatures too (the Cannon's 3000 gold, the Cove's and the Factory's
+    // AI and fight values: heroes.thelazy.net War Machine, Pirate).
+    const own = new Map(creatures.map((c) => [c.key as string, c]));
+    for (const f of modConfigFiles(up, "creatures").filter((p) => p.includes("/gameBalance/"))) {
+      for (const [k, v] of Object.entries(up.json<Record<string, O>>(f))) {
+        const c = own.get(strip(k));
+        if (!c || !v || typeof v !== "object" || original.has(strip(k))) continue;
+        if (v.cost) c.cost = RES.map((r, i) => v.cost[r] ?? c.cost[i]);
+        if (typeof v.aiValue === "number") c.aiValue = v.aiValue;
+        if (typeof v.fightValue === "number") c.fightValue = v.fightValue;
+        if (v.advMapAmount) c.amount = amount(v.advMapAmount);
+      }
+    }
     creatures.sort((a, b) => a.id - b.id);
     // The mod's changes to the original's creatures, as its files write them.
-    const original = vcmiIndex(up, "vcmi/config/creatures");
     const balance = new Map<number, O>();
     for (const f of modConfigFiles(up, "creatures")) {
       for (const [k, v] of Object.entries(up.json<Record<string, O>>(f))) {

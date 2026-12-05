@@ -9,18 +9,17 @@ import {
   cannotDig,
   dailyIncome,
   dateLine,
-  heroMoraleLuck,
   heroMoraleLuckParts,
   isMissionCritical,
   mapViews,
   objectUnder,
-  visitingHero, ownTowns, canStepToday } from "@heroes/core";
+  visitingHero, ownTowns, canPay, fieldUpgrade, garrisonHero, upperArmy } from "@heroes/core";
 import { extra, extra as extraOn, settings } from "../settings.ts";
 import { tr, said, reason, rulesText } from "../i18n/index.ts";
 import { YES_NO, infoArea, messageBox as dialog } from "../ui/dialogs.ts";
 import { fetchRetry } from "../net.ts";
 import { ArmyClicks } from "../ui/armyClicks.ts";
-import { stackWindow } from "../ui/stackWindow.ts";
+import { type StackWindowOptions, askedDismiss, stackWindow, upgradeText } from "../ui/stackWindow.ts";
 import { splitWindow } from "../ui/split.ts";
 import { stackInfo } from "../ui/stackBreakdown.ts";
 import { moraleLuckText, originalWords, englishLine } from "../ui/gameText.ts";
@@ -32,7 +31,7 @@ import { heroScreen } from "../ui/heroScreen.ts";
 import { exchangeWindow } from "../ui/exchange.ts";
 import { advOptionsWindow, puzzleWindow } from "../ui/advOptions.ts";
 import { leaveApp } from "../chrome/layers.ts";
-import { shipyardDialog } from "../town/windows.ts";
+import { shipyardDialog } from "../town/shipyardWindow.ts";
 import { logPlay } from "../feedback/recent.ts";
 import { openObjectWindow } from "./objectWindows.ts";
 import { castWindow } from "./castWindow.ts";
@@ -44,6 +43,11 @@ export class SidePanel {
   // The screen loads its art before it shows, so a double click stacked two of them (the OK then seemed dead).
   private heroScreenLoading = false;
   private townCycle = -1;
+  /** The town the Town button (T) opens next, or -1 (a controller's R1 glyph sits on it). */
+  nextTownId(): number {
+    const towns = this.s.state ? ownTowns(this.s.state, this.s.me()) : [];
+    return towns.length ? towns[(this.townCycle + 1) % towns.length].id : -1;
+  }
   /** The Player Turn Duration's clock for the turn under way. */
   private clock: { key: string; ends: number; warned: number } | null = null;
   private readonly s: MapSession;
@@ -58,7 +62,8 @@ export class SidePanel {
     const { hud, modals } = s;
     hud.onButton = (b) => this.onButton(b);
     // The info bar's army (the selected hero's): rearranged with the same clicks as the hero screen.
-    hud.moraleLuck = (h) => (s.state && s.world ? heroMoraleLuck(s.state, s.world, h) : { morale: 0, luck: 0 });
+    hud.wandering = () => s.wanderingHeroes().length > 0;
+    hud.moraleLuck = (h) => (s.state && s.world ? heroMoraleLuckParts(s.state, s.world, h) : { morale: 0, luck: 0 });
     hud.offTurn = { modals, why: () => (!s.state || s.myTurn() || canAct(s.state, s.me()) ? null : s.othersTurn(s.state)) };
     hud.explainMoraleLuck = (target, h, morale) =>
       infoArea(modals, target, s.color(), async () => {
@@ -67,20 +72,57 @@ export class SidePanel {
         return moraleLuckText(morale, morale ? ml.morale : ml.luck, morale ? ml.moraleParts : ml.luckParts);
       });
     hud.income = () => (s.state && s.world ? dailyIncome(s.state, s.world, s.me()) : []);
+    // A hero keeps at least one stack; only in one's own turn.
+    const panelDismiss = (slot: number) => {
+      const h = s.state?.heroes[s.selected];
+      return h && h.army.filter((x) => x).length > 1 && s.myTurn() ? () => s.sendAct({ type: "dismissStack", hero: h.id, slot }) : undefined;
+    };
+    // (A town selected: its upper row, the garrison or the hero in it, by the same clicks; VCMI's CInteractableTownTooltip.
+    // The owner's note 2026-11-20 19:46: clicks there stepped through the box's views "instead of stack management".)
+    const panelTown = () => (s.selected < 0 && s.selectedTown >= 0 && s.state?.objects[s.selectedTown]?.owner === s.me() ? s.state.objects[s.selectedTown] : undefined);
+    const townDismiss = (slot: number) => {
+      const o = panelTown();
+      if (!o || !s.state || !s.myTurn()) return undefined;
+      const army = upperArmy(s.state, o);
+      const inside = garrisonHero(s.state, o);
+      if (!army[slot] || (inside && army.filter((x) => x).length <= 1)) return undefined;
+      return () => s.sendAct(inside ? { type: "dismissStack", hero: inside.id, slot } : { type: "dismissStack", town: o.id, slot });
+    };
+    // A stack of the panel's army (the selected hero's, or the town's garrison under its garrison hero) and what its
+    // window and pop-up show.
+    const panelStack = (slot: number) => {
+      const o = panelTown();
+      const h = o && s.state ? garrisonHero(s.state, o) : s.state?.heroes[s.selected];
+      const a = (o && s.state ? upperArmy(s.state, o) : h?.army)?.[slot];
+      const c = a && s.data.creatures[a.creature];
+      if (!a || !c || (!o && !h)) return null;
+      return { c, hero: h, info: { count: a.count, ...(h ? stackInfo(h, c, s.data, s.state && s.world ? heroMoraleLuckParts(s.state, s.world, h) : undefined) : {}) } };
+    };
     hud.army = new ArmyClicks({
-      armies: () => [s.state?.heroes[s.selected]?.army ?? []],
-      move: (from, to, count) => s.myTurn() && s.sendAct({ type: "transfer", heroes: [s.selected, s.selected], kind: "army", from: { who: 0, slot: from.slot }, to: { who: 0, slot: to.slot }, count }),
+      armies: () => {
+        const o = panelTown();
+        return [o && s.state ? upperArmy(s.state, o) : (s.state?.heroes[s.selected]?.army ?? [])];
+      },
+      move: (from, to, count) => {
+        if (!s.myTurn()) return;
+        const o = panelTown();
+        if (o) s.sendAct({ type: "moveStack", town: o.id, from: { who: "garrison", slot: from.slot }, to: { who: "garrison", slot: to.slot }, count });
+        else s.sendAct({ type: "transfer", heroes: [s.selected, s.selected], kind: "army", from: { who: 0, slot: from.slot }, to: { who: 0, slot: to.slot }, count });
+      },
       split: (creature, left, right, minLeft, quick) => splitWindow(modals, s.color(), s.data.creatures[creature], left, right, minLeft, quick),
+      info: (ref) => panelStack(ref.slot)?.info,
       details: (ref) => {
-        const h = s.state?.heroes[s.selected];
-        const a = h?.army[ref.slot];
-        const c = a && s.data.creatures[a.creature];
-        if (!h || !a || !c) return;
-        void stackWindow(modals, s.color(), c, {
-          info: { count: a.count, ...stackInfo(h, c, s.data, s.state && s.world ? heroMoraleLuckParts(s.state, s.world, h) : undefined) },
-          dismiss: h.army.filter((x) => x).length > 1 && s.myTurn() ? () => s.sendAct({ type: "dismissStack", hero: h.id, slot: ref.slot }) : undefined,
+        const o = panelTown();
+        const st = panelStack(ref.slot);
+        if (!st) return;
+        const h = st.hero;
+        void stackWindow(modals, s.color(), st.c, {
+          info: st.info,
+          upgrade: o || !h ? undefined : this.fieldUpgrade(h, ref.slot),
+          dismiss: o ? townDismiss(ref.slot) : panelDismiss(ref.slot),
         });
       },
+      dismiss: (ref) => askedDismiss(modals, s.color(), panelTown() ? townDismiss(ref.slot) : panelDismiss(ref.slot)),
     });
     hud.onHero = (id) => this.onHero(id);
     hud.onInfoHero = (held) => s.selected >= 0 && (held ? this.openHeroScreen(s.selected) : s.hud.onHero(s.selected));
@@ -102,10 +144,11 @@ export class SidePanel {
     const s = this.s;
     const { town, view, camera } = s;
     town.onHero = (id, layer) => this.openHeroScreen(id, false, layer);
+    town.viewer = () => s.me();
     town.onExchange = (a, b, layer) =>
       void exchangeWindow(layer, s.color(), {
         data: s.data,
-        moraleLuck: (h) => (s.state && s.world ? heroMoraleLuck(s.state, s.world, h) : { morale: 0, luck: 0 }),
+        moraleLuck: (h) => (s.state && s.world ? heroMoraleLuckParts(s.state, s.world, h) : { morale: 0, luck: 0 }),
         heroes: () => [s.state!.heroes[a], s.state!.heroes[b]],
         send: (action) => s.sendAct(action),
         listen: s.listen,
@@ -147,8 +190,7 @@ export class SidePanel {
       // tomorrow, VCMI's AdventureMapShortcuts::endTurn.)
       const planned = s.walk.planned;
       // (Nor one whose few points left buy no step from where it stands: the owner 2026-11-03.)
-      const w = s.world;
-      const restless = s.mapHeroes().filter((h) => !h.asleep && h.movement > 0 && !(h.id === s.selected && planned && planned.today < 1) && (!w || !s.state || (w.refresh(s.state), canStepToday(w, s.state, h))));
+      const restless = s.wanderingHeroes().filter((h) => !(h.id === s.selected && planned && planned.today < 1));
       if (restless.length && settings().moveReminder) {
         const answer = await dialog(s.modals, (await s.gameLine(55)) ?? englishLine("genrltxt", 55), s.color(), {
           buttons: YES_NO,
@@ -166,12 +208,9 @@ export class SidePanel {
       s.openTown(towns[this.townCycle].id);
     };
     heroBtn.onclick = () => {
-      // Sleeping heroes and those with no moves left are skipped, as in the original.
-      const all = s.mapHeroes();
-      // (Nor one whose few points left buy no step: the same test as End turn's reminder.)
-      const w = s.world;
-      const awake = all.filter((h) => !h.asleep && h.movement > 0 && (!w || !s.state || (w.refresh(s.state), canStepToday(w, s.state, h))));
-      const hs = awake.length ? awake : all.filter((h) => !h.asleep).length ? all.filter((h) => !h.asleep) : all;
+      // Sleeping heroes and those with no step left are skipped, as in the original; with none left the button is
+      // greyed out (the HUD asks wanderingHeroes too) and a press does nothing.
+      const hs = s.wanderingHeroes();
       if (!hs.length) return;
       const i = hs.findIndex((h) => h.id === s.selected);
       s.selectHero(hs[(i + 1) % hs.length]);
@@ -268,6 +307,19 @@ export class SidePanel {
         : this.s.myHeroes().length > 1 || this.s.state?.objects.some((o) => o.town && !o.removed && o.owner === this.s.me())
           ? null
           : tr("Your last hero can't be dismissed while you have no town.");
+  /** A specialist's own upgrade of one of the hero's stacks, wherever the hero is (Gelu's Sharpshooters), on its turn. */
+  fieldUpgrade(h: Hero, slot: number): StackWindowOptions["upgrade"] {
+    const s = this.s;
+    const up = s.state && s.world && h.owner === s.me() && s.myTurn() ? fieldUpgrade(s.world, h, slot) : null;
+    if (!up) return undefined;
+    return {
+      text: upgradeText(s.world!.creatures[up.to], up.cost),
+      cost: up.cost,
+      afford: canPay(up.cost, s.state!.players[h.owner].resources),
+      apply: () => s.sendAct({ type: "upgradeSpecial", hero: h.id, slot }),
+    };
+  }
+
   openHeroScreen(id: number, overWindow = false, layer = this.s.modals) {
     const s = this.s;
     if (!s.state || (layer.open && !overWindow) || this.heroScreenLoading) return;
@@ -282,6 +334,7 @@ export class SidePanel {
       spellbook: (h) => void this.openAdventureSpells(h.id),
       canDismiss: (h) => !this.dismissWhy(h),
       dismissWhy: (h: Hero) => reason(this.dismissWhy(h)),
+      upgrade: (h, slot) => this.fieldUpgrade(h, slot),
       send: (action) => s.sendAct(action),
       listen: s.listen,
     }).finally(() => (this.heroScreenLoading = false));
@@ -321,7 +374,7 @@ export class SidePanel {
     const g = state.grail ?? { x: 0, y: 0, z: 0 };
     const date = dateLine(state.day, ": ", [words("Month"), words("Week"), words("Day")]);
     // (The Grail's level, whichever level the obelisk or the view is on.)
-    void puzzleWindow(s.modals, s.color(), { faction: p?.faction ?? "castle", ratio, picture: (frame) => s.view.landPicture(g.z ?? 0, frame), grail: g, resources: p?.resources, date });
+    void puzzleWindow(s.modals, s.color(), { faction: p?.faction ?? "castle", ratio, picture: (frame) => s.view.landPicture(g.z ?? 0, frame), grail: g, mapSize: map.size, resources: p?.resources, date });
   }
   async scenarioInfo() {
     const s = this.s;
@@ -379,7 +432,7 @@ export class SidePanel {
       openHero: (id) => this.openHeroScreen(id, true),
       openTown: (id) => s.openTown(id),
       world: () => s.world!,
-      moraleLuck: (h) => heroMoraleLuck(s.state!, s.world!, h),
+      moraleLuck: (h) => heroMoraleLuckParts(s.state!, s.world!, h),
     });
   }
 

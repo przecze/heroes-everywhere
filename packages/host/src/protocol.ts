@@ -42,6 +42,10 @@ export interface RoomInfo {
   deadline?: number | null;
   /** Friends on vacation (colour → until when, ms): the caretaker plays their turns meanwhile, unless they're back sooner. */
   vacation?: Record<number, number>;
+  /** Teams the host set before the start (colour → team), where the map leaves them free and the friends aren't all allied. */
+  teams?: Record<number, number>;
+  /** The game has been won: nobody plays on (the page shows the end and forgets the room). */
+  over?: boolean;
 }
 
 /** A game I'm in, for "my games". */
@@ -116,6 +120,8 @@ export type HostClientMessage =
   | { t: "mpJoin"; room: string; name: string }
   /** Look at a room without joining it (to continue a game on another device). */
   | { t: "mpPeek"; room: string }
+  /** The host puts a colour on a team (null: the map's own team). */
+  | { t: "mpTeam"; seat: number; team: number | null }
   /** Out of the room (before the start the colour is free again; a running game's seat is kept). */
   | { t: "mpLeave" }
   | { t: "mpSeat"; seat: number }
@@ -144,7 +150,14 @@ export type HostClientMessage =
   | { t: "mpHidden"; hidden: boolean }
   /** The language this page speaks (the host says its pings to this player in it). */
   | { t: "mpLang"; lang: string }
+  /** The room's host asks to take the game back (roomBack.ts): the other players here are asked, and all must agree. */
+  | { t: "mpBack"; to: BackTo }
+  /** An asked player's answer to mpBackAsk. */
+  | { t: "mpBackAnswer"; yes: boolean }
   | { t: "game"; msg: ClientMessage };
+
+/** Where a room's game can be taken back to: before the last battle of a player's, or the start of the day. */
+export type BackTo = "battle" | "day";
 
 export type HostServerMessage =
   | { t: "mpRoom"; room: RoomInfo; you: string }
@@ -164,6 +177,10 @@ export type HostServerMessage =
   | { t: "mpLook"; seat: number; look: Look }
   /** An ally's battle, to watch while following their turn (a battle update as its fighters get it). */
   | { t: "mpWatch"; seat: number; msg: ServerMessage }
+  /** `from` asks to take the game back to `to` (of day `day`): answer with mpBackAnswer. */
+  | { t: "mpBackAsk"; from: string; to: BackTo; day: number }
+  /** The game went back: the page opens it afresh. */
+  | { t: "mpBackDone"; to: BackTo; day: number }
   | { t: "game"; msg: ServerMessage };
 
 /** Host errors the page acts on: a room that is gone. */

@@ -3,22 +3,15 @@
 import { withLearning } from "../specialty.ts";
 import { MOD_TEXTS } from "../modTexts.ts";
 import { randInt } from "../rng.ts";
-import { B, recruitsLevel, townInfo } from "./town.ts";
+import { recruitsLevel } from "./town.ts";
+import { B, SPECIAL, hasSpecial, townInfo } from "./buildings.ts";
 import type { AdventureState, AdvObject, Component, Hero, TextRef } from "./types.ts";
 import { handicapped } from "./handicap.ts";
 import { weekIndex } from "../calendar.ts";
 import { lineText } from "../gameLines.ts";
 
-/** Building ids of the four special slots and the shipyard's ship. */
-export const SPECIAL = { s1: 17, s2: 21, s3: 22, s4: 23 } as const;
-
 const faction = (o: AdvObject) => townInfo(o)?.faction ?? "";
 const has = (o: AdvObject, id: number) => !!o.town?.built.includes(id);
-
-/** Does the town have this faction's special building (slot 17, 21, 22 or 23)? */
-export function hasSpecial(o: AdvObject, f: string, id: number): boolean {
-  return faction(o) === f && has(o, id);
-}
 
 /** Towns of a player with a given special building. */
 function townsWith(s: AdventureState, player: number, f: string, id: number): AdvObject[] {
@@ -159,8 +152,6 @@ export function startingRunes(s: AdventureState, player: number): number {
   return townsWith(s, player, "bulwark", SPECIAL.s3).length;
 }
 
-/** The Factory's Bank: gold now, paid back out of the town's income a day at a time. */
-export const BANK_LOAN = { gold: 2500, daily: 500, days: 5 };
 
 /** Why `player` can't borrow at the town's Bank now, or null. */
 export function cannotBorrow(o: AdvObject, player: number): string | null {

@@ -16,15 +16,19 @@ export const SKILL_NAMES = [
 ];
 export const LEVEL_NAMES = ["", "Basic", "Advanced", "Expert"];
 
-export const skillId = (key: string) => SKILLS.indexOf(key as SkillKey);
+/** A skill's number by its key (-1 for none): looked up, not searched (battles ask for skills a few million times a sim day). */
+const SKILL_IDS = new Map<string, number>(SKILLS.map((k, i) => [k, i]));
+export const skillId = (key: string) => SKILL_IDS.get(key) ?? -1;
 
 /** [skill id, level 1..3] pairs; a hero has at most 8 skills. */
 export type SkillList = [number, number][];
 export const MAX_SKILLS = 8;
 
 export function skillLevel(skills: SkillList | undefined, key: SkillKey): number {
-  const id = SKILLS.indexOf(key);
-  return skills?.find(([s]) => s === id)?.[1] ?? 0;
+  if (!skills) return 0;
+  const id = SKILL_IDS.get(key);
+  for (const x of skills) if (x[0] === id) return x[1];
+  return 0;
 }
 
 // Effect sizes per level (index 0 = not learned).
@@ -51,7 +55,10 @@ const WISDOM = 7;
 /** Hero state the level-up rules need. */
 export interface SkilledHero {
   skills?: SkillList;
-  /** Level-ups since Wisdom / a magic school was last offered. */
+  /**
+   * Level-ups since Wisdom / a magic school was last offered; a new hero counts 1, so Wisdom comes at level 3 for
+   * magic heroes and level 6 for might ones (heroes.thelazy.net Secondary skill), then every 3 / 6 levels.
+   */
   sinceWisdom?: number;
   sinceSchool?: number;
 }
@@ -87,8 +94,8 @@ export function levelUpOffer(rng: HasRng, h: SkilledHero, weights: number[], ban
     const left = pool.filter((id) => !offer.includes(id));
     // Guarantees first: Wisdom (every 6 levels for might heroes, 3 for magic ones), then a magic
     // school (every 4 / 3), if they're in the pool. HotA counts Elementalists as magic heroes.
-    const wisdomDue = (h.sinceWisdom ?? 0) >= (magic ? 2 : 5) && left.includes(WISDOM);
-    const schoolDue = (h.sinceSchool ?? 0) >= (magic ? 2 : 3) ? left.filter((id) => MAGIC_SCHOOLS.includes(id)) : [];
+    const wisdomDue = (h.sinceWisdom ?? 1) >= (magic ? 2 : 5) && left.includes(WISDOM);
+    const schoolDue = (h.sinceSchool ?? 1) >= (magic ? 2 : 3) ? left.filter((id) => MAGIC_SCHOOLS.includes(id)) : [];
     const id = wisdomDue ? WISDOM : schoolDue.length ? weighted(rng, schoolDue, odds) : weighted(rng, left, odds);
     if (id >= 0) offer.push(id);
   };
@@ -96,8 +103,8 @@ export function levelUpOffer(rng: HasRng, h: SkilledHero, weights: number[], ban
   if (fresh.length) pick(fresh);
   else if (upgradable.length > offer.length) pick(upgradable);
   if (!upgradable.length && fresh.length > 1) pick(fresh);
-  h.sinceWisdom = offer.includes(WISDOM) ? 0 : (h.sinceWisdom ?? 0) + 1;
-  h.sinceSchool = offer.some((id) => MAGIC_SCHOOLS.includes(id)) ? 0 : (h.sinceSchool ?? 0) + 1;
+  h.sinceWisdom = offer.includes(WISDOM) ? 0 : (h.sinceWisdom ?? 1) + 1;
+  h.sinceSchool = offer.some((id) => MAGIC_SCHOOLS.includes(id)) ? 0 : (h.sinceSchool ?? 1) + 1;
   return offer.map((id) => [id, levelOf(id)]);
 }
 
@@ -110,7 +117,7 @@ export function learnSkill(h: SkilledHero, id: number, level: number) {
 }
 
 /** AI preference when choosing between offered skills. */
-const AI_VALUE: Record<string, number> = {
+export const AI_VALUE: Record<string, number> = {
   offence: 10, armorer: 10, logistics: 9, wisdom: 8, archery: 8, leadership: 7, earthMagic: 7, airMagic: 7, necromancy: 9,
   pathfinding: 6, luck: 6, estates: 5, resistance: 5, intelligence: 5, sorcery: 4, waterMagic: 6, fireMagic: 4, tactics: 5,
   learning: 4, mysticism: 4, scouting: 3, diplomacy: 3, artillery: 3, ballistics: 2, firstAid: 2, eagleEye: 1, scholar: 1, navigation: 2,
@@ -120,11 +127,11 @@ const AI_VALUE: Record<string, number> = {
  * The AI's pick among offered skills: each skill's general worth times what it's worth to this
  * hero where it stands (`worth`: 0 for Navigation without water, Leadership for the undead...).
  */
-export function aiSkillChoice(offer: [number, number][], worth: (key: SkillKey) => number = () => 1): number {
-  const score = (id: number) => (AI_VALUE[SKILLS[id]] ?? 0) * worth(SKILLS[id]);
+export function aiSkillChoice(offer: [number, number][], worth: (key: SkillKey, level: number) => number = () => 1): number {
+  const score = (i: number) => (AI_VALUE[SKILLS[offer[i][0]]] ?? 0) * worth(SKILLS[offer[i][0]], offer[i][1]);
   let best = 0;
-  offer.forEach(([id], i) => {
-    if (score(id) > score(offer[best][0])) best = i;
+  offer.forEach((_, i) => {
+    if (score(i) > score(best)) best = i;
   });
   return best;
 }

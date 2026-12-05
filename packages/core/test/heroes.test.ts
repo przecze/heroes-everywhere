@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { parseH3m } from "@heroes/formats";
-import { B, HERO_CLASSES, HERO_INFO, SPELL, HERO_PORTRAITS, applyAdventureAction, newDay, pickTavernHero, tavernArmy, tavernReturn, SPECIALTIES, WATER_HEROES, buildGameData, createAdventure, generateRandomMap, mapPortrait, parseRandomMapName, randomHeroOf, randomMapName, unhirableHeroes } from "../src/index.ts";
+import { B, TOWNS, enterTown, HERO_CLASSES, HERO_INFO, SPELL, HERO_PORTRAITS, applyAdventureAction, newDay, pickTavernHero, tavernArmy, tavernReturn, SPECIALTIES, WATER_HEROES, buildGameData, createAdventure, generateRandomMap, mapPortrait, parseRandomMapName, randomHeroOf, randomMapName, unhirableHeroes } from "../src/index.ts";
 import { fakeRes } from "../../../tools/shots/fake.ts";
 
 const files = ["crtraits", "objects", "hotraits", "hctraits", "artraits", "building", "bldgneut", "bldgspec", "dwelling", "sptraits"] as const;
@@ -117,6 +117,29 @@ test("tavern: a hired hero's place is taken at once by one with a single creatur
   applyAdventureAction(s, w, { type: "hireHero", town: town.id, slot: 0 }, 0);
   const late = s.heroes.find((h) => h.type === next && !h.removed)!;
   assert.deepEqual(late.army.filter(Boolean).map((a) => a!.count), [1], "a later hire: one creature");
+});
+
+test("a hero hired in a town is in it: the Wall of Knowledge gives its +1 at once, and once (a 2026-11-13 note)", () => {
+  const hire = (wall: boolean) => {
+    const { state: s, world: w } = game();
+    const town = s.objects.find((o) => o.town && o.owner === 0)!;
+    town.subid = TOWNS.findIndex((x) => x.faction === "tower");
+    if (!town.town!.built.includes(B.TAVERN)) town.town!.built.push(B.TAVERN);
+    if (wall) town.town!.built.push(23);
+    for (const h of s.heroes) if (h.owner === 0) h.x = (h.x + 5) % w.size;
+    s.players[0].resources[6] = 10000;
+    const type = s.players[0].tavern![0];
+    const events = applyAdventureAction(s, w, { type: "hireHero", town: town.id, slot: 0 }, 0);
+    return { s, w, town, hero: s.heroes.find((h) => h.type === type && !h.removed)!, events };
+  };
+  const plain = hire(false);
+  const { s, w, town, hero, events } = hire(true);
+  assert.equal(hero.primary[3], plain.hero.primary[3] + 1, "+1 Knowledge on the hire");
+  assert.ok(events.some((e) => e.e === "visit" && e.components?.some((c) => c.kind === "primary" && c.id === 3)), "told with the building's line");
+  assert.ok(!plain.events.some((e) => e.e === "visit" && e.components?.length), "no wall, no gift");
+  const k = hero.primary[3];
+  enterTown(s, w, hero, town);
+  assert.equal(hero.primary[3], k, "not twice");
 });
 
 test("tavern: a hire brings the army its preview showed (a week's hero, a later one-creature one, a returned one)", () => {

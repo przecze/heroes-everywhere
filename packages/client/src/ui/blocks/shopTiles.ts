@@ -4,20 +4,21 @@
 // many to a row as fit, and the shop's price as the resources' pictures with their amounts, never in words. Used by
 // the town hall (town/mobileHall.ts) and the trading spots (ui/mobileGoods.ts: the Black Market, the Junkman, a town's
 // Artifact Merchants).
+import { TRIM } from "./palette.ts";
 import { Container, Graphics, Sprite, type Texture } from "pixi.js";
 import { loadDef } from "../../assets.ts";
 import { WHITE } from "../../text.ts";
 import { bigText } from "../mobilePage.ts";
+import { label } from "../kit.ts";
 import { screenSize } from "../screen.ts";
 import { ResourceBar, compactAmount, GOLD } from "./resourceBar.ts";
 import { said, num } from "../../i18n/index.ts";
+import { HALL_BAR_FRAME, STANDING_PAINT, type Standing, OFF_ALPHA } from "./standing.ts";
 
 /** The hall tile's size (the original's TPTHALL slot): the picture 150 x 70, the bar under it. */
 export const TILE_W = 154;
 export const TILE_H = 96;
 
-/** TPTHBAR's frames: 0 gold (built / owned), 1 green (can be had), 2 red (not now), 3 grey (not here). */
-export type BarState = 0 | 1 | 2 | 3;
 
 export interface ShopTileArt {
   bars: Texture[];
@@ -45,11 +46,15 @@ export function shopGrid(w: number) {
 export interface ShopTile {
   label: string;
   name: string;
-  bar: BarState;
+  /** Its bar's colour, by what it means (blocks/standing.ts). */
+  bar: Standing;
   /** The building's own 150 x 70 picture (the hall), or a small one shown big in a framed slot (an artifact). */
   picture?: Texture | null;
-  /** The picture is a small one (an artifact's 44 x 44): drawn twice its size in the middle of a dark slot. */
+  /** The picture is a small one (an artifact's 44 x 44): drawn in the middle of a dark slot, twice its size on the screen at most. */
   small?: boolean;
+  /** The original's own tile, as the desktop's Town Hall draws it: the name in the small font. Else the medium font,
+   * for a finger's size. */
+  classic?: boolean;
   /** TPTHCHK's mark at the picture's corner (-1: none). */
   mark?: number;
   /** The price (or what it brings): amounts by resource, drawn as pictures with numbers over the picture's foot. */
@@ -83,33 +88,44 @@ export function shopTile(t: ShopTile, art: ShopTileArt, k: number): Container {
     const h = Math.max(22, row.height + 6);
     tag = new Container();
     tag.label = "price";
-    tag.addChild(new Graphics().rect(0, 0, w, h).fill({ color: 0x000000, alpha: 0.7 }).stroke({ color: 0xc9a046, width: 1, alpha: 0.6 }), row);
+    tag.addChild(new Graphics().rect(0, 0, w, h).fill({ color: 0x000000, alpha: 0.7 }).stroke({ color: TRIM, width: 1, alpha: 0.6 }), row);
     row.position.set(4, Math.round((h - row.height) / 2));
     tag.position.set(t.small ? 152 - w - 4 : 152 - w - 2, t.small ? 2 + Math.round((70 - h) / 2) : 72 - h - 2);
   }
   if (t.small) {
-    inner.addChild(new Graphics().rect(2, 2, 150, 70).fill({ color: 0x000000, alpha: 0.55 }).stroke({ color: 0xc9a046, width: 1 }));
+    inner.addChild(new Graphics().rect(2, 2, 150, 70).fill({ color: 0x000000, alpha: 0.55 }).stroke({ color: TRIM, width: 1 }));
     if (t.picture) {
       const room = (tag ? tag.x - 2 : 150) - 6;
-      const s = Math.min(2, 62 / t.picture.height, room / t.picture.width);
+      // A whole number of its own pixels on the screen, twice at most (2026-11-12: three and a half times, an
+      // artifact's 44 pixels were a blur, "they don't look good scaled up"); smaller only where it wouldn't fit.
+      const fit = Math.min(62 / t.picture.height, room / t.picture.width);
+      const whole = Math.min(2, Math.floor(fit * k));
+      const s = whole >= 1 ? whole / k : fit;
       const sp = new Sprite(t.picture);
       sp.scale.set(s);
       sp.position.set(2 + 3 + Math.round((room - t.picture.width * s) / 2), 2 + Math.round((70 - t.picture.height * s) / 2));
-      sp.alpha = t.dim ? 0.55 : 1;
+      sp.alpha = t.dim ? OFF_ALPHA : 1;
       inner.addChild(sp);
     }
-  } else if (t.picture) inner.addChild(Object.assign(new Sprite(t.picture), { x: 2, y: 2, alpha: t.dim ? 0.55 : 1 }));
-  const b = art.bars[t.bar];
+  } else if (t.picture) inner.addChild(Object.assign(new Sprite(t.picture), { x: 2, y: 2, alpha: t.dim ? OFF_ALPHA : 1 }));
+  const b = art.bars[HALL_BAR_FRAME[t.bar]];
   if (b) inner.addChild(Object.assign(new Sprite(b), { x: 1, y: 73 }));
-  else inner.addChild(new Graphics().rect(1, 73, 152, 20).fill({ color: [0xb08a2e, 0x2e7d32, 0x9b2a2a, 0x555555][t.bar] }));
+  else inner.addChild(new Graphics().rect(1, 73, 152, 20).fill({ color: STANDING_PAINT[t.bar] }));
   const m = t.mark !== undefined && t.mark >= 0 ? art.marks[t.mark] : undefined;
   if (m) inner.addChild(Object.assign(new Sprite(m), { x: 136, y: 56 }));
   if (tag) inner.addChild(tag);
-  // The name on the bar in the medium font (the original's small one is unreadable on a phone).
-  const name = bigText(said(t.name), "medfont", WHITE, 1, { w: 146, center: true });
-  name.y = 73 + Math.round(((b?.height ?? 20) - name.height) / 2);
-  name.x += 4;
-  inner.addChild(name);
+  if (t.classic) {
+    // (VCMI's CHallInterface::CBuildingBox: the small font, centred on the bar.)
+    const name = label(said(t.name), "smalfont", WHITE, "center", 150);
+    name.centreOn(78, 81);
+    inner.addChild(name);
+  } else {
+    // The name on the bar in the medium font (the original's small one is unreadable on a phone).
+    const name = bigText(said(t.name), "medfont", WHITE, 1, { w: 146, center: true });
+    name.y = 73 + Math.round(((b?.height ?? 20) - name.height) / 2);
+    name.x += 4;
+    inner.addChild(name);
+  }
   tile.addChild(inner);
   return tile;
 }

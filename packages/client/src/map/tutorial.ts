@@ -4,6 +4,7 @@
 // Which moment brings which hint is read from the hints' own words: HotA's exact triggers would need
 // the original running. Each is shown once a tutorial; Tutorial in the main menu starts afresh.
 import { type AdventureState, GRAIL_ARTIFACT, mapHeroesOf } from "@heroes/core";
+import { forget, keep, kept } from "../kept.ts";
 
 const KEY = "heroes.tutorialHints";
 /** Every hint shown this tutorial (the map's own and the guide's), in the order seen: for View Tutorial Messages. */
@@ -12,37 +13,22 @@ const SEEN = "heroes.tutorialSeen";
 const GRIFFIN_TOWER = [32, 39];
 
 function load(): Set<string> {
-  try {
-    return new Set(JSON.parse(localStorage.getItem(KEY) ?? "[]") as string[]);
-  } catch {
-    return new Set();
-  }
+  return new Set(kept<string[]>(KEY, []));
 }
 function save(shown: Set<string>) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify([...shown]));
-  } catch {
-    // (A full or blocked storage: the hints may show again after a reload.)
-  }
+  // (A full or blocked storage: the hints may show again after a reload.)
+  keep(KEY, [...shown]);
 }
 
 /** A new tutorial game: every hint to be shown again. */
 export function resetTutorialHints() {
-  try {
-    localStorage.removeItem(KEY);
-    localStorage.removeItem(SEEN);
-  } catch {
-    // nothing kept
-  }
+  forget(KEY);
+  forget(SEEN);
 }
 
 /** The hints this tutorial has shown so far (NEWTUT.TXT keys), the first first. */
 export function seenTutorialHints(): string[] {
-  try {
-    return JSON.parse(localStorage.getItem(SEEN) ?? "[]") as string[];
-  } catch {
-    return [];
-  }
+  return kept<string[]>(SEEN, []);
 }
 
 /** Notes the hints a message carries (`#HINT_ID=...`) as seen, for the View Tutorial Messages list. */
@@ -51,11 +37,8 @@ export function noteTutorialHints(text: string) {
   if (!keys.length) return;
   const seen = seenTutorialHints();
   for (const k of keys) if (!seen.includes(k)) seen.push(k);
-  try {
-    localStorage.setItem(SEEN, JSON.stringify(seen));
-  } catch {
-    // (A full or blocked storage: the list shows what this page saw.)
-  }
+  // (A full or blocked storage: the list shows what this page saw.)
+  keep(SEEN, seen);
 }
 
 /** A hint's title: its first {heading}, else its first line. */

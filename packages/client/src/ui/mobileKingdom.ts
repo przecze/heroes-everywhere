@@ -1,14 +1,16 @@
 // The Kingdom Overview on a phone: the original's four small rows at a time are unreadable there
 // and only scroll with a wheel. Tabs down the left (heroes, towns, income); on the right a list of
 // big rows a finger drags; a tap on a row opens that hero or town.
+import { TRIM } from "./blocks/palette.ts";
 import { heroPortraitHold } from "./heroPortraitHold.ts";
-import { fortLevel, upperArmy, type CreatureStats, dailyIncome, type Hero, TOWNS, dwellingId, effectivePrimary, maxMana, townIncome } from "@heroes/core";
+import { fortLevel, upperArmy, type CreatureStats, dailyIncome, type Hero, TOWNS, effectivePrimary, maxMana, townIncome } from "@heroes/core";
 import { heroClassName } from "./gameText.ts";
 import { Container, Graphics, Sprite } from "pixi.js";
 import { heroPortrait, loadDef, townIcon, townPortraitFrame } from "../assets.ts";
 import { WHITE, YELLOW } from "../text.ts";
 import { type Modals } from "./modals.ts";
-import { type KingdomOptions, ownedObjects } from "./kingdom.ts";
+import { type KingdomOptions, kingdomHeroes, kingdomTowns, minesOwned, ownedObjects, townDwellings } from "./kingdomModel.ts";
+import { objectName } from "../map/describe.ts";
 import { StackGrid } from "./blocks/stackGrid.ts";
 import { OVSLOT_HERO, part, tiledPart } from "./blocks/windowParts.ts";
 import { infoCard } from "./stackWindow.ts";
@@ -53,7 +55,7 @@ export async function mobileKingdom(modals: Modals, o: KingdomOptions): Promise<
     const row = new Container();
     const ground = await tiledPart(OVSLOT_HERO, "ground", o.player, area.w, rowH - 10);
     if (ground) row.addChild(ground, new Graphics().rect(0.5, 0.5, area.w - 1, rowH - 11).stroke({ color: 0x1a0f05, width: 2 }));
-    else row.addChild(new Graphics().rect(0, 0, area.w, rowH - 10).fill({ color: 0, alpha: 0.45 }).stroke({ color: 0xc9a046, width: 1 }));
+    else row.addChild(new Graphics().rect(0, 0, area.w, rowH - 10).fill({ color: 0, alpha: 0.45 }).stroke({ color: TRIM, width: 1 }));
     row.eventMode = "static";
     // One-handed: a slot of the page's grid, which stays where it is (touchcheck's handGrid).
     (row as Container & { handGrid?: boolean }).handGrid = true;
@@ -111,12 +113,7 @@ export async function mobileKingdom(modals: Modals, o: KingdomOptions): Promise<
     row.addChild(Object.assign(bigText(said(t.name) ?? townName(faction), "bigfont", YELLOW, 1.5, { w: 300 }), { x: 112, y: 8 }));
     row.addChild(Object.assign(bigText(tr(`+%1 gold a day`, townIncome(t)[6]), "medfont", WHITE, 1.5, { w: 300 }), { x: 112, y: 42 }));
     // Ready to recruit: each built dwelling's creature and how many wait.
-    const ready: { creature: number; count: number }[] = [];
-    const info = TOWNS[t.subid];
-    for (let lvl = 0; lvl < 7; lvl++) {
-      const pair = info?.creatures[lvl];
-      if (pair && town.built.includes(dwellingId(lvl))) ready.push({ creature: town.built.includes(dwellingId(lvl, true)) ? pair[1] : pair[0], count: town.available[lvl] ?? 0 });
-    }
+    const ready = townDwellings(t).flatMap((c, lvl) => (c === null ? [] : [{ creature: c, count: town.available[lvl] ?? 0 }]));
     const avail = await armyRow(ready, o.creatures);
     avail.position.set(112, 74);
     row.addChild(avail);
@@ -126,8 +123,7 @@ export async function mobileKingdom(modals: Modals, o: KingdomOptions): Promise<
   const incomePage = () => {
     const s = o.state();
     const c = new Container();
-    const mines = [0, 0, 0, 0, 0, 0, 0];
-    for (const t of s.objects) if (!t.removed && t.owner === o.player && t.type === 53 && t.subid < 7) mines[t.subid]++;
+    const mines = minesOwned(s, o.player);
     const gold = dailyIncome(s, o.world(), o.player)[6];
     const res = s.players[o.player]?.resources ?? [];
     // As the desktop's strip: each mine's picture with how many are yours, the treasury's gold pile with the day's gold;
@@ -153,7 +149,7 @@ export async function mobileKingdom(modals: Modals, o: KingdomOptions): Promise<
       }
     });
     // The owned dwellings, garrisons, lighthouse and harbour the desktop lists down its right side (VCMI's generateObjectsList).
-    const owned = ownedObjects(s, o.player, o.creatures, o.artifacts);
+    const owned = ownedObjects(s, o.player, (t) => objectName(t, o.creatures, o.artifacts));
     let y = Math.ceil(8 / cols) * CELL_H + 10;
     if (owned.length) c.addChild(Object.assign(bigText(tr("Owned objects"), "bigfont", YELLOW, 1.5), { y }));
     y += 50;
@@ -198,7 +194,7 @@ export async function mobileKingdom(modals: Modals, o: KingdomOptions): Promise<
       parts.addChild(list.view);
     } else {
       const content = new Container();
-      const ids = tab === "heroes" ? s.heroes.filter((h) => !h.removed && h.owner === o.player).map((h) => h.id) : s.objects.filter((t) => t.town && !t.removed && t.owner === o.player).map((t) => t.id);
+      const ids = tab === "heroes" ? kingdomHeroes(s, o.player) : kingdomTowns(s, o.player);
       for (const [i, id] of ids.entries()) {
         const row = tab === "heroes" ? await heroRow(s.heroes[id]) : await townRow(id);
         row.y = i * rowH;

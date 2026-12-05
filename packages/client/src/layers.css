@@ -79,3 +79,7 @@ body.inView :is(#status, #menuToggle, #feedback, #toolbar) { display: none !impo
 /* The welcome's cards (reels.ts) are a window on the game's layer: what ☰ opens (Layouts, One-handed, Settings…) comes over them. */
 .welcomeShade { z-index: 38 !important; }
 .advMessage.welcome { z-index: 39 !important; }
+
+/* A controller's marks (pad/): the focus frame, its hint row and the hold ring work on every layer, the ☰ panel and
+   Feedback's box too, so they sit over all of them (2026-11-17: ☰ walked with the d-pad). The glyphs stay with the game. */
+#padFocus, #padHint, #padHold { z-index: calc(var(--layer-note) + 6) !important; }

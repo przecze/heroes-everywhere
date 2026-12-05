@@ -98,6 +98,7 @@ function applyHota(out: CreatureStats[]) {
     if (b.cost) c.cost = RESOURCES.map((r) => b.cost![r] ?? 0);
     if (b.aiValue) c.aiValue = b.aiValue;
     if (b.fightValue) c.fightValue = b.fightValue;
+    if (b.amount?.[1]) c.mapStack = b.amount;
     // HotA's changed shooting visuals: the Enchanters shoot a Magic Arrow (C20SPX0) instead of the SoD arrow.
     if (b.missile) c.missile = b.missile;
   }
@@ -113,6 +114,17 @@ function applyHota(out: CreatureStats[]) {
   if (halfling) halfling.faction = "factory";
   // Nymphs and Oceanids are immune to the Great Shamans' Freezing Shot too (heroes.thelazy.net Nymph; the mod leaves it out).
   for (const h of HOTA_CREATURES) if ((h.key === "nymph" || h.key === "oceanid") && !h.abilities.some((a) => a.subtype === "freezingShot")) h.abilities.push({ type: "SPELL_IMMUNITY", subtype: "freezingShot" });
+  // (The tables are shared between parses: add each ability once.)
+  const add = (abilities: Ability[] | undefined, a: Ability) => {
+    if (abilities && !abilities.some((x) => x.type === a.type && x.subtype === a.subtype)) abilities.push(a);
+  };
+  // Titan's Lightning Bolt (Titan's Thunder's spell) counts as lightning for the elementals: Earth and Magma
+  // Elementals are immune to it, Air and Storm Elementals take double (heroes.thelazy.net Earth / Air Elemental).
+  for (const k of ["earthElemental", "magmaElemental"]) add(by(k)?.abilities, { type: "SPELL_IMMUNITY", subtype: "titanBolt" });
+  for (const k of ["airElemental", "stormElemental"]) add(by(k)?.abilities, { type: "MORE_DAMAGE_FROM_SPELL", subtype: "titanBolt", val: 100 });
+  // Sandworms and Olgoi-Khorkhoi burrow (the mod files it as teleporting); on a boat, an airship or Magic Clouds
+  // they can't and walk instead (heroes.thelazy.net Sandworm, Burrowing).
+  for (const h of HOTA_CREATURES) if (h.key === "sandworm" || h.key === "olgoiKhorkhoi") add(h.abilities, { type: "BURROWING" });
   for (const h of HOTA_CREATURES) {
     // Keep ids aligned with HotA maps; unused ids get an inert placeholder.
     while (out.length < h.id) out.push({ ...out[0], id: out.length, key: `unused${out.length}`, name: "", plural: "", level: 0, def: "", abilities: [] });
@@ -142,21 +154,26 @@ function applyHota(out: CreatureStats[]) {
       sound: h.sound,
       iconSmall: h.iconSmall,
       iconLarge: h.iconLarge,
+      ...(h.amount[1] > 0 ? { mapStack: h.amount } : {}),
     };
   }
 }
 
+// (Plain loops: asked for on every blow the battle AI weighs.)
 export function ability(c: CreatureStats, type: string): Ability | undefined {
-  return c.abilities.find((a) => a.type === type);
+  for (const a of c.abilities) if (a.type === type) return a;
+  return undefined;
 }
 
 export function hasAbility(c: CreatureStats, type: string): boolean {
-  return c.abilities.some((a) => a.type === type);
+  for (const a of c.abilities) if (a.type === type) return true;
+  return false;
 }
 
-/** Morale touches the creature: not the undead, nor the non-living (golems, elementals, gargoyles, war machines). */
+/** Morale touches the creature: not the undead, nor the non-living (golems, elementals, war machines, HotA's Mechanicals:
+ *  "neither positive nor negative morale", heroes.thelazy.net Non-living; Gargoyles keep theirs). */
 export function feelsMorale(c: CreatureStats): boolean {
-  return !hasAbility(c, "UNDEAD") && !hasAbility(c, "NON_LIVING");
+  return !hasAbility(c, "UNDEAD") && !hasAbility(c, "NON_LIVING") && !hasAbility(c, "MECHANICAL");
 }
 
 /** Creatures that can stand in an army (not war machines, arrow towers, ...). */

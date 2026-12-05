@@ -27,6 +27,10 @@ export function neighbours(h: number): number[] {
   return out;
 }
 
+/** The same as neighbours, worked out once per hex and shared (read only): for the hot searches (reach.ts). */
+const NEIGHBOUR_TABLE: readonly (readonly number[])[] = Array.from({ length: FIELD_WIDTH * FIELD_HEIGHT }, (_, h) => Object.freeze(neighbours(h)));
+export const neighbourList = (h: number): readonly number[] => NEIGHBOUR_TABLE[h] ?? neighbours(h);
+
 export function hexDistance(a: number, b: number): number {
   const ra = hexRow(a);
   const rb = hexRow(b);
@@ -62,12 +66,16 @@ export function hexBeyond(from: number, to: number): number {
 const SIDES_EVEN = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 0]];
 const SIDES_ODD = [[-1, -1], [0, -1], [1, 0], [0, 1], [-1, 1], [-1, 0]];
 
-/** The hex on side `dir` (0-5, as above) of `h`, or -1 off the field. */
-export function hexToward(h: number, dir: number): number {
+/**
+ * The hex on side `dir` (0-5, as above) of `h`, or -1 off the field. With `edge` the two columns beside the field
+ * count too: nobody walks there, but a war machine's second hex lies in them (a breath reaches it there).
+ */
+export function hexToward(h: number, dir: number, edge = false): number {
   if (h < 0) return -1;
   const [dc, dr] = (hexRow(h) % 2 === 0 ? SIDES_EVEN : SIDES_ODD)[((dir % 6) + 6) % 6];
   const col = hexCol(h) + dc;
   const row = hexRow(h) + dr;
+  if (edge) return col >= 0 && col < FIELD_WIDTH && row >= 0 && row < FIELD_HEIGHT ? hexAt(col, row) : -1;
   return isPlayable(col, row) ? hexAt(col, row) : -1;
 }
 

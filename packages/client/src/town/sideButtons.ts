@@ -12,7 +12,8 @@ import { label, textButton } from "../ui/kit.ts";
 import { phoneSized, screenSize } from "../ui/screen.ts";
 import { barIcons } from "./barIcons.ts";
 import type { TownScreen } from "./screen.ts";
-import { buildingClicked, massRecruit } from "./windows.ts";
+import { buildingClicked } from "./windows.ts";
+import { massRecruit } from "./recruiting.ts";
 
 export class TownSideButtons {
   private readonly town: TownScreen;
@@ -34,7 +35,9 @@ export class TownSideButtons {
     };
     const go = (id: number) => () => void buildingClicked(town.ctx(), id);
     const left: [string, () => void][] = [[en("Build"), go(hall)]];
-    if (fortLevel(o.town!.built)) left.push([en("Recruit"), go(B.FORT)], [en("Recruit all"), () => void massRecruit(town.ctx())]);
+    if (fortLevel(o.town!.built)) left.push([en("Recruit"), go(B.FORT)]);
+    // (Recruit all also before the Fort stands, as the town panel's no-Fort picture: the owner 2026-11-16.)
+    left.push([en("Recruit all"), () => void massRecruit(town.ctx())]);
     if (built(B.MAGE_GUILD_1)) left.push([en("Mage Guild"), go(B.MAGE_GUILD_1)]);
     if (built(B.TAVERN)) left.push([en("Tavern"), go(B.TAVERN)]);
     if (built(B.MARKETPLACE)) left.push([en("Market"), go(B.MARKETPLACE)]);

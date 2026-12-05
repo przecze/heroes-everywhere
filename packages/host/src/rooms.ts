@@ -14,6 +14,8 @@ import { CHAT_KEPT, type Client, FLOOD_CLOSE, type HostTime, KEEP_MS, RATE, type
 import { emptied, goneLater, nudge, startClock, tick } from "./roomTurns.ts";
 import { lookAway, record, report, toWatchers } from "./roomWatch.ts";
 import { LobbyError, wellFormed } from "./wellFormed.ts";
+import { recordRoom } from "./roomRecord.ts";
+import { backChanged } from "./roomBack.ts";
 
 export { DEADLINE_MAX_HOURS, FLOOD_CLOSE, KEEP_MS, MAX_ROOMS, RATE, VACATION_MAX_MS } from "./roomTypes.ts";
 export type { Client, HostTime, Room, TurnNote } from "./roomTypes.ts";
@@ -100,6 +102,7 @@ export class Rooms implements RoomsHost {
     if (room.info.async && seat >= 0 && !here(room, c.name)) (room.seen ??= {})[seat] = { n: room.journal?.at(-1)?.n ?? 0, day: room.server?.state?.day ?? 0 };
     goneLater(this, room, c.name);
     emptied(this, room);
+    if (room.backAsk && !here(room, c.name)) backChanged(this, room);
     this.broadcastRoom(room);
     await nudge(this, room).catch(this.onBug);
   }
@@ -119,6 +122,8 @@ export class Rooms implements RoomsHost {
 
   broadcastRoom(room: Room) {
     room.info.players.forEach((p) => (p.online = [...room.clients].some((c) => c.name === p.name)));
+    // (A won game is said so in the room itself: the page shows the end once and stops going back into it.)
+    if (room.server?.state?.winner !== undefined) room.info.over = true;
     for (const c of room.clients) c.send({ t: "mpRoom", room: room.info, you: c.name });
   }
 
@@ -128,6 +133,12 @@ export class Rooms implements RoomsHost {
     const file = join(this.dir, `${room.info.id}.json`);
     writeFileSync(`${file}.tmp`, JSON.stringify({ info: room.info, state: room.server?.state ?? null, chat: room.chat ?? [], active: room.active, told: room.told, journal: room.journal, seen: room.seen, attacked: room.attacked, replays: room.replays, turnAt: room.turnAt }));
     renameSync(`${file}.tmp`, file);
+    // The game day by day, for good (roomRecord.ts); a failure there never stops the room's own save.
+    try {
+      recordRoom(this.dir, room, this.time.now());
+    } catch (err) {
+      this.onBug(err);
+    }
   }
 
   /** Clears out rooms nobody is in and nobody came back to (see KEEP_MS); returns how many went. */
@@ -150,7 +161,19 @@ export class Rooms implements RoomsHost {
     room.coverWait?.();
     for (const cancel of room.goneWaits?.values() ?? []) cancel();
     this.rooms.delete(room.info.id);
-    if (this.dir) for (const f of [`${room.info.id}.json`, `${room.info.id}.map`]) rmSync(join(this.dir, f), { force: true });
+    if (!this.dir) return;
+    // A game that was played is never deleted (how people play, for the AI; The owner 2026-11-05): a finished one is
+    // moved to kept/finished/, any other started one to kept/dropped/. Only a room that never started goes.
+    const played = room.info.started && !!room.server?.state;
+    const to = played ? join(this.dir, "kept", room.server?.state?.winner !== undefined ? "finished" : "dropped") : "";
+    if (to) mkdirSync(to, { recursive: true });
+    const stamp = to && existsSync(join(to, `${room.info.id}.json`)) ? `@${this.time.now().toString(36)}` : "";
+    for (const ext of [".json", ".map"]) {
+      const f = join(this.dir, `${room.info.id}${ext}`);
+      if (!existsSync(f)) continue;
+      if (to) renameSync(f, join(to, `${room.info.id}${stamp}${ext}`));
+      else rmSync(f, { force: true });
+    }
   }
 
   /** Takes one from the sender's budget; false: it's sending too fast and this message is dropped. */
@@ -220,6 +243,8 @@ export class Rooms implements RoomsHost {
     c.room = undefined;
     goneLater(this, room, c.name);
     emptied(this, room);
+    // (A player gone while the others were asked about going back: the ask is dropped.)
+    if (room.backAsk && ![...room.clients].some((o) => o.name === c.name)) backChanged(this, room);
     if (!room.info.started && ![...room.clients].some((o) => o.name === c.name)) {
       room.info.players = room.info.players.filter((p) => p.name !== c.name);
       if (!room.info.players.length) return this.drop(room);

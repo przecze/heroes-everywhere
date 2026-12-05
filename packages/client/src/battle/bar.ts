@@ -1,23 +1,26 @@
 // The battle's bar (CBAR with HotA's slot for the alternate action) and its buttons, each built for the bar and
 // again for the touch layout; greying them as the original; the tactics phase's bar.
-import type { MenuItem } from "./touchLayout.ts";
+import { OFF_ALPHA } from "../ui/blocks/standing.ts";
+import type { MenuItem } from "./touchMenu.ts";
 import type { BattleView } from "./view.ts";
 import { extra } from "../settings.ts";
 import { fleeBlock, type Side } from "@heroes/core";
 import { phoneSized, screenSize } from "../ui/screen.ts";
 import { Container, Graphics, Sprite, Texture } from "pixi.js";
 import { gameTexts } from "../ui/highScores.ts";
-import { DefButton, loadImagePlayer, buttonHelp, helpRow, loadButtonHelp, textButton } from "../ui/kit.ts";
+import { DefButton, buttonHelp, helpRow, loadButtonHelp, textButton } from "../ui/kit.ts";
+import { loadImagePlayer } from "../playerImage.ts";
 import { messageBox } from "../ui/dialogs.ts";
 import { loadDef, loadImage } from "../assets.ts";
 import { BAR_Y } from "./layout.ts";
 import { setPopupPlayer } from "../ui/creatureInfo.ts";
-import { AltButton, altHelp, altTip, loadAltButton } from "./altButton.ts";
+import { AltButton, altHelp, loadAltButton } from "./altButton.ts";
 import { holdTip } from "../ui/holdTip.ts";
 import { CBAR, CPRESULT, cut, partTexture } from "../ui/blocks/windowParts.ts";
 import { tr, said, type Text } from "../i18n/index.ts";
 import { logPicture } from "./logWindow.ts";
 import { outOfArrows } from "./aim.ts";
+import { firstTime } from "../once.ts";
 
 /** The bar's buttons greyed now (VCMI's blockUI): a tap does nothing, a hold still says what they do. */
 const greyed = new WeakSet<Container>();
@@ -38,7 +41,7 @@ export class BattleBar {
     const kind = this.v.aim.altKind();
     const u = this.v.myActive();
     const empty = !!this.v.state && !!u && !kind && extra("battleCues") && outOfArrows(this.v.state, u);
-    for (const b of this.altButtons) b.show(kind, this.v.aim.alt, empty);
+    for (const b of this.altButtons) b.show(kind, this.v.aim.altMode(), empty);
   }
 
   /** CBAR with HotA's moved console end, the buttons and the log line. */
@@ -115,7 +118,7 @@ export class BattleBar {
     const NAMES: Record<string, Text> = { "icm003.def": tr("Combat Options"), "icm001.def": tr("Surrender"), "icm002.def": tr("Retreat"), "icm004.def": tr("Auto combat") };
     const menu: MenuItem[] = buttons.filter(([def]) => NAMES[def]).map(([def, , , fn]) => ({ name: NAMES[def], def, fn }));
     // Undo (EXTRAS battleUndo) first, in the menu a phone opens first (2026-11-02 18:37: not behind Options).
-    menu.unshift({ name: tr("Undo"), def: "", fn: () => void this.v.undo(), live: () => this.v.undoable(), shown: () => this.v.undoOffered() });
+    menu.unshift({ name: tr("Undo"), def: "", fn: () => void this.v.undoing.take(), live: () => this.v.undoing.able(), shown: () => this.v.undoing.offered() });
     // The whole battle's log (EXTRAS battleLog), after Undo: what happened, every effect, to read back (2026-11-02 20:13).
     menu.splice(1, 0, { name: tr("Battle log"), def: "", picture: logPicture, fn: () => void this.v.openLog(), shown: () => extra("battleLog") });
     this.v.touch.onOpenLog = extra("battleLog") ? () => void this.v.openLog() : null;
@@ -130,12 +133,12 @@ export class BattleBar {
         const altWords = () => {
           const s = this.v.state;
           const u = this.v.myActive();
-          return altHelp(s, u, this.v.aim.altKind(), this.v.aim.alt, screenSize.touch, !!s && !!u && extra("battleCues") && outOfArrows(s, u));
+          return altHelp(s, u, this.v.aim.altKind(), this.v.aim.altMode(), screenSize.touch, !!s && !!u && extra("battleCues") && outOfArrows(s, u));
         };
         const make = () => {
           const b = new AltButton(fn);
           b.on("pointerover", (e) => {
-            const t = altTip(this.v.aim.altKind(), this.v.aim.alt, screenSize.touch);
+            const t = this.v.aim.altLine(screenSize.touch);
             if (e.pointerType === "mouse") this.barTip = t;
             this.v.setHint(t);
           });
@@ -293,12 +296,7 @@ export class BattleBar {
 
   /** The first tactics phase on this device explains itself in a dialog (GENRLTXT 372; VCMI's openingEnd, the original's). */
   private tacticsHintOnce(owner: number) {
-    try {
-      if (localStorage.getItem("heroes.tacticsHint")) return;
-      localStorage.setItem("heroes.tacticsHint", "1");
-    } catch {
-      // (No storage: it explains itself every time.)
-    }
+    if (!firstTime("tacticsHint")) return;
     void gameTexts().then((t) => t.general[372] && messageBox(this.v.modals, t.general[372].trim(), owner));
   }
 
@@ -318,7 +316,7 @@ export class BattleBar {
     const grey = (c: { sprite: Sprite; frames: { texture: Texture }[] }, can: boolean) => {
       if (c.sprite.destroyed) return;
       c.sprite.texture = (can ? c.frames[0] : (c.frames[2] ?? c.frames[0])).texture;
-      c.sprite.alpha = can || c.frames[2] ? 1 : 0.5;
+      c.sprite.alpha = can || c.frames[2] ? 1 : OFF_ALPHA;
       // (Still held for its words: greyed, a tap does nothing, a hold says what it is.)
       if (can) greyed.delete(c.sprite);
       else greyed.add(c.sprite);
